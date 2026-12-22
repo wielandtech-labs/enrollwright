@@ -24,9 +24,12 @@ It runs on the district's own server, so student records don't pass through anyo
 ## How it works
 
 ```mermaid
-flowchart LR
-  SIS[SIS export] --> Import --> Rules --> Plan --> Check --> Apply
-  Person[Technician] -->|approves large changes| Check
+flowchart TD
+  SIS[Student information system] -->|scheduled export| Plan[Work out what should change]
+  Plan --> Check{Unusually large?}
+  Check -->|no| Apply[Make the changes and log them]
+  Check -->|yes| Person[A person reviews it]
+  Person -->|approved| Apply
   Apply --> AD[Active Directory]
   Apply --> Entra[Microsoft Entra ID]
   Apply --> Google[Google Workspace]
