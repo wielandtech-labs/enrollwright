@@ -1,0 +1,43 @@
+# Sample district
+
+Everyone here is fictional. The files let you run the whole engine without AD, Entra, Google or a real SIS. Schools: `100` elementary, `200` middle, `300` high. The expected results use the example settings in `docs/SPEC.md`.
+
+The PowerSchool layout follows public documentation. It has not been checked against a real export.
+
+## PowerSchool exports
+
+Import these three in order.
+
+| File | What happens | Expected result |
+| --- | --- | --- |
+| `powerschool/01-spring.csv` | First import, school year ending 2027 | 10 active students. Riley Stone (`001009`) is inactive and gets no account. Theo Marsh (`001011`) is pre-registered and gets no account yet |
+| `powerschool/02-transfers.csv` | Riley returns; Ivy Dunn (`001012`) transfers out | Riley's account is created. Ivy's is disabled |
+| `powerschool/03-after-rollover.csv` | School year ending 2028 | Theo and a third Alex Smith (`001013`) get accounts. Sam Carter and Dana Fox graduated June 4, so their accounts are due to be disabled August 3. Nora Beck (`001010`) is retained in grade 3 and does not move |
+
+Two files must be rejected if imported after `01-spring.csv`, leaving the earlier data in place.
+
+| File | Problem |
+| --- | --- |
+| `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4 |
+| `powerschool/91-bad-cut-off.csv` | The last row is cut off |
+
+## Usernames worth checking
+
+| Student | Expected username | Why |
+| --- | --- | --- |
+| `001001` Alex James Smith | `30asmith` | First choice |
+| `001002` Alex Jordan Smith | `30ajsmith` | First choice is taken, so the middle initial is added |
+| `001013` Alex Smith | `30asmith2` | No middle name, so a number is added |
+| `001003` José O'Brien-Núñez | `31jobriennune` | Accents and punctuation removed; last name cut to 10 letters |
+
+## Existing accounts
+
+`directory/google.csv` is a Google stand-in that already holds three accounts.
+
+| Account | Expected result of an adoption scan |
+| --- | --- |
+| `29idunn` | Already linked to Ivy Dunn |
+| `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email |
+| `itadmin` | Never touched, because it is an admin outside the student OUs |
+
+Start from an empty file with the same header to test a district with no accounts.

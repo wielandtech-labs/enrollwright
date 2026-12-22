@@ -1,0 +1,4 @@
+target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash
+g-1,001012,29idunn,29idunn@students.example.org,true,/Students/300/Grade 10,students-300,false,
+g-2,,31jobriennune,31jobriennune@students.example.org,true,/Students/200/Grade 8,,false,
+g-3,,itadmin,itadmin@example.org,true,/Staff,,true,

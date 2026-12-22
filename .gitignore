@@ -1,0 +1,28 @@
+# Build output
+/enrollwright
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Local settings, credentials and state
+/enrollwright.yaml
+/secrets/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.db
+*.db-*
+
+# Exports: only the made-up files in testdata belong in this repository
+*.csv
+!/testdata/**/*.csv
+
+# Editors and systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

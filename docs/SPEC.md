@@ -1,0 +1,328 @@
+# Enrollwright: spec and roadmap
+
+Version of Dec 22, 2026
+
+## Summary
+
+Enrollwright creates, updates and disables student accounts in Active Directory (AD), Microsoft Entra ID and Google Workspace from a scheduled export of the student information system (SIS). It runs on a server inside the district. Student data goes only to the district’s own Microsoft and Google tenants. The name joins enrollment with “wright”, a builder.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Source of truth | SIS export files first, starting with PowerSchool; direct SIS APIs later | Every district can schedule a file; API access varies by vendor and contract |
+| How changes happen | Each run builds a plan, checks it against limits, then applies it | A bad export must not be able to disable a whole district |
+| Password sync | Google’s Password Sync tool, or single sign-on; not LDAP | AD never reveals a password over LDAP |
+| Year rollover | A separate, approved run in a window that opens July 1 | Thousands of accounts change at once, and the SIS may roll over on another day |
+| Hosting | On premises first; a hosted dashboard without student data later | Keeps student records and admin credentials inside the district |
+| First release | Students only | Staff records often live in an HR system with different rules |
+
+## Goals and scope
+
+A district technician should be able to install Enrollwright, point it at an export, and see exactly what it would change before it changes anything.
+
+**In scope for version 1.0**
+
+- Create accounts when a student first appears as active in the SIS.
+- Set usernames, emails, passwords, fields, organizational units (OUs) and groups from district rules.
+- Disable accounts at once or after a delay, with a separate delay for graduates.
+- Run the yearly grade change, by grade or by cohort.
+- Keep AD and Google passwords the same, using the routes under Password sync.
+
+**Out of scope for version 1.0**
+
+- Staff accounts, class rosters, and writing back to the SIS.
+- Deleting accounts. Enrollwright disables them; people delete them.
+- Acting as a single sign-on provider.
+
+### Supported district setups
+
+| Setup | Enrollwright writes to | Password route |
+| --- | --- | --- |
+| AD synced to Entra, plus Google | AD and Google | Google Password Sync, or single sign-on |
+| Entra only, plus Google | Entra and Google | Single sign-on, or the Enrollwright reset page |
+| AD only, plus Google | AD and Google | Google Password Sync |
+| Google only | Google | None needed |
+
+In the first setup Enrollwright must write to AD, not Entra. Users synced from AD are [read-only in the cloud](https://learn.microsoft.com/en-us/entra/identity/hybrid/how-to-user-source-of-authority-configure), so direct writes fail. Enrollwright detects this and refuses to use the Entra connector for those users.
+
+### Similar projects
+
+Enrollwright is a new project, but two open projects overlap with it.
+
+- [Chalk](https://awesome.ecosyste.ms/projects/github.com%2Fusechalk%2Fchalk) is the closest match. It is self-hosted, licensed under the AGPL, and lists PowerSchool, Infinite Campus and Skyward import, AD and Google provisioning, and single sign-on. It was about four months old when that listing was last updated, and the listing mentions neither Entra nor password sync.
+- [IDBridge](https://www.powershellgallery.com/packages/IDBridge/26.7.13.2) is a PowerShell module that provisions AD and Google from Skyward, Infinite Campus or a Google Sheet.
+
+Enrollwright sets out to add Entra support, a plan people review before anything changes, and a full rollover workflow. Neither project has been tested against that list.
+
+## Architecture
+
+Every run follows the same five steps. The first four only read, so a preview is the real run stopped before step 5.
+
+```mermaid
+flowchart TD
+  SIS[Student information system] -->|scheduled export files| I[1. Import]
+  I --> RU[2. Rules] --> P[3. Plan] --> C[4. Check] --> A[5. Apply]
+  T[Technician approves] --> C
+  A -->|encrypted LDAP| AD[Active Directory]
+  A -->|Directory API| G[Google Workspace]
+  A -->|Microsoft Graph, Entra-only districts| E[Microsoft Entra ID]
+  AD -->|Google Password Sync| G
+  AD -->|Entra Connect| E
+```
+
+Three design rules follow from this.
+
+- **The plan is saved.** What a technician approves is exactly what gets applied, and it expires after 24 hours.
+- **Runs are repeatable.** Running twice on the same export changes nothing the second time.
+- **Connectors are small.** Each target only lists accounts, reports what it supports and applies one change. All decisions live in the shared engine, which can be tested without a real directory.
+
+## SIS import
+
+The first importer reads CSV files from a folder, in either OneRoster format or a custom column mapping. OneRoster is the common K-12 roster standard, and [version 1.2](https://www.imsglobal.org/node/204051) is the current final release. The SIS, or an SFTP server the district already runs, drops the files.
+
+| SIS | First route | Watch for |
+| --- | --- | --- |
+| PowerSchool | [Data Export Manager](https://amplifiedlabs.zendesk.com/hc/en-us/articles/4402066448403-Sync-Job-Data-Requirements) on a schedule, custom mapping | Built first. The export must include inactive students. [Status codes](https://powerschool.misd.net/State_Reporting/PowerSchool-State-Reporting-Procedures-for-General-Collections-2023-241.docx) include 0 for active, -1 for pre-registered and 3 for graduated |
+| Infinite Campus | OneRoster 1.1 files from the Data Extract Utility | Campus offers the files [as a courtesy](https://files.helpdocs.io/z2y71lhe15/other/1647266852611/one-roster-csv-extract-configuration.pdf) and prefers its API |
+| Skyward | Scheduled export, custom mapping | SMS 2.0 and Qmlativ are different products and need separate presets |
+
+### Student record
+
+Every importer produces the same record, so the rest of the system never sees a vendor format.
+
+| Field | Required | Use |
+| --- | --- | --- |
+| `student_number` | Yes | Permanent match key; never reused |
+| `status` | Yes | `active`, `inactive` or `pre_enrolled` |
+| `first_name`, `last_name` | Yes | Username and display name |
+| `middle_name`, `preferred_first_name` | No | Collision handling and display name |
+| `grade` | Yes | PK, K, 1 to 12 |
+| `school_code` | Yes | Primary school only |
+| `grad_year` | No | Read from the SIS, or worked out from grade and school year |
+| `exit_date`, `exit_reason` | No | Choosing the disable delay |
+| `extra` | No | Any mapped column a district wants in its rules |
+
+### Import rules
+
+- An export is all or nothing. A missing file, a bad header or a duplicate `student_number` rejects the whole import.
+- Files must stop changing before they are read, so a half-written export is never used.
+- A student who disappears is not the same as one marked inactive. Some OneRoster exports [contain only active students](https://help.schoolday.com/knowledge/supported-data-standards-oneroster), so Enrollwright waits for three good imports in a row before treating a missing student as inactive.
+- Exports are deleted or archived after import, as the district chooses. Enrollwright keeps only the student record above.
+
+## Account rules
+
+Each district describes its accounts in one YAML file. Templates use Go’s template syntax with a small, fixed set of functions, so a rule can format text but cannot run code.
+
+```yaml
+district:
+  timezone: America/Detroit
+source:
+  type: oneroster-csv          # or mapped-csv
+  path: 'D:\enrollwright\incoming'
+targets: [active_directory, google]
+username:
+  templates:                   # tried in order until one is free
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Middle | initial }}{{ .Last | slug | max 10 }}'
+  on_collision: append_number
+  on_name_change: keep         # or flag
+email: '{{ .Username }}@students.example.org'
+password:
+  initial: passphrase          # or a template
+  force_change_from_grade: 3
+placement:
+  mode: grade                  # or cohort
+  ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
+groups:
+  - name: 'students-{{ .School }}'
+lifecycle:
+  inactive_disable_after: 0d
+  graduate_disable_after: 60d
+  missing_imports_before_inactive: 3
+rollover:
+  opens: '07-01'
+  closes: '08-31'
+  reset_passwords: false
+limits:
+  max_disable_percent: 2
+  max_import_drop_percent: 5
+```
+
+### Rules that hold in every district
+
+- A username is generated once and saved. Later grade, cohort or template changes never rename an account.
+- A username is never given to a second student, even after the first one leaves.
+- Usernames are limited to 20 characters, the limit for AD sign-in names, and must be free in every target.
+- Enrollwright writes only the fields it is configured to own. Anything else a technician edits stays as it is.
+- The student number is stored on each account (`employeeID` in AD, `employeeId` in Entra, an external ID in Google). That is how later runs find it.
+
+### Adopting existing accounts
+
+Most districts already have thousands of accounts. The first run matches them by student number, then proposes matches by email or username. A person confirms the proposed matches; Enrollwright never links on name alone.
+
+## Account lifecycle
+
+The SIS status decides what happens; the district’s rules decide when.
+
+| What changes in the SIS | What Enrollwright does | Default timing |
+| --- | --- | --- |
+| Student first appears as active | Creates the account in every target | Next run |
+| Student is pre-enrolled | Creates the account disabled, if the district turns this on | Off |
+| Name, school or grade changes | Updates owned fields, OU and groups | Next run; grade moves wait during rollover |
+| Student becomes inactive | Disables the account and moves it to a holding OU | Next run |
+| Student graduates | Leaves the account on, then disables it | 60 days after exit |
+| Student vanishes from the export | Waits, then treats the student as inactive | Three good imports |
+| Student returns | Re-enables the same account with a new password | Next run |
+
+A student counts as a graduate if the SIS says so, as PowerSchool does with status 3. If the export does not say, a student who was last seen in grade 12 and leaves between May 1 and the end of rollover counts too. Districts can change those dates.
+
+Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery. Holds need a reason and an end date.
+
+## Year rollover
+
+Rollover is its own run that a person approves, not a side effect of the nightly sync. July 1 opens the window, but grades still come from the SIS. Enrollwright never promotes a student by itself, so retained students stay correct.
+
+1. **Window opens.** Nightly runs keep creating accounts and hold every grade move.
+2. **SIS rolls over.** Enrollwright notices when most students’ grades have gone up by one and reports that the export looks ready.
+3. **Preview.** The dashboard shows moves by school and grade, plus exceptions: retained students, skipped grades, missing grades and graduates.
+4. **Approve and apply.** New OUs are created first, then students move, then any password resets run.
+5. **Window closes.** Nightly runs handle grade changes normally again. If nobody approved a rollover, Enrollwright alerts the district instead of running it.
+
+### Grade or cohort
+
+|  | Grade OUs | Cohort OUs |
+| --- | --- | --- |
+| Example | `/Students/High/Grade 9` | `/Students/Class of 2031` |
+| At rollover | Students move to the next grade’s OU | OUs stay the same |
+| Password reset | Optional, off by default | Optional, offered during setup |
+
+Password reset is a separate switch, so either type of district can use it. Resetting to a predictable default leaves accounts easy to guess until each student signs in. Enrollwright therefore suggests new passphrases with printable sheets by homeroom or school, and warns when a template uses only a student number or birth date.
+
+### Time needed
+
+Google allows [10 new users per second and one OU change per second](https://developers.google.com/workspace/admin/directory/v1/limits?hl=en). At that rate 10,000 new accounts take at least 17 minutes. An interrupted run resumes where it stopped.
+
+## Password sync
+
+LDAP cannot sync passwords, because AD lets a program set a password but never read one. The only moment to catch a password is [when it is set or changed](https://knowledge.workspace.google.com/admin/users/how-does-password-sync-work?hl=en), inside the domain controller that handles the change. Enrollwright 1.0 relies on three routes that already work.
+
+| Route | Best for | How it works | Limits |
+| --- | --- | --- | --- |
+| Google Password Sync | AD with Google | Google’s free tool on each writable domain controller sends a salted hash to Google | One way, AD to Google; existing passwords sync only after the next change |
+| Single sign-on | Entra with Google | Students sign in to Google [with their Microsoft account](https://support.google.com/chrome/a/answer/12103994), so there is no second password | Chromebook sign-in needs extra setup and testing |
+| Enrollwright reset page | Entra without single sign-on | Staff reset a password in Enrollwright, which writes it to both systems | Changes made elsewhere are not seen |
+
+### What Enrollwright does itself
+
+- It writes the same first password to every target, so new accounts match from day one.
+- In AD districts it sets “must change at next sign-in” only in AD. A change forced in Google would not travel back to AD.
+- With single sign-on it sets the flag only in Microsoft, since Google [ignores its own flag](https://developers.google.com/admin-sdk/directory/reference/rest/v1/users) for those users.
+- It checks that each writable domain controller has Password Sync installed and running, and alerts when one does not.
+
+### Why not write our own agent
+
+A custom agent would be a native library loaded into the Windows security process on [every domain controller](https://learn.microsoft.com/en-us/windows/win32/secmgmt/password-filter-programming-considerations). It would see every password in plain text, and a crash could take the controller down. Attackers use [the same technique](https://attack.mitre.org/techniques/T1556/002), so security tools may flag it. Google already ships one, so Enrollwright builds its own only if pilots show a real gap.
+
+## Safety, security and privacy
+
+The worst likely failure is a broken export that disables every student on a school morning. These limits come before any code that writes to a directory.
+
+### Limits on every run
+
+The numbers are proposed defaults, to be tuned with pilot districts.
+
+| Check | Default | If it trips |
+| --- | --- | --- |
+| Active students drop between imports | More than 5% | Import is rejected |
+| Accounts to disable in one run | More than 2% of active accounts, minimum 10 | Whole plan waits for approval |
+| Accounts to create in one run | More than 10% of active accounts, minimum 25 | Whole plan waits for approval |
+| Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
+| Account has an admin role | Always | Enrollwright refuses to touch it |
+| Directory changed after the plan was made | Always | That change is skipped and planned again |
+
+New installs start in preview mode. A person turns on writes for each target separately.
+
+### Credentials
+
+- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP.
+- **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
+- **Google:** a service account with a custom admin role limited to student OUs where possible.
+- **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
+
+### Student data
+
+- Enrollwright sends no usage data. Logs use student numbers, never names, birth dates or passwords.
+- First passwords are encrypted, shown to authorized staff, and erased after 14 days.
+- Every change is written to an append-only audit log with the time, the reason and the person who approved it.
+- Developers and coding agents use generated students only. Real exports never enter the repository or an issue.
+
+A hosted version that holds student records would make the project a vendor under the Family Educational Rights and Privacy Act (FERPA), usually as a [school official under the district’s direct control](https://www.troutman.com/insights/student-privacy-concerns-when-educational-institutions-outsource-the-ferpa-school-official-regulations/). State student privacy laws and district contracts add to that. A lawyer should review this before any hosted pilot.
+
+## Technology and hosting
+
+Enrollwright is one Go program with an embedded database and web dashboard. A technician installs a single file, with no separate database or runtime to maintain.
+
+| Part | Choice | Reason |
+| --- | --- | --- |
+| Language | Go | One file for Windows and Linux; no runtime to patch |
+| Database | SQLite, through a driver without C code | No database server; simple backups |
+| Dashboard | Server-rendered HTML with small amounts of htmx | No separate front-end build |
+| AD | `go-ldap` over LDAPS | Encrypted connection is needed to set passwords |
+| Entra | Microsoft Graph over plain HTTPS | A small client for the few calls needed |
+| Google | Google’s official Go client for the Directory API | Maintained by Google |
+| Installs | Windows service and Linux container | Most AD districts run Windows Server |
+| License | AGPL 3.0 or later | Anyone who runs a changed version as a network service must offer its users the source |
+
+Microsoft also offers an [API for provisioning from outside systems](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/inbound-provisioning-api-concepts). It needs an Entra ID P1 or higher license, and it does not document setting a chosen password. Enrollwright uses the regular Graph user calls instead.
+
+### Testing with flat files
+
+The whole system can run on files alone, so development needs no district, AD server or cloud tenant. CSV exports in PowerSchool format go in. A file target stands in for AD, Entra or Google and keeps its accounts in a CSV anyone can open and compare.
+
+The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
+
+### Hosted options
+
+| Option | What we would hold | Recommendation |
+| --- | --- | --- |
+| A. On premises only | Nothing | Version 1.0 |
+| B. Hosted dashboard, on-premises engine | Health, version, run counts and settings; no student records | First paid offering |
+| C. Fully hosted | Student records and admin credentials for every customer | Only if cloud-only districts ask for it |
+
+Option B sells what small districts lack: alerts, updates, backups of settings and support. The engine connects outward, so the district opens no inbound ports. Option C makes one breach affect every district, so it needs security audits, insurance and contracts first.
+
+## Roadmap
+
+The plan aims for a rehearsal at a PowerSchool district on July 1, 2027. Enrollwright previews the rollover without writing, and the district compares it with what staff did by hand. No district has signed up yet, so the search runs alongside the build until April 30. Without one, the rehearsal uses a simulated district, and version 1.0 waits for a real pilot.
+
+The dates are a proposal worked back from July 1 and depend on how many hours the project gets.
+
+| Milestone | Proposed dates, 2027 |
+| --- | --- |
+| M0 Foundations | Jan 4 to Jan 29 |
+| M1 Preview only | Feb 1 to Mar 12 |
+| M2 Google and Entra | Mar 15 to Apr 30 |
+| M3 AD and passwords | May 3 to Jun 11 |
+| M4 Lifecycle and rollover | May 17 to Jun 25 |
+| Rollover rehearsal | Jul 1 |
+| M5 Dashboard and installs | Jul 12 to Sep 10 |
+| Version 1.0 | Oct 1 |
+
+| Milestone | Delivers | Done when |
+| --- | --- | --- |
+| M0 Foundations | Repository, build, settings file, database, generated student data | A new contributor can build and test in one command |
+| M1 Preview only | PowerSchool and OneRoster import, rules, plan, limits, command-line preview | A 10,000-student sample export produces a correct plan in under a minute |
+| M2 Google and Entra | Approve and apply, audit log, both cloud connectors | A test tenant matches the sample export, and a second run changes nothing |
+| M3 AD and passwords | AD connector, first passwords, Password Sync checks | One new student can sign in to AD and Google with the same password |
+| M4 Lifecycle and rollover | Delays, graduates, returning students, rollover | A simulated school year ends with every account in the right state |
+| M5 Dashboard and installs | Web dashboard, reset page, Windows installer, alerts, guides | A technician who has not seen Enrollwright installs it from the guide |
+| Later | Infinite Campus and Skyward presets, hosted dashboard, direct SIS APIs, staff accounts | Decided after pilots |
+
+Until M5 ships the dashboard, technicians review and approve plans on the command line.
+
+## Open questions
+
+Work can start now with the default in each item.
+
+- [ ] **Which PowerSchool district will pilot this?** The default design is a hybrid district with AD, Entra and Google. An Entra-only pilot would push the AD connector later.
+- [ ] **Will contributors keep their copyright?** Default: yes, with a signed-off statement on each commit. The hosted service then stays under the AGPL too. Selling Enrollwright under other terms would need a contributor license agreement from the first outside contribution.
+- [ ] **Do pilots need password changes to flow from Google back to AD?** Default: no; AD or Entra owns the password.

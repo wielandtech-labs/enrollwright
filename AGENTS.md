@@ -1,0 +1,121 @@
+# Guide for coding agents
+
+Enrollwright creates, updates and disables student accounts from a school district's SIS export. A bug can lock thousands of students out, so prefer refusing to act over guessing.
+
+## Before you start
+
+1. Read the issue, then the section of `docs/SPEC.md` it names.
+2. Check that every issue it depends on is closed.
+3. If the issue is labeled `needs-human-input` and that input is missing, comment with what you need and stop.
+4. If the spec and the issue disagree, ask in the issue. Do not choose.
+
+## Rules that are never relaxed
+
+- Never put real student data in code, tests, logs, issues or commits. Use `enrollwright devdata`.
+- Never log, audit or print a password. Use `core.Secret`.
+- Never add a way to delete an account.
+- Never bypass `internal/guard`, and never add a setting that turns off a hard refusal.
+- Match accounts by student number only, never by name.
+- Never write to a real tenant except through the tests in issue #24.
+- Do not copy code from another project without a person's approval, its source link and a license check. Enrollwright is AGPL-3.0-or-later.
+
+## Commands
+
+```sh
+make check      # format, vet, lint, test, vulnerability scan
+go test ./...   # tests only; use this on Windows
+make test-ad    # needs containers; available after issue #25
+```
+
+## Testing
+
+Test with flat files first. `testdata/` holds a small fictional district: PowerSchool exports in, directory CSV files out. No AD, Entra or Google account is needed until a connector issue asks for one. `testdata/README.md` says what each file should produce.
+
+## Layout
+
+```text
+cmd/enrollwright/            command line
+internal/core/           shared types; standard library only
+internal/config/         enrollwright.yaml
+internal/store/          SQLite and migrations
+internal/secrets/        credentials
+internal/importer/       SIS files to core.Student
+internal/rules/          templates, usernames, desired accounts
+internal/lifecycle/      delays, graduates, rollover state
+internal/plan/           compare and order changes
+internal/guard/          limits and refusals
+internal/apply/          carry out plans
+internal/audit/          append-only log
+internal/connector/      ad, entra, google, file, contracttest
+internal/web/            dashboard
+```
+
+`rules`, `lifecycle`, `plan` and `guard` are pure: no network, no database, no clock. Pass the time in.
+
+## Core types
+
+Issue #3 creates these. Changing them later needs its own issue.
+
+```go
+type Student struct {
+	StudentNumber string // permanent key; keep leading zeros
+	Status        Status // active, inactive, pre_enrolled
+	First, Middle, Last, Preferred string
+	Grade         Grade
+	School        string
+	GradYear      int
+	ExitDate      *time.Time
+	ExitReason    string
+	Extra         map[string]string
+}
+
+type Account struct {
+	TargetID      string // the directory's own lasting ID
+	StudentNumber string // empty if not linked
+	Username      string
+	Email         string
+	Enabled       bool
+	Placement     string
+	Groups        []string
+	Fields        map[string]string
+	Privileged    bool   // has any admin role
+	ReadOnly      bool   // managed by another system
+	Version       string // changes whenever the account changes
+}
+
+type Change struct {
+	ID            string // the same on every retry
+	Kind          ChangeKind
+	StudentNumber string
+	TargetID      string
+	Before, After map[string]string
+	Password      Secret // only for create and set_password
+	BaseVersion   string
+	Reason        string
+}
+
+type Reader interface {
+	Name() string
+	Capabilities() Capabilities
+	List(ctx context.Context) ([]Account, error)
+	Get(ctx context.Context, targetID string) (Account, error)
+}
+
+type Connector interface {
+	Reader
+	// Apply must be safe to call twice with the same Change.
+	Apply(ctx context.Context, c Change) (Result, error)
+}
+```
+
+Preview and rehearsal code accepts `Reader`, so it cannot write.
+
+## Finishing an issue
+
+- One issue per pull request. Put `Closes #N` in the description.
+- Every acceptance criterion has a test, or a note on how it was checked.
+- `make check` passes.
+- Add new dependencies only when needed. Give the reason and a license compatible with the AGPL 3.0.
+- New source files start with `SPDX-License-Identifier: AGPL-3.0-or-later`, and commits are signed off (`git commit -s`).
+- Behavior changes update `docs/SPEC.md` in the same pull request.
+- A person reviews changes to `guard`, `apply`, `secrets`, `audit` and every connector.

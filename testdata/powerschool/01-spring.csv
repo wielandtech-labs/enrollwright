@@ -1,0 +1,13 @@
+Student_Number,Enroll_Status,First_Name,Middle_Name,Last_Name,Grade_Level,SchoolID,ExitDate,ExitCode
+001001,0,Alex,James,Smith,9,300,,
+001002,0,Alex,Jordan,Smith,9,300,,
+001003,0,José,,O'Brien-Núñez,8,200,,
+001004,0,Mei,,Li,0,100,,
+001005,0,Priya,Anand,Raghunathan-Venkataraman,11,300,,
+001006,0,Sam,Lee,Carter,12,300,,
+001007,0,Dana,,Fox,12,300,,
+001008,0,Omar,T,Haddad,5,100,,
+001009,1,Riley,Quinn,Stone,7,200,2027-02-12,T1
+001010,0,Nora,,Beck,3,100,,
+001011,-1,Theo,,Marsh,-1,100,,
+001012,0,Ivy,Rose,Dunn,10,300,,
