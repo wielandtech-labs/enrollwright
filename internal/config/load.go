@@ -5,7 +5,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +47,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 // the table in docs/SPEC.md.
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
-		"district", "source", "targets", "allow_ad_and_entra", "username", "email",
+		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
 		"password", "placement", "groups", "lifecycle", "rollover", "limits")
 
 	district := root.section("district", "timezone")
@@ -57,6 +59,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)
+	c.fileTargets(root, out)
 
 	username := root.section("username", "templates", "on_collision", "on_name_change")
 	const templates = "a list of one or more templates"
@@ -122,6 +125,33 @@ func (c *checker) targets(root *section, out *Settings) {
 		c.add(max(lines[TargetAD], lines[TargetEntra]), "targets",
 			"use active_directory or entra, not both. If AD syncs to Entra, use only active_directory. "+
 				"If some students exist only in Entra, also set allow_ad_and_entra: true")
+	}
+}
+
+func (c *checker) fileTargets(root *section, out *Settings) {
+	all := []Target{TargetAD, TargetEntra, TargetGoogle}
+	s := root.section("file_targets", string(TargetAD), string(TargetEntra), string(TargetGoogle))
+	users := map[string]Target{} // path to the target that uses it
+	for _, target := range all {
+		key, path := string(target), ""
+		if !optional(s, key, "the path of a CSV file, in 'single quotes'", &path, parseText) || path == "" {
+			continue
+		}
+		line := s.fields[key].Line
+		if len(out.Targets) > 0 && !slices.Contains(out.Targets, target) {
+			c.add(line, s.join(key), "not listed under targets; add it there or remove it here")
+			continue
+		}
+		clean := filepath.Clean(path)
+		if other, used := users[clean]; used {
+			c.add(line, s.join(key), fmt.Sprintf("same file as %s; give each target its own", s.join(string(other))))
+			continue
+		}
+		users[clean] = target
+		if out.FileTargets == nil {
+			out.FileTargets = map[Target]string{}
+		}
+		out.FileTargets[target] = path
 	}
 }
 

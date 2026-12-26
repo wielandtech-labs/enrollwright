@@ -156,6 +156,7 @@ limits:
 | `source.path` | Required | A folder. It is not checked to exist |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
+| `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
 | `username.templates` | Required | One or more templates |
 | `username.on_collision` | `append_number` | `append_number` |
 | `username.on_name_change` | `keep` | `keep` or `flag` |
@@ -307,6 +308,14 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 The whole system can run on files alone, so development needs no district, AD server or cloud tenant. CSV exports in PowerSchool format go in. A file target stands in for AD, Entra or Google and keeps its accounts in a CSV anyone can open and compare.
 
 A file target behaves like a real directory where it can. It refuses admin and read-only accounts, notices edits made after a plan, and accepts a repeated change without doing it twice. It keeps passwords only as salted hashes. It cannot create OUs, because an empty OU has no row to live in; a placement is only text. Reports call it a file, such as `google (file)`, and one run at a time may write to it.
+
+The `file_targets` setting chooses it. Targets that are not named there are real directories.
+
+```yaml
+targets: [google]
+file_targets:
+  google: 'testdata/directory/google.csv'
+```
 
 The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
 

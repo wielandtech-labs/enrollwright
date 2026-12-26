@@ -27,6 +27,10 @@ type Settings struct {
 	// AllowADAndEntra permits writing to both AD and Entra, for a district
 	// where some students exist only in the cloud.
 	AllowADAndEntra bool
+
+	// FileTargets gives the CSV file that stands in for a target, for
+	// development and tests. Targets that are not here are real directories.
+	FileTargets map[Target]string // not checked to exist
 }
 
 // District describes the district itself.

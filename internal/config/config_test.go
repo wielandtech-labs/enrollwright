@@ -122,6 +122,9 @@ func TestDefaultsMatchExample(t *testing.T) {
 	if got.Groups != nil {
 		t.Errorf("groups = %v, want none", got.Groups)
 	}
+	if got.FileTargets != nil {
+		t.Errorf("file targets = %v, want none", got.FileTargets)
+	}
 	if got.AllowADAndEntra {
 		t.Error("allow_ad_and_entra is on by default")
 	}
@@ -151,6 +154,9 @@ func TestAllowedValues(t *testing.T) {
 		{"flag name changes", "username: {templates: ['{{ .Last }}'], on_name_change: flag}", func(s *Settings) bool { return s.Username.OnNameChange == NameChangeFlag }},
 		{"no groups", "groups: []", func(s *Settings) bool { return len(s.Groups) == 0 }},
 		{"mixed district", "targets: [active_directory, entra]\nallow_ad_and_entra: true", func(s *Settings) bool { return len(s.Targets) == 2 && s.AllowADAndEntra }},
+		{"file target", "file_targets: {google: 'testdata/directory/google.csv'}", func(s *Settings) bool {
+			return len(s.FileTargets) == 1 && s.FileTargets[TargetGoogle] == "testdata/directory/google.csv"
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -219,6 +225,11 @@ func TestProblems(t *testing.T) {
 		{"AD and Entra", "targets:\n  - active_directory\n  - google\n  - entra", 4, "targets", "allow_ad_and_entra: true"},
 		{"AD and Entra refused", "allow_ad_and_entra: false\ntargets: [active_directory, entra]", 2, "targets", "allow_ad_and_entra: true"},
 		{"yes is not true", "allow_ad_and_entra: yes", 1, "allow_ad_and_entra", "true or false"},
+		{"unknown file target", "file_targets:\n  okta: a.csv", 2, "file_targets.okta", "allowed here: active_directory, entra, google"},
+		{"unlisted file target", "file_targets:\n  entra: a.csv", 2, "file_targets.entra", "not listed under targets"},
+		{"file target with no path", "file_targets:\n  google:", 2, "file_targets.google", "path of a CSV file"},
+		{"file targets as a list", "file_targets: [google]", 1, "file_targets", "these keys: active_directory"},
+		{"file targets that share a file", "targets: [active_directory, google]\nfile_targets:\n  google: a.csv\n  active_directory: ./a.csv", 3, "file_targets.google", "same file as file_targets.active_directory"},
 		{"no templates", "username:\n  templates: []", 2, "username.templates", "one or more templates"},
 		{"empty template", "username:\n  templates:\n    - ''", 3, "username.templates[0]", "a template"},
 		{"template without quotes", "username:\n  templates:\n    - {{ .Last }}", 3, "username.templates[0]", "in quotes"},
