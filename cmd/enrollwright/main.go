@@ -13,8 +13,9 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
-  devdata   Write made-up student exports for development and tests
-  version   Print the version, commit and build date
+  config check --config PATH   Check a settings file and print every problem
+  devdata --out DIR            Write made-up student exports for development and tests
+  version                      Print the version, commit and build date
 `
 
 func main() {
@@ -28,6 +29,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
+		return configCheck(args[2:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "devdata" {
 		return runDevdata(args[1:], stdout, stderr)
