@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package config
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+)
+
+// Settings is a checked enrollwright.yaml. Templates are kept as written;
+// internal/rules parses them.
+type Settings struct {
+	District  District
+	Source    Source
+	Targets   []Target // at least one, without repeats
+	Username  Username
+	Email     string // template
+	Password  Password
+	Placement Placement
+	Groups    []Group
+	Lifecycle Lifecycle
+	Rollover  Rollover
+	Limits    Limits
+
+	// AllowADAndEntra permits writing to both AD and Entra, for a district
+	// where some students exist only in the cloud.
+	AllowADAndEntra bool
+}
+
+// District describes the district itself.
+type District struct {
+	Timezone *time.Location
+}
+
+// Source says where SIS exports arrive.
+type Source struct {
+	Type SourceType
+	Path string // not checked to exist
+}
+
+// SourceType is a format of SIS export.
+type SourceType string
+
+// The known export formats.
+const (
+	SourceOneRoster SourceType = "oneroster-csv"
+	SourceMapped    SourceType = "mapped-csv"
+)
+
+// Target is a directory that Enrollwright writes to.
+type Target string
+
+// The known targets.
+const (
+	TargetAD     Target = "active_directory"
+	TargetEntra  Target = "entra"
+	TargetGoogle Target = "google"
+)
+
+// Username says how usernames are made.
+type Username struct {
+	Templates    []string // tried in order; at least one
+	OnCollision  CollisionAction
+	OnNameChange NameChangeAction
+}
+
+// CollisionAction is what to do when every username template is taken.
+type CollisionAction string
+
+// CollisionAppendNumber adds a number to the username.
+const CollisionAppendNumber CollisionAction = "append_number"
+
+// NameChangeAction is what to do when a student's name changes. None of them
+// renames the account.
+type NameChangeAction string
+
+// The known actions for a name change.
+const (
+	NameChangeKeep NameChangeAction = "keep"
+	NameChangeFlag NameChangeAction = "flag"
+)
+
+// PasswordPassphrase is the Password.Initial value that asks for a generated
+// passphrase.
+const PasswordPassphrase = "passphrase"
+
+// Password says how first passwords are made.
+type Password struct {
+	Initial              string // PasswordPassphrase or a template
+	ForceChangeFromGrade core.Grade
+}
+
+// Placement says which OU an account goes in.
+type Placement struct {
+	Mode PlacementMode
+	OU   string // template
+}
+
+// PlacementMode is what student OUs are based on.
+type PlacementMode string
+
+// The known placement modes.
+const (
+	PlacementGrade  PlacementMode = "grade"
+	PlacementCohort PlacementMode = "cohort"
+)
+
+// Group is a group that students are added to.
+type Group struct {
+	Name string // template
+}
+
+// Lifecycle says when accounts are disabled.
+type Lifecycle struct {
+	InactiveDisableAfter         Days
+	GraduateDisableAfter         Days
+	MissingImportsBeforeInactive int // at least 1
+}
+
+// Days is a number of calendar days in the district's time zone. It is not a
+// time.Duration, because a day is not always 24 hours.
+type Days int
+
+// Rollover describes the yearly grade change. Opens is always before Closes in
+// the same calendar year.
+type Rollover struct {
+	Opens          MonthDay
+	Closes         MonthDay
+	ResetPasswords bool
+}
+
+// MonthDay is a date that comes round every year. It is never February 29.
+type MonthDay struct {
+	Month time.Month
+	Day   int
+}
+
+// Before reports whether m comes earlier in the calendar year than other.
+func (m MonthDay) Before(other MonthDay) bool {
+	if m.Month != other.Month {
+		return m.Month < other.Month
+	}
+	return m.Day < other.Day
+}
+
+// String returns the date as MM-DD.
+func (m MonthDay) String() string {
+	return fmt.Sprintf("%02d-%02d", int(m.Month), m.Day)
+}
+
+// Limits holds the safety limits a district can tune, in percent.
+type Limits struct {
+	MaxDisablePercent    float64
+	MaxImportDropPercent float64
+}
+
+// maxLimitPercent is the highest value for either limit. At 100 percent a
+// limit could never trip.
+const maxLimitPercent = 25
+
+// defaults returns the settings used for keys that are left out. Required keys
+// have no default.
+func defaults() Settings {
+	grade3, err := core.ParseGrade("3")
+	if err != nil {
+		panic(err) // can't happen
+	}
+	return Settings{
+		Username:  Username{OnCollision: CollisionAppendNumber, OnNameChange: NameChangeKeep},
+		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
+		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
+		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
+		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5},
+	}
+}

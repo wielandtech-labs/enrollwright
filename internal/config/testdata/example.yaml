@@ -1,0 +1,32 @@
+district:
+  timezone: America/Detroit
+source:
+  type: oneroster-csv          # or mapped-csv
+  path: 'D:\enrollwright\incoming'
+targets: [active_directory, google]
+username:
+  templates:                   # tried in order until one is free
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Middle | initial }}{{ .Last | slug | max 10 }}'
+  on_collision: append_number
+  on_name_change: keep         # or flag
+email: '{{ .Username }}@students.example.org'
+password:
+  initial: passphrase          # or a template
+  force_change_from_grade: 3
+placement:
+  mode: grade                  # or cohort
+  ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
+groups:
+  - name: 'students-{{ .School }}'
+lifecycle:
+  inactive_disable_after: 0d
+  graduate_disable_after: 60d
+  missing_imports_before_inactive: 3
+rollover:
+  opens: '07-01'
+  closes: '08-31'
+  reset_passwords: false
+limits:
+  max_disable_percent: 2
+  max_import_drop_percent: 5
