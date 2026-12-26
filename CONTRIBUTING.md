@@ -22,9 +22,25 @@ For anything without an issue, open one first.
 1. Read the issue and the section of [`docs/SPEC.md`](docs/SPEC.md) it names.
 2. Follow the rules and layout in [`AGENTS.md`](AGENTS.md). They apply to people too.
 3. Add tests for each acceptance criterion.
-4. Open one pull request per issue, with `Closes #N` in the description.
+4. Run the checks below.
+5. Open one pull request per issue, with `Closes #N` in the description.
 
 You're welcome to use coding agents. You're responsible for what you submit, so read and test it first.
+
+## Run the checks
+
+You need Go, git, make and a C compiler. Go downloads the other tools the first time.
+
+```sh
+make check         # format, license lines, vet, lint, test, vulnerability scan
+make fmt           # fix formatting
+make cross-build   # build for Linux and Windows
+make licenses      # dependency licenses; run it when go.mod changes
+```
+
+On Windows, run `go test ./...`. CI runs the rest for you.
+
+Start every new Go file with `// SPDX-License-Identifier: AGPL-3.0-or-later`. The allowed dependency licenses are listed in the [`Makefile`](Makefile).
 
 ## Sign your commits off
 
