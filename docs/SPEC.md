@@ -147,6 +147,34 @@ limits:
   max_import_drop_percent: 5
 ```
 
+`enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It never repeats a value, which could be a credential. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
+
+| Key | If left out | Allowed |
+| --- | --- | --- |
+| `district.timezone` | Required | An IANA time zone, such as `America/Detroit` |
+| `source.type` | Required | `oneroster-csv` or `mapped-csv` |
+| `source.path` | Required | A folder. It is not checked to exist |
+| `targets` | Required | One or more of `active_directory`, `entra` and `google` |
+| `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
+| `username.templates` | Required | One or more templates |
+| `username.on_collision` | `append_number` | `append_number` |
+| `username.on_name_change` | `keep` | `keep` or `flag` |
+| `email` | Required | A template |
+| `password.initial` | `passphrase` | `passphrase`, or a template containing `{{ }}`. One fixed password for every student is refused |
+| `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
+| `placement.mode` | Required | `grade` or `cohort` |
+| `placement.ou` | Required | A template |
+| `groups` | No groups | A list; each item has a `name`, which is a template |
+| `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
+| `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
+| `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
+| `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
+| `rollover.reset_passwords` | `false` | `true` or `false` |
+| `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip |
+| `limits.max_import_drop_percent` | `5` | 0 to 25 |
+
+Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
+
 ### Rules that hold in every district
 
 - A username is generated once and saved. Later grade, cohort or template changes never rename an account.
