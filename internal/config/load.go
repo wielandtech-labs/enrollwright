@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package config
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata" // Windows has no time zone files that Go can read
+	"unicode"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+)
+
+// Load reads and checks a settings file. If the file was read but is not
+// valid, the error is of type Problems.
+func Load(path string) (*Settings, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("can't read the settings file: %w", err)
+	}
+	return Parse(path, data)
+}
+
+// Parse checks the contents of a settings file. The name is used only in
+// problems. Any error is of type Problems.
+func Parse(name string, data []byte) (*Settings, error) {
+	c := &checker{file: name}
+	settings := defaults()
+	if root := c.document(data); root != nil {
+		c.settings(root, &settings)
+	}
+	if len(c.problems) > 0 {
+		return nil, c.sorted()
+	}
+	return &settings, nil
+}
+
+// settings checks every key. A new key goes in the list for its section and in
+// the table in docs/SPEC.md.
+func (c *checker) settings(node *yaml.Node, out *Settings) {
+	root := c.section(node, "", 1,
+		"district", "source", "targets", "allow_ad_and_entra", "username", "email",
+		"password", "placement", "groups", "lifecycle", "rollover", "limits")
+
+	district := root.section("district", "timezone")
+	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
+
+	source := root.section("source", "type", "path")
+	required(source, "type", "oneroster-csv or mapped-csv", &out.Source.Type, oneOf(SourceOneRoster, SourceMapped))
+	required(source, "path", "the folder where the SIS puts its exports, in 'single quotes'", &out.Source.Path, parseText)
+
+	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
+	c.targets(root, out)
+
+	username := root.section("username", "templates", "on_collision", "on_name_change")
+	const templates = "a list of one or more templates"
+	for _, item := range username.list("templates", templates, true) {
+		if text, ok := value(c, item.node, item.path, "a template, in quotes", parseText); ok {
+			out.Username.Templates = append(out.Username.Templates, text)
+		}
+	}
+	optional(username, "on_collision", "append_number", &out.Username.OnCollision, oneOf(CollisionAppendNumber))
+	optional(username, "on_name_change", "keep or flag", &out.Username.OnNameChange, oneOf(NameChangeKeep, NameChangeFlag))
+
+	required(root, "email", "a template, such as '{{ .Username }}@students.example.org'", &out.Email, parseText)
+
+	password := root.section("password", "initial", "force_change_from_grade")
+	optional(password, "initial",
+		"passphrase, or a template containing {{ }}. One fixed password for every student is not allowed. "+
+			"For a connector's password, "+secretsHint,
+		&out.Password.Initial, parseInitialPassword)
+	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
+
+	placement := root.section("placement", "mode", "ou")
+	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
+	required(placement, "ou", "a template, such as '/Students/{{ .School }}'", &out.Placement.OU, parseText)
+
+	for _, item := range root.list("groups", "a list of groups, each with a name", false) {
+		var group Group
+		entry := c.section(item.node, item.path, item.node.Line, "name")
+		required(entry, "name", "a template, such as 'students-{{ .School }}'", &group.Name, parseText)
+		out.Groups = append(out.Groups, group)
+	}
+
+	const days = "whole days, such as 0d or 60d, up to 9999d"
+	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive")
+	optional(lifecycle, "inactive_disable_after", days, &out.Lifecycle.InactiveDisableAfter, parseDays)
+	optional(lifecycle, "graduate_disable_after", days, &out.Lifecycle.GraduateDisableAfter, parseDays)
+	optional(lifecycle, "missing_imports_before_inactive", "a whole number, 1 or more",
+		&out.Lifecycle.MissingImportsBeforeInactive, parseCount)
+
+	c.rollover(root, out)
+
+	percent := fmt.Sprintf("a number from 0 to %d", maxLimitPercent)
+	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent")
+	optional(limits, "max_disable_percent", percent, &out.Limits.MaxDisablePercent, parsePercent)
+	optional(limits, "max_import_drop_percent", percent, &out.Limits.MaxImportDropPercent, parsePercent)
+}
+
+func (c *checker) targets(root *section, out *Settings) {
+	const allowed = "active_directory, entra or google"
+	lines := map[Target]int{}
+	for _, item := range root.list("targets", "a list with one or more of active_directory, entra and google", true) {
+		target, ok := value(c, item.node, item.path, allowed, oneOf(TargetAD, TargetEntra, TargetGoogle))
+		if !ok {
+			continue
+		}
+		if first, repeated := lines[target]; repeated {
+			c.add(item.node.Line, item.path, fmt.Sprintf("already listed on line %d; list each target once", first))
+			continue
+		}
+		lines[target] = item.node.Line
+		out.Targets = append(out.Targets, target)
+	}
+	if lines[TargetAD] > 0 && lines[TargetEntra] > 0 && !out.AllowADAndEntra {
+		c.add(max(lines[TargetAD], lines[TargetEntra]), "targets",
+			"use active_directory or entra, not both. If AD syncs to Entra, use only active_directory. "+
+				"If some students exist only in Entra, also set allow_ad_and_entra: true")
+	}
+}
+
+func (c *checker) rollover(root *section, out *Settings) {
+	const date = "a date as MM-DD, such as '07-01', but not 02-29"
+	s := root.section("rollover", "opens", "closes", "reset_passwords")
+	opensOK := optional(s, "opens", date, &out.Rollover.Opens, parseMonthDay)
+	closesOK := optional(s, "closes", date, &out.Rollover.Closes, parseMonthDay)
+	optional(s, "reset_passwords", "true or false", &out.Rollover.ResetPasswords, parseBool)
+
+	if opensOK && closesOK && !out.Rollover.Opens.Before(out.Rollover.Closes) {
+		key := "closes"
+		if s.fields[key] == nil {
+			key = "opens"
+		}
+		c.add(s.fields[key].Line, s.join(key), fmt.Sprintf(
+			"the window must open before it closes in the same calendar year; the defaults are opens %s and closes %s",
+			defaults().Rollover.Opens, defaults().Rollover.Closes))
+	}
+}
+
+// parseText refuses control characters. In double quotes, YAML turns
+// "D:\enrollwright" into an escape character followed by "nrollwright".
+func parseText(s string) (string, bool) {
+	return s, strings.TrimSpace(s) != "" && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func parseBool(s string) (value, ok bool) {
+	return s == "true", s == "true" || s == "false"
+}
+
+func oneOf[T ~string](allowed ...T) func(string) (T, bool) {
+	return func(s string) (T, bool) {
+		for _, a := range allowed {
+			if s == string(a) {
+				return a, true
+			}
+		}
+		return "", false
+	}
+}
+
+func parseTimezone(s string) (*time.Location, bool) {
+	// Go reads these two as UTC and as the server's own time zone.
+	if s == "" || s == "Local" {
+		return nil, false
+	}
+	location, err := time.LoadLocation(s)
+	return location, err == nil
+}
+
+func parseGrade(s string) (core.Grade, bool) {
+	grade, err := core.ParseGrade(s)
+	return grade, err == nil
+}
+
+var templateAction = regexp.MustCompile(`(?s)\{\{.+\}\}`)
+
+func parseInitialPassword(s string) (string, bool) {
+	_, ok := parseText(s)
+	return s, ok && (s == PasswordPassphrase || templateAction.MatchString(s))
+}
+
+// These allow no leading zeros, which YAML would read as octal.
+var (
+	daysPattern    = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})d$`)
+	countPattern   = regexp.MustCompile(`^[1-9][0-9]*$`)
+	percentPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+)
+
+func parseDays(s string) (Days, bool) {
+	if !daysPattern.MatchString(s) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+	return Days(n), err == nil
+}
+
+func parseCount(s string) (int, bool) {
+	if !countPattern.MatchString(s) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+func parsePercent(s string) (float64, bool) {
+	if !percentPattern.MatchString(s) {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	return n, err == nil && n <= maxLimitPercent
+}
+
+func parseMonthDay(s string) (MonthDay, bool) {
+	// Without a year, Go uses year 0, which is a leap year.
+	date, err := time.Parse("01-02", s)
+	if err != nil || (date.Month() == time.February && date.Day() == 29) {
+		return MonthDay{}, false
+	}
+	return MonthDay{date.Month(), date.Day()}, true
+}
