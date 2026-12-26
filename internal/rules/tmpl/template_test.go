@@ -331,6 +331,52 @@ func TestRenderSecret(t *testing.T) {
 	}
 }
 
+func TestPasswordTemplatesMustVary(t *testing.T) {
+	tests := []struct {
+		text string
+		ok   bool
+	}{
+		{`{{ .StudentNumber }}`, true},
+		{`word{{ .StudentNumber | last 4 }}`, true},
+		{`{{ last 4 .StudentNumber }}`, true},
+		{`{{ .Extra.homeroom | default .StudentNumber }}`, true},
+		{`word{{ .Extra.homeroom }}`, false}, // the column can be blank
+		{`{{ .Preferred | default .First }}`, true},
+		{`{{ if .Preferred }}{{ .School }}{{ else }}{{ .Last }}{{ end }}`, true},
+		{`{{ if .Preferred }}a{{ end }}{{ .Last }}`, true},
+		{`word`, false},
+		{`{{ "word" }}`, false},
+		{`{{ "word" | upper }}`, false},
+		{`{{ ("word") }}`, false},
+		{`word{{ .Middle }}`, false},
+		{`{{ .Middle | default "word" }}`, false},
+		{`{{ .GradYear | default "word" }}`, false},
+		{`{{ default "word" .GradYear }}`, false},
+		{`{{ "word" | default .First }}`, false},
+		{`{{ if .Preferred }}{{ .Last }}{{ else }}word{{ end }}`, false},
+		{`{{ if .Preferred }}{{ .Last }}{{ end }}`, false},
+	}
+	for _, tt := range tests {
+		_, err := Parse(tt.text, Scope{Extra: []string{"homeroom"}, Password: true})
+		if (err == nil) != tt.ok {
+			t.Errorf("Parse(%s) = %v, want accepted = %t", tt.text, err, tt.ok)
+		}
+		if err != nil && strings.Contains(err.Error(), "word{") {
+			t.Errorf("Parse(%s) repeats the template: %v", tt.text, err)
+		}
+	}
+}
+
+func TestRenderSecretRefusesAnEmptyPassword(t *testing.T) {
+	tm, err := Parse(`{{ .First | slug }}`, Scope{Password: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.RenderSecret(Data{Student: core.Student{First: "李"}}); err == nil {
+		t.Error("an empty password was accepted")
+	}
+}
+
 func TestRenderConcurrently(t *testing.T) {
 	tm, err := Parse(specUsername1, Scope{})
 	if err != nil {
@@ -361,6 +407,7 @@ func FuzzTemplate(f *testing.F) {
 	}
 	f.Add(specUsername1, "\xff", "", -1)
 	f.Fuzz(func(t *testing.T, text, first, last string, gradYear int) {
+		_, _ = Parse(text, Scope{Username: true, Password: true}) // must not panic
 		tm, err := Parse(text, Scope{Username: true, Extra: []string{"homeroom"}})
 		if err != nil {
 			return

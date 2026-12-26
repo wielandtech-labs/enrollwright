@@ -167,6 +167,7 @@ A template can use these fields: `.First`, `.Middle`, `.Last`, `.Preferred`, `.G
 - Mistakes in a template are reported when the settings load, not during a run.
 - A template that uses a value the student does not have is an error. A blank middle or preferred name, or a blank extra column, is allowed.
 - Output over 1,024 characters is an error. It is never cut short.
+- A password template must always include a field that every student has. `{{ "word" }}` and `{{ .Middle | default "word" }}` are refused, because they give students a fixed password.
 
 ### Rules that hold in every district
 

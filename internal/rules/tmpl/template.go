@@ -34,6 +34,9 @@ type Scope struct {
 	Username bool
 	// Extra lists the names allowed after .Extra, as in .Extra.homeroom.
 	Extra []string
+	// Password refuses a template that could give students a fixed password,
+	// such as {{ "word" }} or {{ .Middle | default "word" }}.
+	Password bool
 }
 
 // Data is what a template is rendered from.
@@ -66,6 +69,9 @@ func Parse(text string, scope Scope) (*Template, error) {
 	c.list(tree.Root)
 	if len(c.problems) > 0 {
 		return nil, errors.Join(c.problems...)
+	}
+	if scope.Password && listVariety(tree.Root) != varies {
+		return nil, errors.New("a password template must always include a field that every student has, such as .StudentNumber, so that no password is fixed text")
 	}
 
 	t, err := template.New(name).Funcs(functions).AddParseTree(name, tree)
@@ -106,11 +112,14 @@ func (t *Template) Render(d Data) (string, error) {
 	return out.String(), nil
 }
 
-// RenderSecret is Render for password templates.
+// RenderSecret is Render for password templates. An empty password is an error.
 func (t *Template) RenderSecret(d Data) (core.Secret, error) {
 	s, err := t.Render(d)
 	if err != nil {
 		return core.Secret{}, err
+	}
+	if s == "" {
+		return core.Secret{}, renderError("the password is empty")
 	}
 	return core.NewSecret(s), nil
 }
