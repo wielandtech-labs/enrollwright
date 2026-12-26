@@ -263,6 +263,51 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+func TestTemplatesAreCheckedWhenSettingsLoad(t *testing.T) {
+	text := `district:
+  timezone: America/Detroit
+source:
+  type: mapped-csv
+  path: 'in'
+targets: [google]
+username:
+  templates:
+    - '{{ .Last | slug }}'
+    - '{{ .Username }}'
+email: '{{ .Frist }}{{ .Last | title }}@example.org'
+password:
+  initial: '{{ "Hunter2" }}'
+placement:
+  mode: grade
+  ou: '/{{ range .School }}x{{ end }}'
+groups:
+  - name: '{{ .School'
+`
+	want := []struct {
+		line         int
+		key, message string
+	}{
+		{10, "username.templates[1]", "not known yet"},
+		{11, "email", "unknown field .Frist"},
+		{11, "email", `unknown function "title"`},
+		{13, "password.initial", "must always include a field"},
+		{16, "placement.ou", "loops"},
+		{18, "groups[0].name", "not valid"},
+	}
+	got := problemsOf(t, text)
+	if len(got) != len(want) {
+		t.Fatalf("got %d problems, want %d:\n%v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].Line != w.line || got[i].Key != w.key || !strings.Contains(got[i].Message, w.message) {
+			t.Errorf("got %v, want line %d, %s: %s", got[i], w.line, w.key, w.message)
+		}
+	}
+	if strings.Contains(got.Error(), "Hunter2") {
+		t.Errorf("a problem repeats the password: %v", got)
+	}
+}
+
 func TestWholeFileProblems(t *testing.T) {
 	tests := []struct {
 		name string
