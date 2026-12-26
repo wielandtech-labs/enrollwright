@@ -97,7 +97,7 @@ Every importer produces the same record, so the rest of the system never sees a 
 | `middle_name`, `preferred_first_name` | No | Collision handling and display name |
 | `grade` | Yes | PK, K, 1 to 12 |
 | `school_code` | Yes | Primary school only |
-| `grad_year` | No | Read from the SIS, or worked out from grade and school year |
+| `grad_year` | No | Read from the SIS, or worked out from grade and school year. PK counts as one year before K |
 | `exit_date`, `exit_reason` | No | Choosing the disable delay |
 | `extra` | No | Any mapped column a district wants in its rules |
 
