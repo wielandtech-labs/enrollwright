@@ -147,6 +147,27 @@ limits:
   max_import_drop_percent: 5
 ```
 
+### Templates
+
+A template can use these fields: `.First`, `.Middle`, `.Last`, `.Preferred`, `.Grade`, `.GradYear`, `.School`, `.StudentNumber`, `.Username` (except in username templates) and `.Extra.name` for a mapped extra column.
+
+| Function | Result |
+| --- | --- |
+| `lower`, `upper` | Changes the case |
+| `slug` | Lowercases, removes accents, and keeps only `a` to `z` and `0` to `9` |
+| `initial` | The first character of the slug, so Élodie gives `e` |
+| `first 3`, `max 3` | The first 3 characters |
+| `last 2` | The last 2 characters |
+| `pad 6` | Adds zeros on the left, up to 6 characters |
+| `replace "a" "b"` | Replaces every `a` with `b` |
+| `default "x"` | Uses `x`, or another field, if the value is blank or missing |
+
+`{{ if .Preferred }}…{{ else }}…{{ end }}` checks whether one field is filled in. Loops, variables, comparisons, other templates and Go’s built-in functions are refused.
+
+- Mistakes in a template are reported when the settings load, not during a run.
+- A template that uses a value the student does not have is an error. A blank middle or preferred name, or a blank extra column, is allowed.
+- Output over 1,024 characters is an error. It is never cut short.
+
 ### Rules that hold in every district
 
 - A username is generated once and saved. Later grade, cohort or template changes never rename an account.
