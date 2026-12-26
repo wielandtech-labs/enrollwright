@@ -268,6 +268,20 @@ func TestParseErrorsDoNotRepeatFixedText(t *testing.T) {
 	}
 }
 
+func TestPasswordParseErrorsDoNotRepeatNames(t *testing.T) {
+	for _, text := range []string{
+		`{{ Hunter2 }}`, `{{ .Hunter2 }}`, `{{ .Extra.Hunter2 }}`, `{{ .First | default Hunter2 }}`,
+		`{{ .First.Hunter2 }}`, `{{ $Hunter2 }}`, `{{ .Last | Hunter2 }}`,
+	} {
+		_, err := Parse(text, Scope{Password: true})
+		if err == nil {
+			t.Errorf("Parse(%q) succeeded, want an error", text)
+		} else if strings.Contains(err.Error(), "Hunter2") {
+			t.Errorf("Parse(%q) repeats a name: %v", text, err)
+		}
+	}
+}
+
 func TestRenderRefusesMissingValues(t *testing.T) {
 	scope := Scope{Username: true, Extra: []string{"homeroom"}}
 	for _, field := range []string{

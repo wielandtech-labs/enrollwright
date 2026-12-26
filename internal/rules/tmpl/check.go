@@ -13,16 +13,26 @@ import (
 // a feature that a later Go version adds is refused too.
 type checker struct {
 	username bool
+	password bool // leave names out of problems: one could be a password
 	extra    map[string]bool
 	problems []error
 }
 
 func newChecker(scope Scope) *checker {
-	c := &checker{username: scope.Username, extra: map[string]bool{}}
+	c := &checker{username: scope.Username, password: scope.Password, extra: map[string]bool{}}
 	for _, name := range scope.Extra {
 		c.extra[name] = true
 	}
 	return c
+}
+
+// unknown reports a name that is not allowed.
+func (c *checker) unknown(kind, name, help string) {
+	if c.password {
+		c.problem("unknown %s: %s", kind, help)
+	} else {
+		c.problem("unknown %s %s: %s", kind, name, help)
+	}
 }
 
 func (c *checker) problem(format string, args ...any) {
@@ -94,7 +104,7 @@ func (c *checker) pipe(pipe *parse.PipeNode) {
 func (c *checker) call(name string, args []parse.Node, piped bool) {
 	kinds, ok := signatures[name]
 	if !ok {
-		c.problem("unknown function %q: use lower, upper, initial, slug, max, first, last, pad, replace or default", name)
+		c.unknown("function", strconv.Quote(name), "use lower, upper, initial, slug, max, first, last, pad, replace or default")
 		return
 	}
 	if !piped {
@@ -158,7 +168,7 @@ func (c *checker) text(node parse.Node) {
 	case *parse.NumberNode:
 		c.problems = append(c.problems, errors.New("a number used as text must be in quotes"))
 	case *parse.IdentifierNode:
-		c.problem("function %q must be in brackets or after |", node.Ident)
+		c.problem("a function must be in brackets or after |")
 	default:
 		c.problem("only fields such as .First, text in quotes and functions are allowed inside {{ }}")
 	}
@@ -171,12 +181,12 @@ func (c *checker) field(node *parse.FieldNode) {
 		if len(node.Ident) != 2 {
 			c.problem(".Extra needs one column name, such as .Extra.homeroom")
 		} else if !c.extra[node.Ident[1]] {
-			c.problem("unknown field .Extra.%s: it is not a mapped extra column", node.Ident[1])
+			c.unknown("field", ".Extra."+node.Ident[1], "it is not a mapped extra column")
 		}
 	case name == "Username" && !c.username:
 		c.problem(".Username can't be used here, because the username is not known yet")
 	case name != "Username" && !fieldNames[name]:
-		c.problem("unknown field .%s: use .First, .Middle, .Last, .Preferred, .Grade, .GradYear, .School, .StudentNumber, .Username or .Extra", name)
+		c.unknown("field", "."+name, "use .First, .Middle, .Last, .Preferred, .Grade, .GradYear, .School, .StudentNumber, .Username or .Extra")
 	case len(node.Ident) > 1:
 		c.problem(".%s has no fields of its own", name)
 	}
