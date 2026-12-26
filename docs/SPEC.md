@@ -274,6 +274,16 @@ Enrollwright is one Go program with an embedded database and web dashboard. A te
 
 Microsoft also offers an [API for provisioning from outside systems](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/inbound-provisioning-api-concepts). It needs an Entra ID P1 or higher license, and it does not document setting a chosen password. Enrollwright uses the regular Graph user calls instead.
 
+### Database file
+
+- `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
+- A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
+- Reading and backing up need no lock.
+- `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
+- Backups leave out first passwords, which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
+- To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.
+- The database and its backups hold student names. On Linux only their owner can read them. On Windows they get the permissions of their folder.
+
 ### Testing with flat files
 
 The whole system can run on files alone, so development needs no district, AD server or cloud tenant. CSV exports in PowerSchool format go in. A file target stands in for AD, Entra or Google and keeps its accounts in a CSV anyone can open and compare.

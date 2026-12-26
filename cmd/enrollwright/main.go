@@ -13,7 +13,8 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
-  version   Print the version, commit and build date
+  db backup   Copy the database, even while it is in use
+  version     Print the version, commit and build date
 `
 
 func main() {
@@ -27,6 +28,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if len(args) > 0 && args[0] == "db" {
+		return runDB(args[1:], stdout, stderr)
 	}
 	// Nothing useful can be done if writing to stderr fails.
 	_, _ = fmt.Fprint(stderr, usage)
