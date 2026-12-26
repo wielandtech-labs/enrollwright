@@ -278,6 +278,8 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 
 The whole system can run on files alone, so development needs no district, AD server or cloud tenant. CSV exports in PowerSchool format go in. A file target stands in for AD, Entra or Google and keeps its accounts in a CSV anyone can open and compare.
 
+A file target behaves like a real directory where it can. It refuses admin and read-only accounts, notices edits made after a plan, and accepts a repeated change without doing it twice. It keeps passwords only as salted hashes. It cannot create OUs, because an empty OU has no row to live in; a placement is only text. Reports call it a file, such as `google (file)`, and one run at a time may write to it.
+
 The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
 
 ### Hosted options

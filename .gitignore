@@ -20,6 +20,8 @@
 # Exports: only the made-up files in testdata belong in this repository
 *.csv
 !/testdata/**/*.csv
+*.csv.lock
+.*.csv.*.tmp
 
 # Editors and systems
 .idea/
