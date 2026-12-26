@@ -54,7 +54,7 @@ internal/web/            dashboard
 
 ## Core types
 
-Issue #3 creates these. Changing them later needs its own issue.
+These are in `internal/core`. Changing them needs its own issue.
 
 ```go
 type Student struct {
@@ -73,6 +73,7 @@ type Account struct {
 	TargetID      string // the directory's own lasting ID
 	StudentNumber string // empty if not linked
 	Username      string
+	Aliases       []string // other names that can't be given to anyone else
 	Email         string
 	Enabled       bool
 	Placement     string
@@ -83,15 +84,39 @@ type Account struct {
 	Version       string // changes whenever the account changes
 }
 
+type DesiredAccount struct {
+	Target        string // the target's name in the settings
+	StudentNumber string
+	Username      string
+	Email         string
+	Enabled       bool
+	Placement     string
+	Groups        []string
+	Fields        map[string]string // only fields Enrollwright owns
+}
+
+// create, update, move, disable, enable, set_password, add_group,
+// remove_group, create_ou. There is no delete.
+type ChangeKind string
+
 type Change struct {
 	ID            string // the same on every retry
 	Kind          ChangeKind
 	StudentNumber string
 	TargetID      string
-	Before, After map[string]string
+	Before, After map[string]string // use the Key constants and FieldKey
 	Password      Secret // only for create and set_password
 	BaseVersion   string
 	Reason        string
+}
+
+type Result struct {
+	TargetID string
+	Version  string
+}
+
+type Capabilities struct {
+	Changes []ChangeKind
 }
 
 type Reader interface {
@@ -107,6 +132,8 @@ type Connector interface {
 	Apply(ctx context.Context, c Change) (Result, error)
 }
 ```
+
+Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused` and `RetryableError`.
 
 Preview and rehearsal code accepts `Reader`, so it cannot write.
 
