@@ -9,8 +9,8 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
-// Settings is a checked enrollwright.yaml. Templates are kept as written;
-// internal/rules parses them.
+// Settings is a checked enrollwright.yaml. Templates are kept as written,
+// and internal/rules/tmpl has accepted them.
 type Settings struct {
 	District  District
 	Source    Source

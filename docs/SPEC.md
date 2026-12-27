@@ -147,7 +147,7 @@ limits:
   max_import_drop_percent: 5
 ```
 
-`enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It never repeats a value, which could be a credential. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
+`enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It never repeats a value, which could be a credential. For a template, it names an unknown field or function, except in a password template. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
 
 | Key | If left out | Allowed |
 | --- | --- | --- |
@@ -161,7 +161,7 @@ limits:
 | `username.on_collision` | `append_number` | `append_number` |
 | `username.on_name_change` | `keep` | `keep` or `flag` |
 | `email` | Required | A template |
-| `password.initial` | `passphrase` | `passphrase`, or a template containing `{{ }}`. One fixed password for every student is refused |
+| `password.initial` | `passphrase` | `passphrase`, or a [template](#templates) that includes the student’s data. One fixed password for every student is refused |
 | `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
 | `placement.mode` | Required | `grade` or `cohort` |
 | `placement.ou` | Required | A template |
@@ -175,6 +175,28 @@ limits:
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
+
+### Templates
+
+A template can use these fields: `.First`, `.Middle`, `.Last`, `.Preferred`, `.Grade`, `.GradYear`, `.School`, `.StudentNumber`, `.Username` (except in username templates) and `.Extra.name` for a mapped extra column.
+
+| Function | Result |
+| --- | --- |
+| `lower`, `upper` | Changes the case |
+| `slug` | Lowercases, removes accents, and keeps only `a` to `z` and `0` to `9` |
+| `initial` | The first character of the slug, so Élodie gives `e` |
+| `first 3`, `max 3` | The first 3 characters |
+| `last 2` | The last 2 characters |
+| `pad 6` | Adds zeros on the left, up to 6 characters |
+| `replace "a" "b"` | Replaces every `a` with `b` |
+| `default "x"` | Uses `x`, or another field, if the value is blank or missing |
+
+`{{ if .Preferred }}…{{ else }}…{{ end }}` checks whether one field is filled in. Loops, variables, comparisons, other templates and Go’s built-in functions are refused.
+
+- Mistakes in a template are reported when the settings load, not during a run.
+- A template that uses a value the student does not have is an error. A blank middle or preferred name, or a blank extra column, is allowed.
+- Output over 1,024 characters is an error. It is never cut short.
+- A password template must always include a field that every student has. `{{ "word" }}` and `{{ .Middle | default "word" }}` are refused, because they give students a fixed password.
 
 ### Rules that hold in every district
 
@@ -302,6 +324,16 @@ Enrollwright is one Go program with an embedded database and web dashboard. A te
 | License | AGPL 3.0 or later | Anyone who runs a changed version as a network service must offer its users the source |
 
 Microsoft also offers an [API for provisioning from outside systems](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/inbound-provisioning-api-concepts). It needs an Entra ID P1 or higher license, and it does not document setting a chosen password. Enrollwright uses the regular Graph user calls instead.
+
+### Database file
+
+- `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
+- A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
+- Reading and backing up need no lock.
+- `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
+- Backups leave out first passwords, which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
+- To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.
+- The database and its backups hold student names. On Linux only their owner can read them. On Windows they get the permissions of their folder.
 
 ### Testing with flat files
 

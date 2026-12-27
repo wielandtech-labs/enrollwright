@@ -17,6 +17,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/rules/tmpl"
 )
 
 // Load reads and checks a settings file. If the file was read but is not
@@ -66,28 +67,35 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	for _, item := range username.list("templates", templates, true) {
 		if text, ok := value(c, item.node, item.path, "a template, in quotes", parseText); ok {
 			out.Username.Templates = append(out.Username.Templates, text)
+			c.template(item.node.Line, item.path, text, tmpl.Scope{})
 		}
 	}
 	optional(username, "on_collision", "append_number", &out.Username.OnCollision, oneOf(CollisionAppendNumber))
 	optional(username, "on_name_change", "keep or flag", &out.Username.OnNameChange, oneOf(NameChangeKeep, NameChangeFlag))
 
 	required(root, "email", "a template, such as '{{ .Username }}@students.example.org'", &out.Email, parseText)
+	root.template("email", out.Email, tmpl.Scope{Username: true})
 
 	password := root.section("password", "initial", "force_change_from_grade")
 	optional(password, "initial",
 		"passphrase, or a template containing {{ }}. One fixed password for every student is not allowed. "+
 			"For a connector's password, "+secretsHint,
 		&out.Password.Initial, parseInitialPassword)
+	if out.Password.Initial != PasswordPassphrase {
+		password.template("initial", out.Password.Initial, tmpl.Scope{Username: true, Password: true})
+	}
 	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
 
 	placement := root.section("placement", "mode", "ou")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
 	required(placement, "ou", "a template, such as '/Students/{{ .School }}'", &out.Placement.OU, parseText)
+	placement.template("ou", out.Placement.OU, tmpl.Scope{Username: true})
 
 	for _, item := range root.list("groups", "a list of groups, each with a name", false) {
 		var group Group
 		entry := c.section(item.node, item.path, item.node.Line, "name")
 		required(entry, "name", "a template, such as 'students-{{ .School }}'", &group.Name, parseText)
+		entry.template("name", group.Name, tmpl.Scope{Username: true})
 		out.Groups = append(out.Groups, group)
 	}
 
@@ -104,6 +112,28 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent")
 	optional(limits, "max_disable_percent", percent, &out.Limits.MaxDisablePercent, parsePercent)
 	optional(limits, "max_import_drop_percent", percent, &out.Limits.MaxImportDropPercent, parsePercent)
+}
+
+// template reports every mistake in a template that has been read. An empty one
+// was missing or not allowed, which is already reported.
+func (s *section) template(key, text string, scope tmpl.Scope) {
+	if node := s.fields[key]; node != nil && text != "" {
+		s.c.template(node.Line, s.join(key), text, scope)
+	}
+}
+
+func (c *checker) template(line int, path, text string, scope tmpl.Scope) {
+	_, err := tmpl.Parse(text, scope)
+	if err == nil {
+		return
+	}
+	if several, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, problem := range several.Unwrap() {
+			c.add(line, path, problem.Error())
+		}
+		return
+	}
+	c.add(line, path, err.Error())
 }
 
 func (c *checker) targets(root *section, out *Settings) {
