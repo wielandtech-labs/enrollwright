@@ -106,7 +106,7 @@ func TestTemplateNeedsOnlyTheDistrictsChoices(t *testing.T) {
 	}
 	want := []string{
 		"district.timezone", "source.path", "source.after_import", "targets",
-		"username.templates", "email", "placement.mode", "placement.ou",
+		"username.templates", "email", "placement.mode", "placement.ou", "placement.managed_ous",
 	}
 	if !reflect.DeepEqual(blank, want) {
 		t.Errorf("got  %q\nwant %q", blank, want)
@@ -115,7 +115,7 @@ func TestTemplateNeedsOnlyTheDistrictsChoices(t *testing.T) {
 	filled := string(text)
 	for key, value := range map[string]string{
 		"timezone": "America/Detroit", "path": "in", "after_import": "delete", "targets": "[google]",
-		"templates": "['{{ .StudentNumber }}']", "email": "'{{ .Username }}@students.example.org'", "mode": "grade", "ou": "/Students",
+		"templates": "['{{ .StudentNumber }}']", "email": "'{{ .Username }}@students.example.org'", "mode": "grade", "ou": "/Students", "managed_ous": "[/Students]",
 	} {
 		filled = regexp.MustCompile(`(?m)^( *`+key+`:) .*$`).ReplaceAllString(filled, "$1 "+strings.ReplaceAll(value, "$", "$$"))
 	}

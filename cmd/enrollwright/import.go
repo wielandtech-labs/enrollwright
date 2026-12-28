@@ -11,21 +11,34 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"strings"
+	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
 const importUsage = `Usage: enrollwright import --config PATH [--db PATH] [--create-db]
+       enrollwright import accept ID --reason TEXT --config PATH [--db PATH]
+           [--secrets PATH]
 
 Reads the SIS export named in the settings and saves its students. No account
 is changed. The export is accepted whole or not at all.
+
+An export with too few active students is rejected with an ID. If the drop is
+right, "import accept" imports that one export. It must not have changed since.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
   --create-db     Create the database if it does not exist. Use it only for the
                   first import, so that a mistyped path is noticed later
+  --reason TEXT   Why the drop is right. It is kept in the audit log for good, so
+                  don't name students
+  --secrets PATH  The folder that holds the audit log's key
+                  (default "` + defaultSecrets + `" in the current folder)
 `
 
 // runImport is importCommand, but stops cleanly on Ctrl+C.
@@ -39,21 +52,47 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 // 2 if it was rejected or the settings or arguments are wrong, and 1 for any
 // other failure.
 func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	accepting := len(args) > 0 && args[0] == "accept"
+	if accepting {
+		args = args[1:]
+	}
 	flags := flag.NewFlagSet("import", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { _, _ = fmt.Fprint(stderr, importUsage) }
-	settingsPath := flags.String("config", "", "")
-	database := flags.String("db", defaultDatabase, "")
-	create := flags.Bool("create-db", false, "")
-	if err := flags.Parse(args); err != nil {
-		return 2
+	var opts importOptions
+	flags.StringVar(&opts.settings, "config", "", "")
+	flags.StringVar(&opts.database, "db", defaultDatabase, "")
+	if accepting {
+		flags.StringVar(&opts.reason, "reason", "", "")
+		flags.StringVar(&opts.secrets, "secrets", defaultSecrets, "")
+	} else {
+		flags.BoolVar(&opts.create, "create-db", false, "")
 	}
-	if *settingsPath == "" || flags.NArg() > 0 {
+	// Flags work on either side of the ID.
+	var ids []string
+	for rest := args; ; {
+		if err := flags.Parse(rest); err != nil {
+			return 2
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		ids = append(ids, flags.Arg(0))
+		rest = flags.Args()[1:]
+	}
+	wrong := opts.settings == "" || len(ids) > 0
+	if accepting {
+		wrong = opts.settings == "" || len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || strings.TrimSpace(opts.reason) == ""
+	}
+	if wrong {
 		flags.Usage()
 		return 2
 	}
+	if accepting {
+		opts.accept = ids[0]
+	}
 
-	report, err := importExport(ctx, *settingsPath, *database, *create, stderr)
+	report, err := importExport(ctx, opts, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
 		_, invalid := errors.AsType[config.Problems](err)
@@ -84,26 +123,56 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 0
 }
 
-func importExport(ctx context.Context, settingsPath, database string, create bool, stderr io.Writer) (_ importer.Report, err error) {
-	settings, err := config.Load(settingsPath)
+type importOptions struct {
+	settings, database string
+	create             bool
+
+	accept          string // the ID of a rejected export; the rest is only for that
+	reason, secrets string
+}
+
+func importExport(ctx context.Context, opts importOptions, stderr io.Writer) (_ importer.Report, err error) {
+	settings, err := config.Load(opts.settings)
 	if err != nil {
 		return importer.Report{}, err
 	}
 	open := store.OpenExisting
-	if create {
+	if opts.create {
 		open = store.Open
 	}
-	db, err := open(ctx, database)
-	if errors.Is(err, fs.ErrNotExist) && !create {
+	db, err := open(ctx, opts.database)
+	if errors.Is(err, fs.ErrNotExist) && !opts.create {
 		return importer.Report{}, fmt.Errorf("%w. Check --db, or add --create-db if this is the first import", err)
 	}
 	if err != nil {
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent}
+	if opts.accept != "" {
+		if limit.Accept, err = acceptance(ctx, db, opts); err != nil {
+			return importer.Report{}, err
+		}
+	}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}
 	_, _ = fmt.Fprintf(stderr, "Waiting until the export has not changed for %s...\n", settings.Source.SettleFor)
-	return importer.Run(ctx, db, settings.Source, settings.District.Timezone)
+	return importer.Run(ctx, db, settings.Source, settings.District.Timezone, limit)
+}
+
+func acceptance(ctx context.Context, db *store.Store, opts importOptions) (*importer.Acceptance, error) {
+	person, err := currentPerson()
+	if err != nil {
+		return nil, err
+	}
+	keys, err := secrets.Open(opts.secrets)
+	if err != nil {
+		return nil, err
+	}
+	log, err := audit.Open(ctx, db, keys, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	return &importer.Acceptance{ID: opts.accept, Person: person, Reason: opts.reason, Log: log}, nil
 }

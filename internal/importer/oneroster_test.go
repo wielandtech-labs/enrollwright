@@ -135,14 +135,13 @@ func TestOneRosterMatchesMappedFormat(t *testing.T) {
 func TestOneRosterFaultsAreRejected(t *testing.T) {
 	for _, format := range []devdata.Format{devdata.FormatOneRoster11, devdata.FormatOneRoster12} {
 		for _, fault := range devdata.Faults() {
-			if fault == devdata.FaultHalfMissing {
-				continue // only the limit on dropped students can catch it
-			}
 			t.Run(fmt.Sprintf("%s %v", format, fault), func(t *testing.T) {
 				src, db := oneRosterSource(t, config.KeyIdentifier, ""), newDB(t)
+				putAll(t, src.Path, oneRosterExport(t, generated(t, 100), format, devdata.FaultNone))
+				mustRun(t, db, src)
 				putAll(t, src.Path, oneRosterExport(t, generated(t, 100), format, fault))
 				before := files(t, src.Path)
-				_, err := Run(t.Context(), db, src, time.UTC)
+				_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 				if len(rejection(t, err).Problems) == 0 {
 					t.Error("no problems given")
 				}
@@ -445,7 +444,7 @@ func TestUnsafeZipFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			src, db := oneRosterSource(t, config.KeyIdentifier, ""), newDB(t)
 			put(t, src.Path, "export.zip", tt.data)
-			_, err := Run(t.Context(), db, src, time.UTC)
+			_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 			if r := rejection(t, err); !strings.Contains(r.Error(), tt.want) {
 				t.Errorf("err = %v, want %q", err, tt.want)
 			}
@@ -490,7 +489,7 @@ func TestWhichOneRosterFiles(t *testing.T) {
 	src := oneRosterSource(t, config.KeyIdentifier, "")
 	reject := func(want string) {
 		t.Helper()
-		_, err := Run(t.Context(), newDB(t), src, time.UTC)
+		_, err := Run(t.Context(), newDB(t), src, time.UTC, fivePercent)
 		if r := rejection(t, err); !strings.Contains(r.Error(), want) {
 			t.Errorf("err = %v, want %q", err, want)
 		}

@@ -196,6 +196,7 @@ password:
 placement:
   mode: grade                  # or cohort
   ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
+  managed_ous: ['/Students']   # accounts anywhere else are never touched
 groups:
   - name: 'students-{{ .School }}'
 lifecycle:
@@ -238,6 +239,7 @@ limits:
 | `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
 | `placement.mode` | Required | `grade` or `cohort` |
 | `placement.ou` | Required | A template that starts with `/`, with a `/` between OUs. It can't use `.Grade` in a cohort district, or `.GradYear` in a grade district |
+| `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must the OU that disabled accounts move to |
 | `groups` | No groups | A list; each item has a `name`, which is a template. If the result is empty, the student is not in that group |
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
@@ -494,12 +496,32 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 
 | Check | Default | If it trips |
 | --- | --- | --- |
-| Active students drop between imports | More than 5% | Import is rejected |
-| Accounts to disable in one run | More than 2% of active accounts, minimum 10 | Whole plan waits for approval |
-| Accounts to create in one run | More than 10% of active accounts, minimum 25 | Whole plan waits for approval |
+| Active students drop between imports | More than 5% | Import is rejected, unless a person [accepts that one export](#accepting-a-smaller-export) |
+| Accounts to disable in one run | More than 2% of active accounts and more than 10 | Whole plan waits for approval |
+| Accounts to create in one run | More than 10% of active accounts and more than 25 | Whole plan waits for approval |
 | Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
 | Account has an admin role | Always | Enrollwright refuses to touch it |
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
+
+- A count exactly at a limit doesn’t trip it.
+- **Dropped students:** the number of active students is compared with the latest import. Students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for graduates first, so they can’t hide other losses. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Disables and creates:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates can’t be changed.
+- **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
+- **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
+
+| Review item | Meaning |
+| --- | --- |
+| `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
+| `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
+| `protected_account` | As under [Plans](#plans) |
+
+### Accepting a smaller export
+
+A rejected export stays where it is, and the message gives it an ID. After checking that the drop is right, such as when a school closed, run:
+
+`enrollwright import accept ID --reason TEXT --config PATH [--db PATH] [--secrets PATH]`
+
+This imports that one export. The ID no longer works once the file, the settings for reading it or the saved students change. Two events in the [audit log](#audit-log) record the numbers, the reason and the operating system user: one before the students are saved and one with the result. If the first can’t be saved, nothing is imported.
 
 New installs start in preview mode. A person turns on writes for each target separately.
 
@@ -544,7 +566,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as sign-ins and printed password sheets.
+- The log also takes events that change no account, such as sign-ins, printed password sheets and [accepted exports](#accepting-a-smaller-export).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
@@ -602,7 +624,7 @@ file_targets:
 
 The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
 
-For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left on its own, active students would drop by more than the 5% limit.
+For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left without being marked as graduated, active students would drop by more than the 5% limit.
 
 ### Testing with Active Directory
 

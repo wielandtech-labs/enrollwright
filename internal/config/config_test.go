@@ -16,7 +16,7 @@ import (
 
 const file = "enrollwright.yaml"
 
-// minimal has only the required keys, on lines 1 to 16.
+// minimal has only the required keys, on lines 1 to 17.
 const minimal = `district:
   timezone: America/Detroit
 source:
@@ -33,6 +33,7 @@ email: '{{ .Username }}@students.example.org'
 placement:
   mode: cohort
   ou: '/Students/{{ .GradYear }}'
+  managed_ous: ['/Students']
 `
 
 func readFile(t *testing.T, path string) string {
@@ -104,7 +105,7 @@ func TestLoadExample(t *testing.T) {
 		},
 		Email:     "{{ .Username }}@students.example.org",
 		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
-		Placement: Placement{Mode: PlacementGrade, OU: "/Students/{{ .School }}/Grade {{ .Grade }}"},
+		Placement: Placement{Mode: PlacementGrade, OU: "/Students/{{ .School }}/Grade {{ .Grade }}", ManagedOUs: [][]string{{"Students"}}},
 		Groups:    []Group{{Name: "students-{{ .School }}"}},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
@@ -247,11 +248,18 @@ func TestProblems(t *testing.T) {
 		{"rename", "username:\n  templates: [a]\n  on_name_change: rename", 3, "username.on_name_change", "keep or flag"},
 		{"email with no value", "email:", 1, "email", "has no value; use a template"},
 		{"grade", "password:\n  force_change_from_grade: 13", 2, "password.force_change_from_grade", "PK, K or 1 to 12"},
-		{"placement mode", "placement:\n  mode: school\n  ou: /a", 2, "placement.mode", "grade or cohort"},
-		{"OU without a slash", "placement:\n  mode: grade\n  ou: Students", 3, "placement.ou", "start with a slash"},
-		{"OU with an empty part", "placement:\n  mode: grade\n  ou: /Students//A", 3, "placement.ou", "empty part"},
-		{"grade in a cohort OU", "placement:\n  mode: cohort\n  ou: '/{{ .Grade }}'", 3, "placement.ou", "use .GradYear"},
-		{"cohort in a grade OU", "placement:\n  mode: grade\n  ou: '/{{ .GradYear }}'", 3, "placement.ou", "use .Grade"},
+		{"placement mode", "placement:\n  mode: school\n  ou: /a\n  managed_ous: [/a]", 2, "placement.mode", "grade or cohort"},
+		{"OU without a slash", "placement:\n  mode: grade\n  ou: Students\n  managed_ous: [/Students]", 3, "placement.ou", "start with a slash"},
+		{"OU with an empty part", "placement:\n  mode: grade\n  ou: /Students//A\n  managed_ous: [/Students]", 3, "placement.ou", "empty part"},
+		{"grade in a cohort OU", "placement:\n  mode: cohort\n  ou: '/{{ .Grade }}'\n  managed_ous: [/A]", 3, "placement.ou", "use .GradYear"},
+		{"cohort in a grade OU", "placement:\n  mode: grade\n  ou: '/{{ .GradYear }}'\n  managed_ous: [/A]", 3, "placement.ou", "use .Grade"},
+		{"no managed OUs", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: []", 4, "placement.managed_ous", "one or more OUs"},
+		{"managed top level", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/]", 4, "placement.managed_ous[0]", "the top level"},
+		{"managed OU without a slash", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/A, B]", 4, "placement.managed_ous[1]", "a path"},
+		{"managed OU with a slash at the end", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/A/]", 4, "placement.managed_ous[0]", "a path"},
+		{"managed OU with a blank name", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: ['/ ']", 4, "placement.managed_ous[0]", "a path"},
+		{"managed OU that is a template", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: ['/{{ .School }}']", 4, "placement.managed_ous[0]", "can't be a template"},
+		{"OU above the managed one", "placement:\n  mode: grade\n  ou: /Students\n  managed_ous: [/Students/A]", 3, "placement.ou", "not inside any"},
 		{"unknown account field", "fields:\n  memberOf: a", 2, "fields.memberOf", "allowed here: department, title, office, company"},
 		{"field with a bad template", "fields:\n  title: '{{ .Nope }}'", 2, "fields.title", "unknown field"},
 		{"field with no value", "fields:\n  title:", 2, "fields.title", "a template"},
@@ -291,6 +299,30 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+// A template can still leave the managed OUs. The guard refuses that later.
+func TestPlacementInsideManagedOUs(t *testing.T) {
+	for _, tt := range []struct {
+		ou, managed string
+		ok          bool
+	}{
+		{"/Students", "/Students", true},
+		{"/students/A", "/Students", true},
+		{"/Students/{{ .School }}", "/Staff, /Students", true},
+		{"/Students/{{ .School }}", "/Students/A/B", true}, // for school A, perhaps
+		{"/{{ .School }}", "/Students", true},
+		{"/Stu{{ .School }}", "/Students", true},
+		{"/Student", "/Students", false},
+		{"/StudentsOld/{{ .School }}", "/Students", false},
+		{"/Staff/{{ .School }}", "/Students, /Pupils", false},
+		{"/District/Staff/{{ .School }}", "/District/Students", false},
+	} {
+		problems := problemsOf(t, replaceSections("placement:\n  mode: grade\n  ou: '"+tt.ou+"'\n  managed_ous: ["+tt.managed+"]"))
+		if ok := len(problems) == 0; ok != tt.ok {
+			t.Errorf("%s in %s: %v", tt.ou, tt.managed, problems)
+		}
+	}
+}
+
 func TestTemplatesAreCheckedWhenSettingsLoad(t *testing.T) {
 	text := `district:
   timezone: America/Detroit
@@ -310,6 +342,7 @@ password:
 placement:
   mode: grade
   ou: '/{{ range .School }}x{{ end }}'
+  managed_ous: [/Students]
 groups:
   - name: '{{ .School'
 `
@@ -322,7 +355,7 @@ groups:
 		{13, "email", `unknown function "title"`},
 		{15, "password.initial", "must always include a field"},
 		{18, "placement.ou", "loops"},
-		{20, "groups[0].name", "not valid"},
+		{21, "groups[0].name", "not valid"},
 	}
 	got := problemsOf(t, text)
 	if len(got) != len(want) {
@@ -348,9 +381,9 @@ func TestWholeFileProblems(t *testing.T) {
 		{"empty", "", 1, "empty"},
 		{"only comments", "# nothing here\n", 1, "empty"},
 		{"list", "- a\n", 1, "these keys: district"},
-		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 19, "not valid YAML"},
+		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 20, "not valid YAML"},
 		{"Windows path in double quotes", "email: x\nsource:\n  path: \"D:\\sis\"\n", 3, "single quotes"},
-		{"two documents", minimal + "---\nemail: x\n", 17, "only one YAML document"},
+		{"two documents", minimal + "---\nemail: x\n", 18, "only one YAML document"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,7 +406,7 @@ func TestEveryRequiredKeyIsReported(t *testing.T) {
 		got = append(got, p.Key)
 	}
 	want := []string{
-		"district.timezone", "targets", "username.templates", "email", "placement.mode", "placement.ou", // line 1
+		"district.timezone", "targets", "username.templates", "email", "placement.mode", "placement.ou", "placement.managed_ous", // line 1
 		"limits.max_disable_percent", "source.type", "source.path", "source.after_import",
 	}
 	if !reflect.DeepEqual(got, want) {

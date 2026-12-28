@@ -30,7 +30,7 @@ source:
 targets: [google]
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: /Students}
+placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
 `
 
 func write(t *testing.T, path, text string) {
@@ -89,6 +89,47 @@ func testImportCommand(t *testing.T) {
 	}
 }
 
+func TestImportAcceptCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		settings, export, db := filepath.Join(folder, "e.yaml"), filepath.Join(folder, "in", "students.csv"), filepath.Join(folder, "e.db")
+		write(t, settings, strings.Replace(importSettings, "path: in", "path: '"+filepath.Dir(export)+"'", 1))
+		try := func(wantCode int, want string, args ...string) string {
+			t.Helper()
+			var stdout, stderr bytes.Buffer
+			code := importCommand(t.Context(), append(args, "--config", settings, "--db", db), &stdout, &stderr)
+			if out := stdout.String() + stderr.String(); code != wantCode || !strings.Contains(out, want) {
+				t.Fatalf("%q: code = %d, want %d; output %q, want %q", args, code, wantCode, out, want)
+			}
+			return stderr.String()
+		}
+		const one = "ID,Status,First,Last,Grade,School\n0012,active,Alex,Smith,9,300\n"
+		write(t, export, one+"0013,active,Mei,Li,9,300\n")
+		try(0, "2 active", "--create-db")
+
+		write(t, export, one)
+		out := try(2, "active students would go from 2 to 1")
+		_, rest, _ := strings.Cut(out, "enrollwright import accept ")
+		id, _, _ := strings.Cut(rest, " ")
+		if id == "" {
+			t.Fatalf("no ID in %q", out)
+		}
+		keys := filepath.Join(folder, "secrets")
+		try(2, importUsage, "accept", id)
+		try(2, importUsage, "accept", id, "--reason", " ")
+		try(2, importUsage, "accept", "--reason", "x")
+		try(2, importUsage, "accept", id, "more", "--reason", "x")
+		try(2, "This export is "+id, "accept", "123", "--reason", "x", "--secrets", keys)
+		try(0, "1 students, 1 active", "accept", "--reason", "Mei moved", id, "--secrets", keys)
+
+		var stdout, stderr bytes.Buffer
+		if code := auditCommand(t.Context(), []string{"search", "--db", db}, &stdout, &stderr); code != 0 ||
+			strings.Count(stdout.String(), "accept_import") != 2 || !strings.Contains(stdout.String(), "Accepted because: Mei moved") {
+			t.Errorf("audit log: %d, %s%s", code, &stdout, &stderr)
+		}
+	})
+}
+
 func TestRunImportErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	write(t, "bad.yaml", "colour: blue")
@@ -121,7 +162,7 @@ source: {type: oneroster-csv, path: '`+in+`', student_key: identifier, settle_fo
 targets: [google]
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: /Students}
+placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
 `)
 		write(t, filepath.Join(in, "manifest.csv"), "propertyName,value\noneroster.version,1.1\nfile.orgs,bulk\nfile.users,bulk\n")
 		write(t, filepath.Join(in, "orgs.csv"), "sourcedId,status,dateLastModified,type,identifier\na,,,school,100\nb,,,school,200\n")

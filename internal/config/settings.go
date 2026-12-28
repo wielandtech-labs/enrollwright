@@ -225,6 +225,11 @@ type Password struct {
 type Placement struct {
 	Mode PlacementMode
 	OU   string // template
+
+	// ManagedOUs lists the OUs whose accounts Enrollwright may touch, with
+	// everything below them. Each is the names from the top down. There is at
+	// least one, and none is the top level itself.
+	ManagedOUs [][]string
 }
 
 // PlacementMode is what student OUs are based on.
@@ -285,9 +290,9 @@ type Limits struct {
 	MaxImportDropPercent float64
 }
 
-// maxLimitPercent is the highest value for either limit. At 100 percent a
+// MaxLimitPercent is the highest value for either limit. At 100 percent a
 // limit could never trip.
-const maxLimitPercent = 25
+const MaxLimitPercent = 25
 
 // defaults returns the settings used for keys that are left out. Required keys
 // have no default.

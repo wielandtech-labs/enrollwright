@@ -72,6 +72,7 @@ password:
 placement:
   mode:                        # grade or cohort
   ou:                          # such as '/Students/{{ .School }}/Grade {{ .Grade }}'
+  managed_ous:                 # such as ['/Students']; other accounts are never touched
 
 # groups:
 #   - name: 'students-{{ .School }}'
