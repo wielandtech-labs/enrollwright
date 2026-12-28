@@ -99,6 +99,7 @@ func TestApplySampleExports(t *testing.T) {
 		wantFile(t, ad, "active_directory-2-transfers.csv")
 
 		sleepUntil(2027, time.July, 10)
+		d.finishRollover(2027)
 		d.receive("03-after-rollover.csv")
 		d.plan(10, "create", "--school-year", "2028")
 		d.applyPlan(0, "3")

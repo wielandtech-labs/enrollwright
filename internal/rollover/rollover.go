@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package rollover
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
+)
+
+// KindMissed is the audit event for a window that closed without approval.
+const KindMissed audit.Kind = "rollover_missed"
+
+// Status is how far the rollover is that counts now.
+type Status struct {
+	Year  int
+	State lifecycle.RolloverState
+	// Hold means that changes that depend on the grade have to wait.
+	Hold bool
+	// Moved means that the SIS has clearly moved to the new school year, which
+	// ends in Year+1.
+	Moved       bool
+	GoodImports int // how many in a row show that
+	// Comparable is false if there are no grades from before the summer.
+	Comparable bool
+	Latest     *lifecycle.GradeCheck // nil if no import was compared yet
+	NoGrades   bool                  // see lifecycle.Rollover
+
+	settings *config.Settings
+	reported bool // the audit log has the event for a missed window
+}
+
+// Load works out the status from what is saved.
+func Load(ctx context.Context, db *store.View, settings *config.Settings, now time.Time) (Status, error) {
+	matters, err := rules.RolloverMatters(settings)
+	if err != nil {
+		return Status{}, err
+	}
+	first, _, err := db.FirstImport(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	s := Status{Year: lifecycle.RolloverYear(now, settings), NoGrades: !matters, settings: settings}
+	saved, _, err := db.Rollover(ctx, s.Year)
+	if err != nil {
+		return Status{}, err
+	}
+	r := lifecycle.Rollover{Saved: lifecycle.RolloverState(saved.State), FirstImport: first.ImportedAt, NoGrades: s.NoGrades}
+	for _, c := range saved.Checks {
+		r.Checks = append(r.Checks, lifecycle.GradeCheck{At: c.At, Students: c.Students, MovedUp: c.MovedUp})
+	}
+	if n := len(r.Checks); n > 0 {
+		s.Latest = &r.Checks[n-1]
+	}
+	s.State, s.Hold = r.State(settings, now)
+	s.Moved, s.GoodImports = r.Moved(settings), r.GoodImports(settings)
+	s.Comparable, s.reported = saved.StartImportID != 0, !saved.MissedAt.IsZero()
+	return s, nil
+}
+
+// Prepare keeps the grades from before the summer. Call it before each import,
+// which replaces them.
+func Prepare(ctx context.Context, db *store.Store, settings *config.Settings, now time.Time) error {
+	s, err := Load(ctx, &db.View, settings, now)
+	if err != nil || !s.Hold {
+		return err
+	}
+	if _, found, err := db.Rollover(ctx, s.Year); err != nil || found {
+		return err
+	}
+	latest, imported, err := db.LatestImport(ctx)
+	if err != nil {
+		return err
+	}
+	var start int64
+	// The grades have to be from the school year that is ending.
+	if year, certain := rules.SchoolYearEnd(latest.ImportedAt, settings); imported && certain && year == s.Year {
+		start = latest.ID
+	}
+	return db.StartRollover(ctx, s.Year, start)
+}
+
+// Record compares the latest import with the grades from before the summer. Call
+// it after each import, also if the export was the same as the last one: that it
+// came again on another day shows that the SIS has settled.
+func Record(ctx context.Context, db *store.Store, settings *config.Settings, now time.Time) error {
+	s, err := Load(ctx, &db.View, settings, now)
+	if err != nil || !s.Hold || !s.Comparable {
+		return err
+	}
+	latest, found, err := db.LatestImport(ctx)
+	if err != nil || !found {
+		return err
+	}
+	before, err := db.RolloverGrades(ctx)
+	if err != nil {
+		return err
+	}
+	students, err := db.Students(ctx)
+	if err != nil {
+		return err
+	}
+	current, missing := make([]core.Student, len(students)), map[string]bool{}
+	for i, student := range students {
+		current[i] = student.Student
+		missing[student.StudentNumber] = student.LastImportID != latest.ID
+	}
+	check := lifecycle.CheckGrades(before, current, missing, now)
+	return db.AddRolloverCheck(ctx, store.RolloverCheck{ImportID: latest.ID, At: now, Students: check.Students, MovedUp: check.MovedUp})
+}
+
+// ReportMissed adds one event to the audit log for each missed window.
+func ReportMissed(ctx context.Context, db *store.Store, log *audit.Log, settings *config.Settings, person string, now time.Time) error {
+	s, err := Load(ctx, &db.View, settings, now)
+	if err != nil || s.State != lifecycle.RolloverMissed || s.reported {
+		return err
+	}
+	// The event comes first, so that it is never lost. If the program is killed
+	// in between, there are two.
+	if err := log.Record(ctx, audit.Event{Kind: KindMissed, Person: person, Result: audit.ResultOK, Reason: s.missed()}); err != nil {
+		return err
+	}
+	return db.SaveRolloverMissed(ctx, s.Year, now)
+}
+
+// SchoolYearEnd is rules.SchoolYearEnd for the latest import. It also gives the
+// new year in summer, once the SIS has clearly moved to it.
+func (s Status) SchoolYearEnd(imported time.Time) (int, bool) {
+	if year, certain := rules.SchoolYearEnd(imported, s.settings); certain {
+		return year, true
+	}
+	if (s.Moved || s.State == lifecycle.RolloverComplete) && lifecycle.RolloverYear(imported, s.settings) == s.Year {
+		return s.Year + 1, true
+	}
+	return 0, false
+}
+
+// NeedsPerson reports whether someone has to do something about the rollover.
+func (s Status) NeedsPerson() bool {
+	return s.State == lifecycle.RolloverReady || s.State == lifecycle.RolloverMissed
+}
+
+// Warning is not empty if the window was missed.
+func (s Status) Warning() string {
+	if s.State != lifecycle.RolloverMissed {
+		return ""
+	}
+	return s.missed() + ` See "enrollwright rollover status".`
+}
+
+func (s Status) missed() string {
+	return fmt.Sprintf("The rollover window of %d closed on %s and nobody approved a rollover. Changes that depend on the grade, school or graduation year still wait, and no student was moved.",
+		s.Year, s.date(s.settings.Rollover.Closes))
+}
+
+func (s Status) date(d config.MonthDay) string { return fmt.Sprintf("%s %d", d.Month, d.Day) }
+
+// Text explains the status to a person.
+func (s Status) Text() string {
+	window := s.settings.Rollover
+	var b strings.Builder
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
+	line("Rollover of %d: %s", s.Year, s.State)
+	line("The window is from %s to %s.\n", s.date(window.Opens), s.date(window.Closes))
+
+	switch s.State {
+	case lifecycle.RolloverClosed:
+		switch {
+		case s.Hold && s.Moved:
+			line("The window is not open yet, but the SIS has already moved to the new school year.")
+		case s.Hold:
+			line("The window is not open yet, but the SIS could move students up any day now.")
+		default:
+			line("There is nothing to do.")
+		}
+	case lifecycle.RolloverWaiting:
+		line("The window is open. The SIS does not seem to have moved to the new school year yet.")
+	case lifecycle.RolloverReady:
+		line("The SIS has moved to the new school year. A person can review and approve the rollover.")
+	case lifecycle.RolloverApproved:
+		line("A person approved the rollover. It has not started.")
+	case lifecycle.RolloverApplying:
+		line("The rollover has started and is not finished.")
+	case lifecycle.RolloverComplete:
+		line("The rollover is finished.")
+	case lifecycle.RolloverMissed:
+		line("The window closed and nobody approved a rollover. No student was moved. A person has to run the rollover late.")
+	}
+
+	switch {
+	case s.NoGrades:
+		line("The settings use no grade, school or graduation year for OUs, groups or fields, so a rollover changes no account.")
+	case s.Hold:
+		line("Accounts keep their OU, groups and fields where these depend on the grade, school or graduation year. " +
+			"New accounts, name changes and disables go on as usual.")
+	default:
+		line("Runs handle grade changes as usual.")
+	}
+	if !s.Hold {
+		return b.String()
+	}
+
+	line("")
+	if !s.Comparable {
+		line("There is no import from the school year before to compare the grades with. So Enrollwright can't tell whether the SIS has moved. Check it in the SIS.")
+		return b.String()
+	}
+	if s.Latest == nil {
+		line("No import has been compared with the grades from before %s yet.", s.date(window.SISMayMove()))
+		return b.String()
+	}
+	line("In the import checked on %s, %d of %d students moved up one grade (%.1f%%). These are the students below grade 12 who were active before %s and have not left.",
+		s.Latest.At.In(s.settings.District.Timezone).Format("January 2, 2006"), s.Latest.MovedUp, s.Latest.Students, s.Latest.Percent(), s.date(window.SISMayMove()))
+	line("The SIS counts as moved at %g%% or more in %d imports in a row, on different days. So far: %d.",
+		window.ReadyPercent, window.ReadyImports, min(s.GoodImports, window.ReadyImports))
+	return b.String()
+}

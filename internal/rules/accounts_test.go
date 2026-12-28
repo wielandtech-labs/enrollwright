@@ -574,3 +574,37 @@ func TestCreateOff(t *testing.T) {
 		t.Errorf("with a saved username: %+v", got.Review)
 	}
 }
+
+func TestHold(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "active_directory, google", "fields: {department: 'Grade {{ .Grade }}', title: '{{ .Last }}'}")
+	s := pupil("1", "Alex", "Smith")
+	s.Extra = map[string]string{"homeroom": "7"}
+	in := accountInput(settings, s)
+	in.Hold = true
+	google := core.Account{
+		TargetID: "g", StudentNumber: "1", Username: "30asmith", Email: "30asmith@students.example.org", Enabled: true,
+		Placement: "/Students/old/Grade 1", Groups: []string{"students-old", "staff-made"},
+	}
+	in.Accounts[config.TargetGoogle] = []core.Account{google}
+
+	accounts := mustAccounts(t, in).Accounts
+	if len(accounts) != 2 {
+		t.Fatalf("%d accounts, want 2", len(accounts))
+	}
+	// The account in AD is new, so it gets everything.
+	created, kept := accounts[0], accounts[1]
+	if created.Target != "active_directory" || !strings.Contains(created.Placement, "Grade "+s.Grade.String()) ||
+		!slices.Equal(created.Groups, []string{"students-" + s.School, "homeroom-7"}) || created.Fields["department"] != "Grade "+s.Grade.String() {
+		t.Errorf("the new account: %+v", created)
+	}
+	_, hasDepartment := kept.Fields["department"]
+	if kept.Placement != google.Placement || !slices.Equal(kept.Groups, []string{"homeroom-7"}) || hasDepartment || kept.Fields["title"] != "Smith" {
+		t.Errorf("the account that exists: %+v", kept)
+	}
+
+	// Names that no template gives any more could be last year's, so they are kept.
+	names, err := HeldGroups(settings, []core.Student{s}, nil, in.Today, 2027, []string{"students-old", "homeroom-7", "Students-" + s.School})
+	if err != nil || !slices.Equal(names, []string{"students-old", "Students-" + s.School}) {
+		t.Errorf("held groups %q, %v", names, err)
+	}
+}

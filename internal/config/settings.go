@@ -265,6 +265,21 @@ type Rollover struct {
 	Opens          MonthDay
 	Closes         MonthDay
 	ResetPasswords bool
+	// The SIS counts as moved to the new year once ReadyPercent of the students
+	// went up one grade in ReadyImports imports in a row.
+	ReadyPercent float64
+	ReadyImports int
+}
+
+// SISMayMove returns the first day on which the SIS can move students up: June 1,
+// or the start of the window if that is earlier. It can be any day from then
+// until the window closes.
+func (r Rollover) SISMayMove() MonthDay {
+	june := MonthDay{time.June, 1}
+	if r.Opens.Before(june) {
+		return r.Opens
+	}
+	return june
 }
 
 // MonthDay is a date that comes round every year. It is never February 29.
@@ -298,6 +313,13 @@ type Limits struct {
 // limit could never trip.
 const MaxLimitPercent = 25
 
+// The range of Rollover.ReadyPercent, and the highest Rollover.ReadyImports. Below
+// half, a few corrections in a small district could look like a rollover.
+const (
+	MinReadyPercent = 50
+	MaxReadyImports = 10
+)
+
 // MaxStopAfterFailures is the highest value for Limits.StopAfterFailures.
 const MaxStopAfterFailures = 100
 
@@ -313,7 +335,7 @@ func defaults() Settings {
 		Username:  Username{OnCollision: CollisionAppendNumber, OnNameChange: NameChangeKeep},
 		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
-		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
+		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}, ReadyPercent: 80, ReadyImports: 2},
 		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}
 }

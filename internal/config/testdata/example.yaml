@@ -33,6 +33,8 @@ rollover:
   opens: '07-01'
   closes: '08-31'
   reset_passwords: false
+  ready_percent: 80
+  ready_imports: 2
 limits:
   max_disable_percent: 2
   max_import_drop_percent: 5

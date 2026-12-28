@@ -12,9 +12,11 @@ import (
 	"os/signal"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -139,7 +141,13 @@ func testRules(ctx context.Context, settingsPath, database, number string, schoo
 		if err != nil {
 			return "", false, err
 		}
-		schoolYear, _ = rules.SchoolYearEnd(imp.ImportedAt, settings)
+		status, err := rollover.Load(ctx, db, settings, time.Now())
+		if err != nil {
+			return "", false, err
+		}
+		if schoolYear, _ = rules.SchoolYearEnd(imp.ImportedAt, settings); imp.ID == latest.ID {
+			schoolYear, _ = status.SchoolYearEnd(imp.ImportedAt)
+		}
 	}
 	result, err := rules.RenderStudent(rules.StudentInput{
 		Settings: settings, Student: student.Student, SchoolYearEnd: schoolYear, SavedUsernames: saved,

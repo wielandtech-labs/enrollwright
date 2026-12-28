@@ -68,6 +68,9 @@ type Input struct {
 	// Groups holds the names that Enrollwright may remove a student from, as
 	// well as the groups in Desired. See rules.GroupNames.
 	Groups []string
+	// KeepGroups holds names that no student is removed from now, even if they are
+	// in Groups.
+	KeepGroups []string
 	// Enable holds, for each target, the students whose account there was turned
 	// off, or created turned off, by Enrollwright. Only these are turned on
 	// again. The targets can differ, because staff may have turned off just one.
@@ -206,6 +209,7 @@ type planner struct {
 	linked     map[linkKey][]core.Account
 	duplicated map[string]bool // student numbers with two accounts in one target
 	managed    map[string]bool // groups, folded with core.FoldCase
+	keep       map[string]bool // the same
 	enable     map[linkKey]bool
 	returning  map[linkKey]bool
 	createOff  map[string]bool
@@ -226,6 +230,7 @@ func newPlanner(in Input) (*planner, error) {
 		linked:     map[linkKey][]core.Account{},
 		duplicated: map[string]bool{},
 		managed:    map[string]bool{},
+		keep:       map[string]bool{},
 		enable:     map[linkKey]bool{},
 		returning:  map[linkKey]bool{},
 		createOff:  set(in.CreateOff),
@@ -281,6 +286,10 @@ func newPlanner(in Input) (*planner, error) {
 	}
 	for _, name := range in.Groups {
 		p.managed[core.FoldCase(name)] = true
+	}
+
+	for _, name := range in.KeepGroups {
+		p.keep[core.FoldCase(name)] = true
 	}
 
 	known := set(in.Students)
@@ -567,7 +576,7 @@ func (e *edit) groups(want core.DesiredAccount) {
 		wanted[key] = true
 	}
 	for _, name := range e.account.Groups {
-		if key := core.FoldCase(name); e.managed[key] && !wanted[key] {
+		if key := core.FoldCase(name); e.managed[key] && !e.keep[key] && !wanted[key] {
 			e.add(core.ChangeRemoveGroup, map[string]string{core.KeyGroup: name}, nil,
 				"The student's record and the settings no longer put the student in this group.")
 		}

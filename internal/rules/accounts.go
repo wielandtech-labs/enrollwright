@@ -53,6 +53,28 @@ func ParseTemplates(settings *config.Settings) (*Templates, error) {
 	return t, nil
 }
 
+// dependsOnGrade reports whether a template uses anything that the SIS changes
+// when it moves students to the next school year.
+func dependsOnGrade(uses func(field string) bool) bool {
+	return uses("Grade") || uses("School") || uses(fieldGradYear)
+}
+
+// RolloverMatters reports whether a rollover can change any account that exists.
+func RolloverMatters(settings *config.Settings) (bool, error) {
+	t, err := ParseTemplates(settings)
+	if err != nil {
+		return false, err
+	}
+	matters := dependsOnGrade(t.OU.Uses)
+	for _, group := range t.Groups {
+		matters = matters || dependsOnGrade(group.Uses)
+	}
+	for _, field := range t.Fields {
+		matters = matters || dependsOnGrade(field.Uses)
+	}
+	return matters, nil
+}
+
 // AccountInput is what desired accounts are worked out from.
 type AccountInput struct {
 	Settings *config.Settings
@@ -69,6 +91,11 @@ type AccountInput struct {
 	// Disable holds the numbers of students whose accounts should be off. Leave
 	// out a student whose account should stay as it is for now.
 	Disable []string
+
+	// Hold keeps what a rollover changes as it is on the accounts that exist: the
+	// OU, groups and fields whose templates use the grade, school or graduation
+	// year. Pass plan.Input.KeepGroups too, from HeldGroups.
+	Hold bool
 
 	// SavedUsernames and Accounts are as in UsernameInput.
 	SavedUsernames []Username
@@ -192,6 +219,7 @@ type nameKey struct {
 type builder struct {
 	settings  *config.Settings
 	templates *Templates
+	hold      bool
 	linked    map[linkKey][]core.Account
 	saved     map[string]bool // student numbers with a saved username
 
@@ -211,6 +239,7 @@ func newBuilder(in AccountInput) (*builder, error) {
 	b := &builder{
 		settings:  in.Settings,
 		templates: templates,
+		hold:      in.Hold,
 		linked:    map[linkKey][]core.Account{},
 		saved:     map[string]bool{},
 		names:     map[nameKey][]string{},
@@ -309,7 +338,8 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 					hasEmail = hasEmail || a.Email != ""
 				}
 			}
-			if always || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail {
+			held := b.hold && b.hasEveryAccount(s.StudentNumber)
+			if always && !held || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail {
 				return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
 			}
 			continue
@@ -317,6 +347,20 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 		s.GradYear = year
 	}
 	return students, nil
+}
+
+// hasEveryAccount reports whether no account is going to be created for a student.
+func (b *builder) hasEveryAccount(number string) bool {
+	has := func(target config.Target) bool { return len(b.linked[linkKey{target, number}]) > 0 }
+	return !slices.ContainsFunc(b.settings.Targets, func(target config.Target) bool {
+		switch target {
+		// With both, a student may have an account in just one of them. Without,
+		// the other one has no accounts.
+		case config.TargetAD, config.TargetEntra:
+			return !has(config.TargetAD) && !has(config.TargetEntra)
+		}
+		return !has(target)
+	})
 }
 
 // account returns the student's account in a target. It returns false if there
@@ -369,8 +413,12 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 			problems = append(problems, "email: "+err.Error())
 		}
 	}
-	shared, more := b.render(data)
+	shared, more, gradeProblems := b.render(data)
 	problems = append(problems, more...)
+	// A value that is held on every account needs no result yet.
+	if !b.hold || !b.hasEveryAccount(s.StudentNumber) {
+		problems = append(problems, gradeProblems...)
+	}
 	if len(problems) > 0 {
 		b.flag(s.StudentNumber, ReviewTemplateFailed, "%s", strings.Join(problems, "; "))
 		d.held = true
@@ -393,8 +441,18 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 		if exists && account.Email != "" {
 			want.Email = account.Email
 		}
+		held := b.hold && exists
+		if held {
+			want.Groups = slices.DeleteFunc(want.Groups, func(name string) bool { return shared.gradeGroups[core.FoldCase(name)] })
+			maps.DeleteFunc(want.Fields, func(name, _ string) bool {
+				t := b.templates.Fields[name]
+				return t != nil && dependsOnGrade(t.Uses)
+			})
+		}
 		var err error
-		if want.Placement, err = Placement(target, shared.ous); err != nil {
+		if held && dependsOnGrade(b.templates.OU.Uses) {
+			want.Placement = account.Placement
+		} else if want.Placement, err = Placement(target, shared.ous); err != nil {
 			b.flag(s.StudentNumber, ReviewTemplateFailed, "placement.ou in %s: %v", target, err)
 			d.held = true
 			continue
@@ -472,11 +530,21 @@ type rendered struct {
 	ous    []string
 	groups []string
 	fields map[string]string
+	// gradeGroups holds the groups, folded, that come only from templates that
+	// depend on the grade.
+	gradeGroups map[string]bool
 }
 
-func (b *builder) render(data tmpl.Data) (rendered, []string) {
-	var problems []string
-	fail := func(key string, err error) { problems = append(problems, key+": "+err.Error()) }
+// render also returns the problems, with those of templates that depend on the
+// grade on their own.
+func (b *builder) render(data tmpl.Data) (r rendered, problems, gradeProblems []string) {
+	fail := func(key string, uses func(string) bool, err error) {
+		list := &problems
+		if dependsOnGrade(uses) {
+			list = &gradeProblems
+		}
+		*list = append(*list, key+": "+err.Error())
+	}
 
 	// Classmates may see the directory, so a legal first name that differs from
 	// the preferred one is left out.
@@ -484,38 +552,44 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 	if strings.TrimSpace(data.Student.Preferred) != "" {
 		first = data.Student.Preferred
 	}
-	r := rendered{fields: map[string]string{
-		core.FieldFirstName:   first,
-		core.FieldLastName:    data.Student.Last,
-		core.FieldDisplayName: first + " " + data.Student.Last,
-	}}
+	r = rendered{
+		fields: map[string]string{
+			core.FieldFirstName:   first,
+			core.FieldLastName:    data.Student.Last,
+			core.FieldDisplayName: first + " " + data.Student.Last,
+		},
+		gradeGroups: map[string]bool{},
+	}
 
 	var err error
 	if r.ous, err = b.templates.OU.Render(data); err != nil {
-		fail("placement.ou", err)
+		fail("placement.ou", b.templates.OU.Uses, err)
 	}
 	seen := map[string]bool{}
 	for i, t := range b.templates.Groups {
 		name, err := renderChecked(t, data, checkText)
 		if err != nil {
-			fail(fmt.Sprintf("groups[%d]", i), err)
+			fail(fmt.Sprintf("groups[%d]", i), t.Uses, err)
 			continue
 		}
 		// An empty name means the student is not in this group.
-		if key := core.FoldCase(name); name != "" && !seen[key] {
+		if key := core.FoldCase(name); name != "" {
+			if !seen[key] {
+				r.groups = append(r.groups, name)
+			}
+			r.gradeGroups[key] = dependsOnGrade(t.Uses) && (!seen[key] || r.gradeGroups[key])
 			seen[key] = true
-			r.groups = append(r.groups, name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.templates.Fields)) {
 		text, err := renderChecked(b.templates.Fields[name], data, checkText)
 		if err != nil {
-			fail("fields."+name, err)
+			fail("fields."+name, b.templates.Fields[name].Uses, err)
 			continue
 		}
 		r.fields[name] = text
 	}
-	return r, problems
+	return r, problems, gradeProblems
 }
 
 // GroupNames returns every group name that the settings give for these students,
@@ -527,6 +601,29 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 // another school, nothing gives the name of school 500's group any more. So keep
 // the names from earlier runs too. SchoolYearEnd is as in AccountInput.
 func GroupNames(settings *config.Settings, students []core.Student, saved []Username, today time.Time, schoolYearEnd int) ([]string, error) {
+	return groupNames(settings, students, saved, today, schoolYearEnd, func(*tmpl.Template) bool { return true })
+}
+
+// HeldGroups returns the names in managed that no student may be removed from
+// while the grades are held. These are all but the ones that come only from
+// templates that don't depend on the grade. So it includes a name that no template
+// gives any more, because it can be last year's. The rest is as in GroupNames.
+func HeldGroups(settings *config.Settings, students []core.Student, saved []Username, today time.Time, schoolYearEnd int, managed []string) ([]string, error) {
+	free := map[string]bool{}
+	for _, held := range []bool{false, true} {
+		names, err := groupNames(settings, students, saved, today, schoolYearEnd,
+			func(t *tmpl.Template) bool { return dependsOnGrade(t.Uses) == held })
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			free[core.FoldCase(name)] = !held
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(managed), func(name string) bool { return free[core.FoldCase(name)] }), nil
+}
+
+func groupNames(settings *config.Settings, students []core.Student, saved []Username, today time.Time, schoolYearEnd int, include func(*tmpl.Template) bool) ([]string, error) {
 	templates, err := ParseTemplates(settings)
 	if err != nil {
 		return nil, fmt.Errorf("work out group names: %w", err)
@@ -544,6 +641,9 @@ func GroupNames(settings *config.Settings, students []core.Student, saved []User
 		s.GradYear, _ = GraduationYear(s, schoolYearEnd)
 		data := tmpl.Data{Student: s, Username: usernames[s.StudentNumber]}
 		for _, t := range templates.Groups {
+			if !include(t) {
+				continue
+			}
 			if name, err := renderChecked(t, data, checkText); err == nil && name != "" {
 				names[name] = true
 			}

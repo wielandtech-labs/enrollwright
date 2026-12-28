@@ -211,9 +211,9 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
 		return nil, "", err
 	}
-	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
+	year, certain := made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
 	if schoolYear != 0 && certain && year != schoolYear {
-		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
+		yearProblem = fmt.Sprintf("--school-year is %d, but the last import is from the school year that ends in %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
 			schoolYear, year, schoolYear)
 	}
 	return made, yearProblem, nil

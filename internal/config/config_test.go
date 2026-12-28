@@ -108,7 +108,7 @@ func TestLoadExample(t *testing.T) {
 		Placement: Placement{Mode: PlacementGrade, OU: "/Students/{{ .School }}/Grade {{ .Grade }}", ManagedOUs: [][]string{{"Students"}}},
 		Groups:    []Group{{Name: "students-{{ .School }}"}},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
-		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
+		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}, ReadyPercent: 80, ReadyImports: 2},
 		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -155,6 +155,8 @@ func TestAllowedValues(t *testing.T) {
 		{"pre-enrolled", "lifecycle: {create_pre_enrolled: true}", func(s *Settings) bool { return s.Lifecycle.CreatePreEnrolled }},
 		{"date without quotes", "rollover: {opens: 06-15}", func(s *Settings) bool { return s.Rollover.Opens == MonthDay{time.June, 15} }},
 		{"reset passwords", "rollover: {reset_passwords: true}", func(s *Settings) bool { return s.Rollover.ResetPasswords }},
+		{"ready percent", "rollover: {ready_percent: 92.5}", func(s *Settings) bool { return s.Rollover.ReadyPercent == 92.5 }},
+		{"ready imports", "rollover: {ready_imports: 1}", func(s *Settings) bool { return s.Rollover.ReadyImports == 1 }},
 		{"highest limit", "limits: {max_disable_percent: 25}", func(s *Settings) bool { return s.Limits.MaxDisablePercent == 25 }},
 		{"stop early", "limits: {stop_after_failures: 1}", func(s *Settings) bool { return s.Limits.StopAfterFailures == 1 }},
 		{"decimal limit", "limits: {max_import_drop_percent: 2.5}", func(s *Settings) bool { return s.Limits.MaxImportDropPercent == 2.5 }},
@@ -284,6 +286,10 @@ func TestProblems(t *testing.T) {
 		{"window across new year", "rollover:\n  opens: '12-01'\n  closes: '01-31'", 3, "rollover.closes", "same calendar year"},
 		{"opens after the default close", "rollover:\n  opens: '09-01'", 2, "rollover.opens", "closes 08-31"},
 		{"window of no days", "rollover:\n  opens: '07-01'\n  closes: '07-01'", 3, "rollover.closes", "open before it closes"},
+		{"ready too soon", "rollover:\n  ready_percent: 49.9", 2, "rollover.ready_percent", "50 to 100"},
+		{"never ready", "rollover:\n  ready_percent: 101", 2, "rollover.ready_percent", "50 to 100"},
+		{"no import to go by", "rollover:\n  ready_imports: 0", 2, "rollover.ready_imports", "1 to 10"},
+		{"too many good imports", "rollover:\n  ready_imports: 11", 2, "rollover.ready_imports", "1 to 10"},
 		{"limit too high", "limits:\n  max_disable_percent: 25.1", 2, "limits.max_disable_percent", "0 to 25"},
 		{"negative limit", "limits:\n  max_import_drop_percent: -1", 2, "limits.max_import_drop_percent", "0 to 25"},
 		{"never stop", "limits:\n  stop_after_failures: 0", 2, "limits.stop_after_failures", "1 to 100"},

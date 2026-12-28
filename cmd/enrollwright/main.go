@@ -41,6 +41,8 @@ Commands:
                                Reject a plan that has not started
   preview --config PATH        Show what a run would change, without changing any
                                account
+  rollover status --config PATH
+                               Explain how far the yearly change of grades is
   rules test --config PATH --student-number N
                                Show what the templates give for one student
   secrets set NAME             Store a credential for a directory
@@ -101,6 +103,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "preview" {
 		return runPreview(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "rollover" {
+		return runRollover(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "rules" {
 		return runRules(args[1:], stdout, stderr)
