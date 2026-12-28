@@ -73,7 +73,9 @@ Three design rules follow from this.
 
 - **The plan is saved.** What a technician approves is exactly what gets applied, and it expires after 24 hours.
 - **Runs are repeatable.** Running twice on the same export changes nothing the second time.
-- **Connectors are small.** Each target only lists accounts, reports what it supports and applies one change. All decisions live in the shared engine, which can be tested without a real directory.
+- **Connectors are small.** Each target only lists accounts and OUs, reports what it supports and applies one change. All decisions live in the shared engine, which can be tested without a real directory.
+
+A connector that can create OUs must also list the ones that exist, including empty ones, so that a plan creates only what is missing. Each change creates one OU and fails if the parent OU is missing. A new school and its first grade are therefore two changes, and a preview shows both.
 
 ## SIS import
 

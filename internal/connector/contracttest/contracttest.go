@@ -13,6 +13,8 @@
 //   - set_password: Password only.
 //   - add_group: After holds group.
 //   - remove_group: Before holds group.
+//   - create_ou: After holds placement, the path of one new OU. It fails if the
+//     parent OU is missing. The suite ignores the Result.
 //
 // A change that was already made succeeds, even if its BaseVersion is old.
 // Otherwise an old BaseVersion gives core.ErrStaleVersion.
@@ -42,6 +44,10 @@ type Target struct {
 	Placements  [2]string // two places that exist
 	Groups      [2]string // two groups that exist
 	Field       string    // a name in Account.Fields that the target can store
+
+	// NewOUs are the paths of an OU that doesn't exist yet and of another one
+	// directly inside it. Only a connector that supports create_ou needs them.
+	NewOUs [2]string
 
 	// ManyAccounts is how many accounts the paging test creates. Make it more
 	// than the connector asks for in one page.
@@ -96,9 +102,11 @@ var cases = []testCase{
 	{"stale version", testStale},
 	{"repeated change", testRepeated},
 	{"protected account", testProtected},
+	{"OUs", testOUs},
 }
 
-// kinds are the changes the suite covers. Every connector must support them.
+// kinds are the changes that every connector must support. Only testOUs covers
+// create_ou, which is optional.
 var kinds = []core.ChangeKind{
 	core.ChangeCreate, core.ChangeUpdate, core.ChangeMove, core.ChangeDisable,
 	core.ChangeEnable, core.ChangeSetPassword, core.ChangeAddGroup, core.ChangeRemoveGroup,
@@ -114,6 +122,11 @@ func testCapabilities(_ context.Context, tg Target) error {
 	for _, kind := range kinds {
 		if !tg.Connector.Capabilities().Supports(kind) {
 			return fmt.Errorf("%s is not supported", kind)
+		}
+	}
+	if tg.Connector.Capabilities().Supports(core.ChangeCreateOU) {
+		if _, ok := tg.Connector.(core.OULister); !ok {
+			return errors.New("create_ou is supported, but the connector can't list OUs")
 		}
 	}
 	return nil
@@ -357,6 +370,84 @@ func testProtected(ctx context.Context, tg Target) error {
 		}
 		if err := tg.expect(ctx, acct); err != nil {
 			return fmt.Errorf("after refused changes: %w", err)
+		}
+	}
+	return nil
+}
+
+func testOUs(ctx context.Context, tg Target) error {
+	if !tg.Connector.Capabilities().Supports(core.ChangeCreateOU) {
+		return errSkipped
+	}
+	parent, child := tg.NewOUs[0], tg.NewOUs[1]
+	if parent == "" || child == "" {
+		return errors.New("the target supports create_ou but names no new OUs to test with")
+	}
+	if err := tg.expectOUs(ctx, map[string]int{parent: 0, child: 0}); err != nil {
+		return fmt.Errorf("before any create_ou: %w", err)
+	}
+
+	if _, err := tg.Connector.Apply(ctx, tg.createOU(child)); err == nil {
+		return errors.New("create_ou succeeded without a parent OU")
+	}
+	if err := tg.expectOUs(ctx, map[string]int{parent: 0, child: 0}); err != nil {
+		return fmt.Errorf("after create_ou without a parent OU: %w", err)
+	}
+
+	for i, path := range tg.NewOUs {
+		for _, attempt := range []string{"first", "second"} {
+			if _, err := tg.Connector.Apply(ctx, tg.createOU(path)); err != nil {
+				return fmt.Errorf("%s create_ou of %q: %w", attempt, path, err)
+			}
+			if err := tg.expectOUs(ctx, map[string]int{parent: 1, child: i}); err != nil {
+				return fmt.Errorf("after the %s create_ou of %q: %w", attempt, path, err)
+			}
+		}
+	}
+
+	// An account in the OU must report the same path as the list does.
+	acct, err := tg.start(ctx, core.ChangeMove)
+	if err != nil {
+		return err
+	}
+	move := tg.edit(core.ChangeMove, acct)
+	move.After[core.KeyPlacement] = child
+	acct.Placement = child
+	if err := tg.applyAndExpect(ctx, move, acct); err != nil {
+		return fmt.Errorf("into a new OU: %w", err)
+	}
+	return tg.expectOUs(ctx, map[string]int{
+		parent: 1, child: 1, tg.Placements[0]: 1, tg.Placements[1]: 1,
+	})
+}
+
+// createOU returns a change that makes one OU.
+func (tg Target) createOU(path string) core.Change {
+	return core.Change{
+		ID:     "create-ou-" + path,
+		Kind:   core.ChangeCreateOU,
+		After:  map[string]string{core.KeyPlacement: path},
+		Reason: "contract test",
+	}
+}
+
+// expectOUs checks how many times each path is listed.
+func (tg Target) expectOUs(ctx context.Context, want map[string]int) error {
+	lister, ok := tg.Connector.(core.OULister)
+	if !ok {
+		return errors.New("the connector can't list OUs")
+	}
+	list, err := lister.ListOUs(ctx)
+	if err != nil {
+		return fmt.Errorf("list OUs: %w", err)
+	}
+	got := map[string]int{}
+	for _, path := range list {
+		got[path]++
+	}
+	for _, path := range slices.Sorted(maps.Keys(want)) {
+		if got[path] != want[path] {
+			return fmt.Errorf("OU %q is listed %d times, want %d", path, got[path], want[path])
 		}
 	}
 	return nil
