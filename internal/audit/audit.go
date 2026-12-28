@@ -200,7 +200,7 @@ func changeEvent(by By, target string, c core.Change) (store.AuditEvent, error) 
 		(c.StudentNumber == "") != (c.Kind == core.ChangeCreateOU) {
 		return store.AuditEvent{}, errors.New("audit: a change needs a run, a person, a target, a reason and a student number (but create_ou has no student)")
 	}
-	names := slices.Collect(maps.Keys(c.Before))
+	names := slices.AppendSeq([]string{}, maps.Keys(c.Before)) // never nil, which JSON writes as null
 	names = slices.AppendSeq(names, maps.Keys(c.After))
 	slices.Sort(names)
 	names = slices.Compact(names)

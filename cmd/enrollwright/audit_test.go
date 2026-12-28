@@ -34,7 +34,7 @@ func TestAuditCommands(t *testing.T) {
 	newKey := []string{"new-key", "--db", database, "--secrets", folder, "--reason", "moved servers"}
 
 	check(verify, 1, "", "open the database")
-	check(newKey, 1, "", "open the database")
+	check(newKey, 1, "", "open the secrets folder")
 	if _, err := os.Stat(database); err == nil {
 		t.Fatal("a database was created")
 	}
@@ -67,6 +67,8 @@ func TestAuditCommands(t *testing.T) {
 
 	check(verify, 0, "Checked 3 events and found no edits", "")
 	check(newKey, 1, "", "the audit key works")
+	check(append(verify, "--expect", "4:00112233445566778899aabbccddeeff"), 1, "", "event 4 was removed")
+	check(append(verify, "--expect", "4"), 2, "", "--expect: not an event number")
 	check(search("--student-number", "001"), 0, "tech-001", "")
 	check(search("--student-number", "01"), 0, "EVENT", "No events found")
 	check(search("--since", "2027-07-02", "--format", "csv"), 0, "tech-002", "")
@@ -92,6 +94,7 @@ func TestAuditCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(verify, 1, "", "secret not found")
+	check([]string{"new-key", "--db", database, "--secrets", folder + "x", "--reason", "x"}, 1, "", "Check --secrets")
 	check(newKey, 0, "Started a new audit key", "")
 	check(verify, 0, "Events 1 to 3 can't be checked", "")
 

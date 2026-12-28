@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -60,7 +61,19 @@ func (s *Store) AppendAuditEvent(ctx context.Context, next func(last *AuditEvent
 			VALUES (?, ?, ?, ?, nullif(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			e.ID, e.Format, e.At, e.Run, e.PlanID, e.ChangeID, e.Target, e.StudentNumber,
 			e.Kind, e.Fields, e.Before, e.After, e.Reason, e.Person, e.Approver, e.Result, e.KeyID, e.MAC)
-		return err
+		if err != nil {
+			return err
+		}
+		// A trigger that someone added to the database could drop or change the
+		// event without an error.
+		saved, err := lastAuditEvent(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if saved == nil || !reflect.DeepEqual(*saved, e) {
+			return errors.New("the event was not saved as written: someone may have changed the database")
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("write to the audit log: %w", err)
@@ -104,7 +117,9 @@ func (v *View) AuditKeyUsed(ctx context.Context, keyID string) (bool, error) {
 // EachAuditEvent calls fn for each event, oldest first, until fn fails. An empty
 // student number means every event, and a zero since means from the start.
 func (v *View) EachAuditEvent(ctx context.Context, studentNumber string, since time.Time, fn func(AuditEvent) error) error {
-	query, args := "SELECT "+auditColumns+" FROM audit_events WHERE true", []any(nil)
+	// Without the index, a search reads the same rows that a check does. A
+	// damaged or altered index could hide some of them.
+	query, args := "SELECT "+auditColumns+" FROM audit_events NOT INDEXED WHERE true", []any(nil)
 	if studentNumber != "" {
 		query, args = query+" AND student_number = ?", append(args, studentNumber)
 	}

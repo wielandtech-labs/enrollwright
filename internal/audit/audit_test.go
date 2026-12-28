@@ -151,6 +151,23 @@ func TestChangeRecordsBothEvents(t *testing.T) {
 	}
 }
 
+// A change without values, in a saved plan.
+func TestPasswordChangeEvent(t *testing.T) {
+	f := newFixture(t)
+	f.edit(t, "INSERT INTO plans (id, created_at, state) VALUES (3, '', '')")
+	who := by
+	who.PlanID = 3
+	c := core.Change{ID: "1", Kind: core.ChangeSetPassword, StudentNumber: "001", TargetID: "id", Reason: "returned"}
+	if _, err := f.open(t).Change(t.Context(), who, &directory{}, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range f.events(t) {
+		if e.PlanID != 3 || e.Fields != "[]" || e.Before != "{}" || e.After != "{}" {
+			t.Errorf("event %+v", e)
+		}
+	}
+}
+
 func TestResults(t *testing.T) {
 	for want, err := range map[Result]error{
 		ResultRefused:          fmt.Errorf("ad: %w", core.ErrRefused),
@@ -186,6 +203,21 @@ func TestNoChangeWithoutAudit(t *testing.T) {
 			t.Error("the directory was changed without an audit event")
 		}
 	})
+	// Triggers that lose the event without an error.
+	for name, trigger := range map[string]string{
+		"ignored": "CREATE TRIGGER x BEFORE INSERT ON audit_events BEGIN SELECT RAISE(IGNORE); END",
+		"deleted": "CREATE TRIGGER x AFTER INSERT ON audit_events BEGIN DELETE FROM audit_events WHERE id = NEW.id; END",
+		"changed": "CREATE TRIGGER x AFTER INSERT ON audit_events BEGIN UPDATE audit_events SET reason = '' WHERE id = NEW.id; END",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, d := newFixture(t), &directory{}
+			l := f.open(t)
+			f.edit(t, dropDelete, dropUpdate, trigger)
+			if _, err := l.Change(t.Context(), by, d, move("001")); err == nil || d.calls != 0 {
+				t.Errorf("Change = %v after %d calls", err, d.calls)
+			}
+		})
+	}
 	t.Run("stopped before", func(t *testing.T) {
 		f, d := newFixture(t), &directory{}
 		l := f.open(t)
@@ -259,7 +291,7 @@ func TestVerifyFindsEdits(t *testing.T) {
 			f := newFixture(t)
 			fill(t, f.open(t), 4) // 8 events
 			f.edit(t, tt.queries...)
-			report, err := Verify(t.Context(), &f.db.View, f.keys)
+			report, err := Verify(t.Context(), &f.db.View, f.keys, nil)
 			if tt.queries == nil {
 				if err != nil || report.Events != 8 || report.Unchecked != 0 {
 					t.Errorf("Verify = %+v, %v", report, err)
@@ -271,6 +303,74 @@ func TestVerifyFindsEdits(t *testing.T) {
 				t.Errorf("Verify = %v, want event %d", err, tt.want)
 			}
 		})
+	}
+}
+
+// An index that leaves out a student must not hide them from a search.
+func TestSearchIgnoresTheIndex(t *testing.T) {
+	f := newFixture(t)
+	fill(t, f.open(t), 2)
+	f.edit(t, "PRAGMA writable_schema = 1; "+
+		"CREATE TEMP TABLE was AS SELECT sql FROM sqlite_schema WHERE name = 'audit_events_student'; "+
+		"DROP INDEX audit_events_student; "+
+		"CREATE INDEX audit_events_student ON audit_events (student_number) WHERE student_number <> '002'; "+
+		"UPDATE sqlite_schema SET sql = (SELECT sql FROM was) WHERE name = 'audit_events_student'")
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.OpenReadOnly(t.Context(), f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = view.Close() }()
+	found := 0
+	if err := view.EachAuditEvent(t.Context(), "002", time.Time{}, func(store.AuditEvent) error { found++; return nil }); err != nil || found != 2 {
+		t.Errorf("found %d events, want 2: %v", found, err)
+	}
+}
+
+func TestCheckpointFindsRemovedNewestEvents(t *testing.T) {
+	f := newFixture(t)
+	verify := func(expect *Checkpoint) (Report, error) {
+		return Verify(t.Context(), &f.db.View, f.keys, expect)
+	}
+	fill(t, f.open(t), 2)
+	report, err := verify(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted, err := ParseCheckpoint(report.Last.String())
+	if err != nil || noted.ID != 4 {
+		t.Fatalf("checkpoint %v, %v", noted, err)
+	}
+	fill(t, f.open(t), 1)
+	if _, err := verify(&noted); err != nil {
+		t.Errorf("Verify with the event still there: %v", err)
+	}
+	f.edit(t, dropDelete, "DELETE FROM audit_events WHERE id > 2")
+	wantBad := func(when string) {
+		t.Helper()
+		if _, err := verify(nil); err != nil {
+			t.Errorf("%s, without a checkpoint: %v", when, err)
+		}
+		_, err := verify(&noted)
+		if bad, ok := errors.AsType[*BadEventError](err); !ok || bad.ID != 4 {
+			t.Errorf("%s: %v, want event 4", when, err)
+		}
+	}
+	wantBad("removed")
+	if err := f.open(t).Record(t.Context(), Event{Kind: "sign_in", Person: "x", Result: ResultOK}); err != nil {
+		t.Fatal(err)
+	}
+	fill(t, f.open(t), 2)
+	wantBad("removed and replaced")
+	f.edit(t, "DELETE FROM audit_events")
+	wantBad("all removed")
+
+	for _, bad := range []string{"", "4", "4:", "4:abcd", "0:" + noted.Code, "x:" + noted.Code, noted.Code} {
+		if _, err := ParseCheckpoint(bad); err == nil {
+			t.Errorf("ParseCheckpoint accepted %q", bad)
+		}
 	}
 }
 
@@ -326,7 +426,7 @@ func TestLostKey(t *testing.T) {
 	if _, err := Open(t.Context(), f.db, f.keys, clock); !errors.Is(err, secrets.ErrNotFound) {
 		t.Errorf("Open without the key: %v", err)
 	}
-	if _, err := Verify(t.Context(), &f.db.View, f.keys); !errors.Is(err, secrets.ErrNotFound) {
+	if _, err := Verify(t.Context(), &f.db.View, f.keys, nil); !errors.Is(err, secrets.ErrNotFound) {
 		t.Errorf("Verify without the key: %v", err)
 	}
 	if _, err := os.Stat(keyFile); !errors.Is(err, fs.ErrNotExist) {
@@ -340,7 +440,7 @@ func TestLostKey(t *testing.T) {
 	if _, err := Open(t.Context(), f.db, f.keys, clock); !errors.Is(err, errOtherKey) {
 		t.Errorf("Open with another key: %v", err)
 	}
-	if _, err := Verify(t.Context(), &f.db.View, f.keys); !errors.Is(err, errOtherKey) {
+	if _, err := Verify(t.Context(), &f.db.View, f.keys, nil); !errors.Is(err, errOtherKey) {
 		t.Errorf("Verify with another key: %v", err)
 	}
 	for _, blank := range [][2]string{{"", "why"}, {"tech", " "}} {
@@ -352,10 +452,18 @@ func TestLostKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	fill(t, f.open(t), 1) // events 6 and 7
-	report, err := Verify(t.Context(), &f.db.View, f.keys)
+	report, err := Verify(t.Context(), &f.db.View, f.keys, nil)
 	if err != nil || report.Events != 7 || report.Unchecked != 4 || report.NewKey.Reason != "moved servers" {
 		t.Errorf("Verify = %+v, %v", report, err)
 	}
+
+	// A new-key event that was relabeled.
+	f.edit(t, dropUpdate, "UPDATE audit_events SET key_id = 'x' WHERE id = 5")
+	_, err = Verify(t.Context(), &f.db.View, f.keys, nil)
+	if bad, ok := errors.AsType[*BadEventError](err); !ok || bad.ID != 5 {
+		t.Errorf("Verify of a relabeled new-key event: %v", err)
+	}
+	f.edit(t, "UPDATE audit_events SET key_id = (SELECT key_id FROM audit_events WHERE id = 6) WHERE id = 5")
 
 	// Damaged, as a key from another Windows machine is.
 	if err := os.WriteFile(keyFile, []byte("damaged"), 0o600); err != nil {
@@ -367,20 +475,29 @@ func TestLostKey(t *testing.T) {
 	if err := NewKey(t.Context(), f.db, f.keys, clock, "tech", "moved again"); err != nil {
 		t.Fatal(err)
 	}
-	report, err = Verify(t.Context(), &f.db.View, f.keys)
+	report, err = Verify(t.Context(), &f.db.View, f.keys, nil)
 	if err != nil || report.Events != 8 || report.Unchecked != 7 {
 		t.Errorf("Verify = %+v, %v", report, err)
 	}
+	aside, err := filepath.Glob(filepath.Join(f.folder, ".audit-key-*"))
+	if err != nil || len(aside) != 1 {
+		t.Errorf("the damaged key was not kept: %q, %v", aside, err)
+	}
 
 	// Without the new-key event, the switch is an edit.
-	f.edit(t, dropUpdate, "UPDATE audit_events SET kind = 'move' WHERE id = 8")
-	if _, err := Verify(t.Context(), &f.db.View, f.keys); err == nil {
-		t.Error("Verify accepted a key change without its event")
+	f.edit(t, "UPDATE audit_events SET kind = 'move' WHERE id = 8")
+	_, err = Verify(t.Context(), &f.db.View, f.keys, nil)
+	if bad, ok := errors.AsType[*BadEventError](err); !ok || bad.ID != 8 {
+		t.Errorf("Verify of a key change without its event: %v", err)
 	}
 
 	// An older key that was used before is not taken for a new one.
 	if err := os.WriteFile(keyFile, original, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	_, err = Verify(t.Context(), &f.db.View, f.keys, nil)
+	if _, edited := errors.AsType[*BadEventError](err); err == nil || edited || !strings.Contains(err.Error(), "event 5") {
+		t.Errorf("Verify with an older key: %v", err)
 	}
 	if err := NewKey(t.Context(), f.db, f.keys, clock, "tech", "why"); err == nil || errors.Is(err, ErrKeyInUse) {
 		t.Errorf("NewKey with a key from older events: %v", err)
@@ -541,8 +658,21 @@ func TestIncompleteChangesAreRefused(t *testing.T) {
 func TestRecord(t *testing.T) {
 	f := newFixture(t)
 	l := f.open(t)
-	if err := l.Record(t.Context(), Event{Kind: "sign_in", Person: "tech@example.org", Result: ResultOK}); err != nil {
+	f.edit(t, "INSERT INTO plans (id, created_at, state) VALUES (3, '', '')")
+	if err := l.Record(t.Context(), Event{
+		Kind: "sign_in", Run: "run", PlanID: 3, Target: "google", StudentNumber: "001",
+		Reason: "why", Person: "tech", Approver: "director", Result: ResultOK,
+	}); err != nil {
 		t.Fatal(err)
+	}
+	got := f.events(t)[0]
+	want := store.AuditEvent{
+		ID: 1, Format: 1, At: "2027-07-01T04:00:00.000Z", Run: "run", PlanID: 3, Target: "google", StudentNumber: "001",
+		Kind: "sign_in", Fields: "[]", Before: "{}", After: "{}", Reason: "why", Person: "tech", Approver: "director",
+		Result: "ok", KeyID: got.KeyID, MAC: got.MAC,
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	for _, e := range []Event{
 		{Kind: "sign_in", Result: ResultOK},
@@ -556,7 +686,7 @@ func TestRecord(t *testing.T) {
 			t.Errorf("Record accepted %+v", e)
 		}
 	}
-	report, err := Verify(t.Context(), &f.db.View, f.keys)
+	report, err := Verify(t.Context(), &f.db.View, f.keys, nil)
 	if err != nil || report.Events != 1 {
 		t.Errorf("Verify = %+v, %v", report, err)
 	}

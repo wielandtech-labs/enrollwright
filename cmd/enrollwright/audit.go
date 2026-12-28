@@ -25,9 +25,10 @@ Commands:
   search [--student-number N] [--since DATE] [--format table|csv]
       Show what was done, oldest first. DATE is a day in UTC, such as
       2027-07-01. Without --student-number, it shows every student.
-  verify
-      Check that nobody edited the log. It can't notice that the newest events
-      were removed.
+  verify [--expect NUMBER:CODE]
+      Check that nobody edited the log, and print the last event's number and
+      code. Only --expect, with one noted earlier, shows whether the newest
+      events were removed since.
   new-key --reason TEXT
       Go on with a new key after the log's key was lost, such as after a move to
       another Windows server. Older events stay, but can't be checked any more.
@@ -61,7 +62,7 @@ func auditCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	flags.SetOutput(stderr)
 	flags.Usage = func() { _, _ = fmt.Fprint(stderr, auditUsage) }
 	database := flags.String("db", defaultDatabase, "")
-	var folder, student, since, format, reason string
+	var folder, student, since, format, reason, expected string
 	switch command {
 	case "search":
 		flags.StringVar(&student, "student-number", "", "")
@@ -69,6 +70,7 @@ func auditCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		flags.StringVar(&format, "format", "table", "")
 	case "verify":
 		flags.StringVar(&folder, "secrets", defaultSecrets, "")
+		flags.StringVar(&expected, "expect", "", "")
 	case "new-key":
 		flags.StringVar(&folder, "secrets", defaultSecrets, "")
 		flags.StringVar(&reason, "reason", "", "")
@@ -107,7 +109,15 @@ func auditCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 		err = auditSearch(ctx, *database, student, start, format, stdout, stderr)
 	case "verify":
-		err = auditVerify(ctx, *database, folder, stdout)
+		var expect *audit.Checkpoint
+		if expected != "" {
+			c, err := audit.ParseCheckpoint(expected)
+			if err != nil {
+				return wrongUsage("--expect: " + err.Error())
+			}
+			expect = &c
+		}
+		err = auditVerify(ctx, *database, folder, expect, stdout)
 	case "new-key":
 		if reason == "" {
 			return wrongUsage("--reason is required")
@@ -149,7 +159,7 @@ func auditSearch(ctx context.Context, database, student string, since time.Time,
 	return nil
 }
 
-func auditVerify(ctx context.Context, database, folder string, stdout io.Writer) (err error) {
+func auditVerify(ctx context.Context, database, folder string, expect *audit.Checkpoint, stdout io.Writer) (err error) {
 	view, err := store.OpenReadOnly(ctx, database)
 	if err != nil {
 		return err
@@ -159,7 +169,7 @@ func auditVerify(ctx context.Context, database, folder string, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	report, err := audit.Verify(ctx, view, keys)
+	report, err := audit.Verify(ctx, view, keys, expect)
 	if err != nil {
 		return err
 	}
@@ -167,8 +177,8 @@ func auditVerify(ctx context.Context, database, folder string, stdout io.Writer)
 		_, err = fmt.Fprintln(stdout, "The audit log is empty.")
 		return err
 	}
-	if _, err := fmt.Fprintf(stdout, "Checked %d events and found no edits. This can't show whether the newest events were removed: the last one is number %d.\n",
-		report.Events-report.Unchecked, report.Events); err != nil {
+	if _, err := fmt.Fprintf(stdout, "Checked %d events and found no edits.\nThe last event is %s. Note it outside this server and give it to --expect next time, to see if events were removed.\n",
+		report.Events-report.Unchecked, report.Last); err != nil {
 		return err
 	}
 	if report.Unchecked > 0 {
@@ -179,6 +189,10 @@ func auditVerify(ctx context.Context, database, folder string, stdout io.Writer)
 }
 
 func auditNewKey(ctx context.Context, database, folder, reason string, stdout io.Writer) (err error) {
+	// A mistyped folder would otherwise get a key that the service never sees.
+	if _, err := os.Stat(folder); err != nil {
+		return fmt.Errorf("open the secrets folder: %w. Check --secrets, or store a credential first to create it", err)
+	}
 	person, err := currentPerson()
 	if err != nil {
 		return err
@@ -199,9 +213,17 @@ func auditNewKey(ctx context.Context, database, folder, reason string, stdout io
 	return err
 }
 
-// currentPerson returns the operating system user, for the audit log.
+// currentPerson returns the operating system user, for the audit log. On Linux
+// it includes the user's number, because the name can come from $USER if the
+// system doesn't know the number, as in some containers.
 func currentPerson() (string, error) {
 	u, err := user.Current()
+	if uid := os.Getuid(); uid >= 0 { // -1 on Windows
+		if err != nil {
+			return fmt.Sprintf("uid %d", uid), nil
+		}
+		return fmt.Sprintf("%s (uid %d)", u.Username, uid), nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("find out who is running this command: %w", err)
 	}

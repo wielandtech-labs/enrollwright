@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
@@ -30,12 +31,15 @@ func (s *Store) AuditKey() ([]byte, error) { return s.key(auditKeyName) }
 func (s *Store) EnsureAuditKey() ([]byte, error) { return s.ensureKey(auditKeyName) }
 
 // ReplaceAuditKey saves and returns a new audit key. Events that were made with
-// an earlier key can't be checked without it.
+// an earlier key can't be checked without it, so a key that can't be used now is
+// kept in the same folder, under a name that starts with ".audit-key-".
 func (s *Store) ReplaceAuditKey() ([]byte, error) {
-	if err := s.write(auditKeyName, newKey(), os.Rename); err != nil {
-		return nil, fmt.Errorf("replace %s: %w", auditKeyName, err)
+	aside := filepath.Join(s.folder, "."+auditKeyName+"-"+rand.Text()[:8])
+	err := os.Rename(filepath.Join(s.folder, auditKeyName), aside)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("set the old %s aside: %w", auditKeyName, err)
 	}
-	return s.key(auditKeyName)
+	return s.ensureKey(auditKeyName)
 }
 
 func newKey() core.Secret {

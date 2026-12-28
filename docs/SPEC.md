@@ -454,7 +454,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands and `audit new-key` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
@@ -480,10 +480,10 @@ The log answers who changed an account, when and why.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
 
-- **Removed newest events.** Keep a copy outside the server, such as a dated backup or the number of the last event, and compare.
+- **Removed newest events.** `verify` prints the last event’s number and code. Note them outside the server, and give them to `enrollwright audit verify --expect NUMBER:CODE` later. It fails if that event is gone or was replaced.
 - **Edits by someone who has the audit key**, such as an administrator of the server.
 
-If the key is lost, nothing can be changed until someone runs `enrollwright audit new-key --reason TEXT`. The log records who did that. Older events stay readable, but `verify` reports that they can’t be checked.
+If the key is lost, nothing can be changed until someone runs `enrollwright audit new-key --reason TEXT`. The log records the operating system user who did that and the reason. A key that is there but can’t be read is kept in the secrets folder as `.audit-key-` and random letters. Older events stay readable, but `verify` reports that they can’t be checked.
 
 ### Hosting student data
 
