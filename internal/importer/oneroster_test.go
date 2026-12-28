@@ -574,8 +574,8 @@ func TestRoleDatesTakeEffect(t *testing.T) {
 		return in
 	}
 	status := func(in contents) core.Status {
-		students, _, _ := in.parse()
-		return students[0].Status
+		out, _ := in.parse()
+		return out.students[0].Status
 	}
 	// 04:00 UTC is still January 3 in Detroit.
 	before, sameDay, after := open("2027-01-04T04:00:00Z"), open("2027-01-03T12:00:00Z"), open("2027-01-04T12:00:00Z")

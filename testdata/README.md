@@ -2,7 +2,7 @@
 
 Everyone here is fictional. The files let you run the whole engine without AD, Entra, Google or a real SIS. Schools: `100` elementary, `200` middle, `300` high. The expected results use the example settings in `docs/SPEC.md`.
 
-The PowerSchool layout follows public documentation. It has not been checked against a real export.
+The PowerSchool layout follows public documentation. It has not been checked against a real export. `preset: powerschool` reads these files; see `docs/sis/powerschool.md`.
 
 ## PowerSchool exports
 
