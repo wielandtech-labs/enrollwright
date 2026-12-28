@@ -154,6 +154,8 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	switch {
 	case errors.Is(err, apply.ErrTargetsOff):
 		err = fmt.Errorf("%w. Nothing was changed. To turn one on, run \"enrollwright target enable NAME\"", err)
+	case errors.Is(err, core.ErrNewPlan):
+		err = fmt.Errorf("%w. Nothing was changed. Run \"enrollwright plan create\"", err)
 	case errors.Is(err, apply.ErrNeedsApproval):
 		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright plan create\", then approve that one", err)
 	}

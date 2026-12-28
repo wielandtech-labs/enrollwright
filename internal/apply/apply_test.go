@@ -506,6 +506,43 @@ func TestStopsAfterFailuresInARow(t *testing.T) {
 	}
 }
 
+func TestStopsWhenThePlanNoLongerFits(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	calls := 0
+	d.wrap = failing(func(config.Target, core.Change) error {
+		if calls++; calls == 3 {
+			return fmt.Errorf("another server: %w", core.ErrNewPlan)
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if calls != 3 || r.Made != 2 || len(r.Skipped) != 1 || !strings.Contains(r.Stopped, "Make a new plan") {
+		t.Errorf("%d calls, report %+v", calls, r)
+	}
+	if state := d.state(id); state != planstore.StatePartial {
+		t.Errorf("the plan is %s", state)
+	}
+
+	// It can also show while the directory is read, before anything is changed.
+	d = newDistrict(t)
+	id = d.plan(google)
+	before := d.read(google)
+	d.wrap = func(_ config.Target, conn core.Connector) core.Connector { return unreadable{conn} }
+	if _, err := d.apply(t.Context(), id); !errors.Is(err, core.ErrNewPlan) {
+		t.Errorf("got error %v, want ErrNewPlan", err)
+	}
+	if state := d.state(id); state != planstore.StateReady || d.read(google) != before {
+		t.Errorf("the plan is %s, or the directory was changed", state)
+	}
+}
+
+// unreadable is a connector whose directory no longer fits any plan.
+type unreadable struct{ core.Connector }
+
+func (unreadable) List(context.Context) ([]core.Account, error) { return nil, core.ErrNewPlan }
+
 func TestRetries(t *testing.T) {
 	limited := func(after time.Duration) error {
 		return &core.RetryableError{Err: errors.New("slow down"), After: after}
@@ -525,6 +562,7 @@ func TestRetries(t *testing.T) {
 		"another error":    {errors.New("no"), 99, 1, 0, 0, false},
 		"changed account":  {core.ErrStaleVersion, 99, 1, 0, 0, false},
 		"refused":          {core.ErrRefused, 99, 1, 0, 0, false},
+		"plan doesn't fit": {core.ErrNewPlan, 99, 1, 0, 0, false},
 		"account is gone":  {core.ErrNotFound, 99, 1, 0, 0, false},
 		"nothing recorded": {errors.Join(limited(0), audit.ErrResultNotSaved), 99, 1, 0, 0, false},
 	} {

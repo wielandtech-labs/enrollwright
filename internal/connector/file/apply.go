@@ -82,7 +82,7 @@ func checkChange(c core.Change) error {
 	switch c.Kind {
 	case core.ChangeCreate:
 		required = []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled}
-		allowed = []string{core.KeyEmail, core.KeyPlacement}
+		allowed = []string{core.KeyEmail, core.KeyPlacement, core.KeyMustChangePassword}
 		fields = true
 	case core.ChangeUpdate:
 		allowed = []string{core.KeyStudentNumber, core.KeyEmail}
@@ -95,6 +95,7 @@ func checkChange(c core.Change) error {
 		if !hasPassword {
 			return errors.New("the change has no password")
 		}
+		allowed = []string{core.KeyMustChangePassword}
 	case core.ChangeAddGroup:
 		required = []string{core.KeyGroup}
 	case core.ChangeRemoveGroup:
@@ -120,6 +121,9 @@ func checkChange(c core.Change) error {
 		if !cleanText(key) || !cleanText(value) {
 			return fmt.Errorf("%q contains a control character or invalid text", key)
 		}
+	}
+	if v, ok := values[core.KeyMustChangePassword]; ok && v != "true" {
+		return fmt.Errorf("%s can only be true", core.KeyMustChangePassword)
 	}
 
 	switch c.Kind {
@@ -259,12 +263,15 @@ func (t *table) matches(rw *row, c core.Change) bool {
 	}
 	for key, want := range c.After {
 		got := t.get(rw, key) // the keys are also the column names
-		if key == core.KeyEnabled {
+		if key == core.KeyEnabled || key == core.KeyMustChangePassword {
 			got = strings.ToLower(got)
 		}
 		if got != want {
 			return false
 		}
+	}
+	if c.Kind == core.ChangeSetPassword && c.After[core.KeyMustChangePassword] == "" && t.mustChange(rw) {
+		return false
 	}
 	return c.Password.IsZero() || passwordMatches(t.get(rw, colPasswordHash), c.Password)
 }
@@ -280,6 +287,9 @@ func (t *table) write(rw *row, c core.Change) error {
 		groups = slices.DeleteFunc(groups, func(g string) bool { return g == c.Before[core.KeyGroup] })
 		t.set(rw, colGroups, strings.Join(groups, listSeparator))
 		return nil
+	}
+	if c.Kind == core.ChangeSetPassword {
+		t.set(rw, colMustChange, "") // unless the change sets it below
 	}
 	// In order, so that new columns always come out the same way.
 	for _, key := range slices.Sorted(maps.Keys(c.After)) {

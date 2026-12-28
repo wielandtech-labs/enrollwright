@@ -186,6 +186,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **If an account changed after the plan was made,** its change is not made. Applying the plan again doesn’t help, so make a new plan.
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
 - **Many failures:** the run stops after `limits.stop_after_failures` failed changes in a row, whatever the reason. Changes that are only left out don’t count.
+- **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
 - **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
 - **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. If a person had already turned the account off, it isn’t one of them.
@@ -580,6 +581,7 @@ LDAP cannot sync passwords, because AD lets a program set a password but never r
 ### What Enrollwright does itself
 
 - It writes the same first password to every target, so new accounts match from day one.
+- A plan says so when a new account or a new password must be changed at the next sign-in. Otherwise the account doesn’t ask for a change.
 - In AD districts it sets “must change at next sign-in” only in AD. A change forced in Google would not travel back to AD.
 - With single sign-on it sets the flag only in Microsoft, since Google [ignores its own flag](https://developers.google.com/admin-sdk/directory/reference/rest/v1/users) for those users.
 - It checks that each writable domain controller has Password Sync installed and running, and alerts when one does not.
@@ -667,7 +669,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Groups:** a group’s name is its address without `@` and `google.group_domain`. A group in another domain needs its whole address in `groups`. Display names are not used, because several groups can have the same one. Only direct members count.
 - **On and off:** disabling sets `suspended`. An archived account counts as off. Enrollwright never changes `archived`, so it refuses to turn such an account on.
 - **Refused:** accounts with `isAdmin` or `isDelegatedAdmin`, and guests. This is checked again right before each change. If Google shows only part of an account, reading stops, because the admin flags could be missing too.
-- **Passwords:** Google doesn’t show whether a password changed. A repeated `set_password` therefore sets the same password again, and a password that someone else set after the plan was made is not noticed.
+- **Passwords:** Google doesn’t show whether a password changed. A repeated `set_password` therefore sets the same password again, and a password that someone else set after the plan was made is not noticed. “Must change at the next sign-in” is `changePasswordAtNextLogin`, which is sent with every password, on or off.
 - **Speed:** at most 10 new accounts and 1 new OU per second, and 35 requests per second in all. Members are read group by group, so thousands of groups, such as those of Google Classroom, make a preview take minutes.
 - **Tried again:** 429, every 5xx, and 403 with the reason `userRateLimitExceeded`, `rateLimitExceeded` or `quotaExceeded`. Any other 403 is an error. If Google still shows an account as it was before Enrollwright’s own last change, the next one waits.
 - **`target check google`** tests reading by reading. To test writing it sends requests that can’t succeed, such as a new account without a name, and looks at how Google refuses them. The result is `ok`, `missing` or `not confirmed`. The exit code is 1 if anything is missing. That Google checks permissions before the request itself has not been confirmed on a real tenant yet.

@@ -67,13 +67,14 @@ var values = map[core.ChangeKind]struct {
 	fields            bool
 }{
 	core.ChangeCreate: {
-		required: []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEmail, core.KeyEnabled, core.KeyPlacement}, fields: true,
+		required: []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEmail, core.KeyEnabled, core.KeyPlacement},
+		allowed:  []string{core.KeyMustChangePassword}, fields: true,
 	},
 	core.ChangeUpdate:      {allowed: []string{core.KeyStudentNumber, core.KeyEmail}, fields: true},
 	core.ChangeMove:        {required: []string{core.KeyPlacement}},
 	core.ChangeDisable:     {required: []string{core.KeyEnabled}},
 	core.ChangeEnable:      {required: []string{core.KeyEnabled}},
-	core.ChangeSetPassword: {},
+	core.ChangeSetPassword: {allowed: []string{core.KeyMustChangePassword}},
 	core.ChangeAddGroup:    {required: []string{core.KeyGroup}},
 	core.ChangeRemoveGroup: {required: []string{core.KeyGroup}},
 	core.ChangeCreateOU:    {required: []string{core.KeyPlacement}},
@@ -117,6 +118,9 @@ func checkChange(c core.Change) error {
 	}
 	if email, ok := given[core.KeyEmail]; ok && email == "" {
 		return errors.New("a Google account can't be without an email address")
+	}
+	if v, ok := given[core.KeyMustChangePassword]; ok && v != "true" {
+		return fmt.Errorf("%s can only be true", core.KeyMustChangePassword)
 	}
 	enabled := given[core.KeyEnabled]
 	switch c.Kind {
@@ -241,6 +245,8 @@ func matches(acct core.Account, c core.Change) bool {
 			same = strconv.FormatBool(acct.Enabled) == want
 		case core.KeyPlacement:
 			same = strings.EqualFold(acct.Placement, want)
+		case core.KeyMustChangePassword:
+			same = true // the student may have chosen a new password since
 		default:
 			same = acct.Fields[strings.TrimPrefix(key, core.FieldKey(""))] == want
 		}
@@ -258,7 +264,8 @@ func edit(u *admin.User, acct *core.Account, c core.Change) (*admin.User, error)
 	body := &admin.User{}
 	if !c.Password.IsZero() {
 		body.Password = c.Password.Reveal()
-		// Otherwise a flag that someone set earlier would stay.
+		body.ChangePasswordAtNextLogin = c.After[core.KeyMustChangePassword] == "true"
+		// Otherwise a flag that was set earlier would stay.
 		body.ForceSendFields = append(body.ForceSendFields, "ChangePasswordAtNextLogin")
 	}
 	if enabled, ok := c.After[core.KeyEnabled]; ok {

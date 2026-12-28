@@ -5,6 +5,7 @@ package contracttest
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -33,15 +34,16 @@ func openFile(t *testing.T) Target {
 	}
 	t.Cleanup(func() { _ = dir.Close() })
 	return Target{
-		Connector:     dir,
-		Prefix:        "ct",
-		EmailDomain:   "students.example.org",
-		Placements:    [2]string{"/Students/A", "/Students/B"},
-		Groups:        [2]string{"group-a", "group-b"},
-		Field:         "first_name",
-		ManyAccounts:  5,
-		CheckPassword: dir.CheckPassword,
-		Protected:     []string{"a-1"},
+		Connector:       dir,
+		Prefix:          "ct",
+		EmailDomain:     "students.example.org",
+		Placements:      [2]string{"/Students/A", "/Students/B"},
+		Groups:          [2]string{"group-a", "group-b"},
+		Field:           "first_name",
+		ManyAccounts:    5,
+		CheckPassword:   dir.CheckPassword,
+		CheckMustChange: dir.CheckMustChange,
+		Protected:       []string{"a-1"},
 	}
 }
 
@@ -162,6 +164,17 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 			}
 			return conn.Apply(ctx, c)
 		}}, "set password"},
+		{"ignores that a password must be changed", broken{apply: func(ctx context.Context, conn core.Connector, c core.Change) (core.Result, error) {
+			c.After = maps.Clone(c.After)
+			delete(c.After, core.KeyMustChangePassword)
+			return conn.Apply(ctx, c)
+		}}, "must change password"},
+		{"leaves the flag on after a new password", broken{apply: func(ctx context.Context, conn core.Connector, c core.Change) (core.Result, error) {
+			if c.Kind == core.ChangeSetPassword {
+				c.After = map[string]string{core.KeyMustChangePassword: "true"}
+			}
+			return conn.Apply(ctx, c)
+		}}, "must change password"},
 		{"lists only the first page", broken{list: func(a []core.Account) []core.Account {
 			return a[:min(len(a), 3)]
 		}}, "paging"},
@@ -356,8 +369,8 @@ func TestRunFailsForBrokenConnector(t *testing.T) {
 
 func TestRunSkipsWhatTheTargetCannotShow(t *testing.T) {
 	tg := openFile(t)
-	tg.CheckPassword, tg.Protected = nil, nil
-	for _, run := range []func(context.Context, Target) error{testSetPassword, testProtected} {
+	tg.CheckPassword, tg.CheckMustChange, tg.Protected = nil, nil, nil
+	for _, run := range []func(context.Context, Target) error{testSetPassword, testMustChange, testProtected} {
 		if err := run(t.Context(), tg); !errors.Is(err, errSkipped) {
 			t.Errorf("got %v, want a skip", err)
 		}

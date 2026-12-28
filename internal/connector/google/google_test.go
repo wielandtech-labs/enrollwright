@@ -39,6 +39,11 @@ func TestContract(t *testing.T) {
 				defer f.mu.Unlock()
 				return f.users[id]["password"] == password.Reveal(), nil
 			},
+			CheckMustChange: func(_ context.Context, id string) (bool, error) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				return f.users[id]["changePasswordAtNextLogin"] == true, nil
+			},
 		}
 	})
 }
@@ -373,6 +378,7 @@ func TestLostAnswer(t *testing.T) {
 	}
 	d := f.directory()
 	c := newStudent("001001")
+	c.After[core.KeyMustChangePassword] = "true"
 	if _, err := d.Apply(t.Context(), c); err == nil {
 		t.Fatal("no error")
 	}
@@ -490,6 +496,8 @@ func TestChangesThatAskForTooMuch(t *testing.T) {
 	otherStudent.StudentNumber = "2"
 	noPassword := newStudent("5")
 	noPassword.Password = core.Secret{}
+	mustNotChange := edited(core.ChangeSetPassword, acct, core.KeyMustChangePassword, "false")
+	mustNotChange.Password = core.NewSecret("x")
 	for name, c := range map[string]core.Change{
 		"unknown kind":             edited("delete", acct, "", ""),
 		"unknown field":            edited(core.ChangeUpdate, acct, core.FieldKey("isAdmin"), "true"),
@@ -503,6 +511,7 @@ func TestChangesThatAskForTooMuch(t *testing.T) {
 		"another student":          otherStudent,
 		"create without password":  noPassword,
 		"set_password without one": edited(core.ChangeSetPassword, acct, "", ""),
+		"must change is false":     mustNotChange,
 		"group that is missing":    edited(core.ChangeAddGroup, acct, core.KeyGroup, "nobody"),
 		"OU that is missing":       edited(core.ChangeMove, acct, core.KeyPlacement, "/Students/None"),
 		"OU without a slash":       {Kind: core.ChangeCreateOU, After: map[string]string{core.KeyPlacement: "Students"}},
