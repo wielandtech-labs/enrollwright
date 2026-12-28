@@ -205,7 +205,7 @@ func schema(t *testing.T, db *sql.DB) []string {
 func TestMigrateFromEmptyAndAgain(t *testing.T) {
 	s, path := newStore(t)
 	for _, table := range []string{
-		"students", "imports", "accounts", "reserved_usernames", "plans", "plan_changes",
+		"students", "imports", "accounts", "reserved_usernames", "username_names", "plans", "plan_changes",
 		"pending_actions", "holds", "audit_events", "one_time_secrets",
 	} {
 		if n := count(t, s.db, table); n != 0 {
@@ -233,6 +233,27 @@ func setMigrations(t *testing.T, list []string) {
 	old := migrations
 	t.Cleanup(func() { migrations = old })
 	migrations = list
+}
+
+func TestOldUsernamesGetTheCurrentName(t *testing.T) {
+	released := migrations
+	setMigrations(t, released[:1])
+	s, path := newStore(t)
+	saveTestImport(t, s, student("1"))
+	mustExec(t, s.db, `INSERT INTO reserved_usernames (username, username_key, student_number, reserved_at) VALUES
+		('a', 'A', '1', ?), ('b', 'B', '1', ?), ('c', 'C', '2', ?)`,
+		formatTime(testTime), formatTime(testTime), formatTime(testTime))
+	closeStore(t, s)
+
+	migrations = released
+	got, err := open(t, path).ReservedUsernames(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Reservation{reservation("a", "1"), reservation("b", "1"), {Username: "c", StudentNumber: "2", ReservedAt: testTime}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
 }
 
 func TestFailedMigrationIsUndone(t *testing.T) {
