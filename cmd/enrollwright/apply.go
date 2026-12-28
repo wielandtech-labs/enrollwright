@@ -21,6 +21,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/passwords"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -38,7 +39,7 @@ on, until the plan expires.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH  The folder with the audit key and the directories' passwords
+  --secrets PATH  The folder with the credentials, the audit key and the data key
                   (default "` + defaultSecrets + `" in the current folder)
   --show-names    Add the directory's own error messages, which can contain names
 
@@ -149,8 +150,12 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	if err != nil {
 		return nil, nil, err
 	}
+	keeper, err := passwords.NewKeeper(db, keys, settings, time.Now)
+	if err != nil {
+		return nil, nil, err
+	}
 	report, err = apply.Run(ctx, apply.Input{
-		Settings: settings, DB: db, Plans: plans, Log: log, Connectors: connectors, Person: person, Now: time.Now,
+		Settings: settings, DB: db, Plans: plans, Log: log, Passwords: keeper, Connectors: connectors, Person: person, Now: time.Now,
 	}, opts.id)
 	switch {
 	case errors.Is(err, apply.ErrTargetsOff):

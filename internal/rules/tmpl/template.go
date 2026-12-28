@@ -15,6 +15,8 @@ package tmpl
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"text/template"
 	"text/template/parse"
@@ -47,14 +49,18 @@ type Data struct {
 
 // Template is a checked template. It is safe for concurrent use.
 type Template struct {
-	tmpl  *template.Template
-	extra []string
-	used  map[string]bool
+	tmpl      *template.Template
+	extra     []string
+	used      map[string]bool
+	usedExtra map[string]bool
 }
 
 // Uses reports whether a field, such as "GradYear", is anywhere in the
 // template, including after if.
 func (t *Template) Uses(field string) bool { return t.used[field] }
+
+// ExtraUsed returns the names after .Extra anywhere in the template, sorted.
+func (t *Template) ExtraUsed() []string { return slices.Sorted(maps.Keys(t.usedExtra)) }
 
 // Parse checks a template and prepares it for use. If there are several
 // problems it reports them all, joined with errors.Join.
@@ -86,7 +92,7 @@ func parseWith(text string, c *checker, scope Scope, funcs template.FuncMap) (*T
 	if err != nil {
 		return nil, syntaxError(err)
 	}
-	return &Template{tmpl: t, extra: append([]string(nil), scope.Extra...), used: c.used}, nil
+	return &Template{tmpl: t, extra: append([]string(nil), scope.Extra...), used: c.used, usedExtra: c.usedExtra}, nil
 }
 
 // syntaxError keeps the reason text/template gives, unless it quotes the

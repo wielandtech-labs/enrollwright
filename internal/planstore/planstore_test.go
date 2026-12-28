@@ -505,6 +505,31 @@ func TestEditedPlans(t *testing.T) {
 	}
 }
 
+func TestSchoolYear(t *testing.T) {
+	f := newFixture(t)
+	in := f.newPlan(1)
+	in.SchoolYear = 2027
+	created, err := f.plans.Create(t.Context(), in)
+	f.must(err)
+	p, err := f.plans.Get(t.Context(), created.ID)
+	f.must(err)
+	if p.SchoolYear != 2027 {
+		t.Errorf("school year %d, want 2027", p.SchoolYear)
+	}
+	// The same changes in another year can have other passwords.
+	in = f.newPlan(1)
+	in.SchoolYear = 2028
+	if created, err = f.plans.Create(t.Context(), in); err != nil || created.Kept {
+		t.Errorf("another school year: %+v, %v", created, err)
+	}
+	for _, query := range []string{"UPDATE plans SET school_year = 2029 WHERE id = 2", "UPDATE plans SET school_year = 0 WHERE id = 2"} {
+		f.edit(query)
+		if _, err := f.plans.Start(t.Context(), 2); !errors.Is(err, ErrEdited) {
+			t.Errorf("%s: %v, want ErrEdited", query, err)
+		}
+	}
+}
+
 func TestChangesCannotMoveBetweenPlans(t *testing.T) {
 	f := newFixture(t)
 	first := f.create(1)
@@ -529,6 +554,16 @@ func TestOnePlanAtATime(t *testing.T) {
 	f.must(err)
 	if created.ID != first || !created.Kept || created.Replaced != nil || f.state(first) != StateApproved {
 		t.Errorf("the same plan again: %+v", created)
+	}
+
+	// The school year is saved, but a year that was given for no reason makes no
+	// difference.
+	year := f.newPlan(26)
+	year.SchoolYear = 2027
+	created, err = f.plans.Create(t.Context(), year)
+	f.must(err)
+	if created.ID != first {
+		t.Errorf("the same plan with a school year: %+v", created)
 	}
 
 	created, err = f.plans.Create(t.Context(), f.newPlan(27))

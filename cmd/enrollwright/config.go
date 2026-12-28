@@ -37,6 +37,7 @@ func configCheck(args []string, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintf(stdout, "%s: settings are valid\n", *path); err != nil {
 		return 1
 	}
+	printWarnings(settings, stderr)
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}

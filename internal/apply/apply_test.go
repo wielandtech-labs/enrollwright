@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/passwords"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
@@ -122,6 +124,58 @@ func (d *district) edited(target config.Target, old, new string) {
 	d.write(target, strings.Replace(text, old, new, 1))
 }
 
+// passwordHashes finds what the file connector saves. Every hash has its own salt.
+var passwordHashes = regexp.MustCompile(`pbkdf2-sha256\$[^,\n]+`)
+
+// readPlain is read, but with the same word for every password.
+func (d *district) readPlain(target config.Target) string {
+	d.t.Helper()
+	return passwordHashes.ReplaceAllString(d.read(target), "HASH")
+}
+
+// handOuts returns the passwords that a sheet would show, by student number, and
+// checks that every account that the student was given has that password.
+func (d *district) handOuts() map[string]string {
+	d.t.Helper()
+	found := map[string]string{}
+	d.with(func(in Input) {
+		list, err := in.DB.HandOuts(d.t.Context(), d.now())
+		d.must(err)
+		keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
+		d.must(err)
+		for _, h := range list {
+			password, err := keys.Decrypt(h.Ciphertext, h.StudentNumber)
+			d.must(err)
+			found[h.StudentNumber] = password.Reveal()
+			for _, use := range h.Uses {
+				d.checkPassword(config.Target(strings.TrimSuffix(use.Connector, " (file)")), h.StudentNumber, password)
+			}
+			if h.Unclear {
+				d.t.Errorf("student %s: the result is unclear", h.StudentNumber)
+			}
+		}
+	})
+	return found
+}
+
+func (d *district) checkPassword(target config.Target, number string, password core.Secret) {
+	d.t.Helper()
+	dir, err := file.OpenReader(string(target), d.path(target))
+	d.must(err)
+	accounts, err := dir.List(d.t.Context())
+	d.must(err)
+	for _, a := range accounts {
+		if a.StudentNumber != number {
+			continue
+		}
+		if ok, err := dir.CheckPassword(d.t.Context(), a.TargetID, password); err != nil || !ok {
+			d.t.Errorf("%s: student %s has another password (%v)", target, number, err)
+		}
+		return
+	}
+	d.t.Errorf("%s: student %s has no account", target, number)
+}
+
 func (d *district) must(err error) {
 	d.t.Helper()
 	if err != nil {
@@ -158,7 +212,9 @@ limits: {stop_after_failures: %d}
 	d.must(err)
 	log, err := audit.Open(ctx, db, keys, d.now)
 	d.must(err)
-	in := Input{Settings: settings, DB: db, Plans: plans, Log: log, Connectors: map[config.Target]core.Connector{}, Person: "tester", Now: d.now}
+	keeper, err := passwords.NewKeeper(db, keys, settings, d.now)
+	d.must(err)
+	in := Input{Settings: settings, DB: db, Plans: plans, Log: log, Passwords: keeper, Connectors: map[config.Target]core.Connector{}, Person: "tester", Now: d.now}
 	for _, target := range settings.Targets {
 		if target == d.off {
 			continue
@@ -313,13 +369,13 @@ g-1,1,s1,s1@example.org,true,/Students/300,students-300;all,false,,Mei
 g-2,2,s2,s2@example.org,false,/Students/300,students-300,false,,
 g-3,3,s3,s3@example.org,true,/Students/300,students-300;all,false,,Mei
 g-9,,teacher,teacher@example.org,true,/Staff,,true,,
-file-4,4,s4,s4@example.org,true,/Students/300,students-300;all,false,,Mei
-file-5,5,s5,s5@example.org,true,/Students/300,students-300;all,false,,Mei
+file-4,4,s4,s4@example.org,true,/Students/300,students-300;all,false,HASH,Mei
+file-5,5,s5,s5@example.org,true,/Students/300,students-300;all,false,HASH,Mei
 `
 	sorted := func(text string) string { // the order within a cell of groups follows the plan
 		return strings.ReplaceAll(text, "all;students-300", "students-300;all")
 	}
-	if got := sorted(d.read(google)); got != want {
+	if got := sorted(d.readPlain(google)); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	if off := d.turnedOff(); !slices.Equal(off, []store.TurnedOff{
@@ -373,7 +429,7 @@ func TestLostResponseMakesNoSecondAccount(t *testing.T) {
 		}
 		d.wantDone(id)
 		for _, target := range []config.Target{ad, google} {
-			if got, want := d.read(target), clean.read(target); got != want {
+			if got, want := d.readPlain(target), clean.readPlain(target); got != want {
 				t.Errorf("%s: got\n%s\nwant\n%s", target, got, want)
 			}
 		}
@@ -423,8 +479,11 @@ func TestHalfMadeAccount(t *testing.T) {
 		}}
 	}
 	d.wantDone(id)
-	if d.read(google) != clean.read(google) {
-		t.Errorf("got\n%s\nwant\n%s", d.read(google), clean.read(google))
+	if d.readPlain(google) != clean.readPlain(google) {
+		t.Errorf("got\n%s\nwant\n%s", d.readPlain(google), clean.readPlain(google))
+	}
+	if d.handOuts()["4"] == "" { // this also checks that both targets have the password
+		t.Error("there is no password to hand out")
 	}
 
 	// Someone else's account with the same values is left alone.
@@ -785,7 +844,7 @@ func TestInterrupted(t *testing.T) {
 		t.Errorf("report %+v", r)
 	}
 	d.wantDone(id)
-	if d.read(google) != clean.read(google) || d.read(ad) != clean.read(ad) {
+	if d.readPlain(google) != clean.readPlain(google) || d.readPlain(ad) != clean.readPlain(ad) {
 		t.Error("the result is not that of a run without a break")
 	}
 
@@ -880,6 +939,134 @@ func TestFailedOU(t *testing.T) {
 		if got := r.needsFailedOU(tt.step); got != tt.want {
 			t.Errorf("%s: %v", tt.step.Change.After, got)
 		}
+	}
+}
+
+// A new account gets the same first password in AD and Google, whether it is made
+// in one plan or in two, on different days.
+func TestSamePasswordInEveryTarget(t *testing.T) {
+	d := newDistrict(t)
+	d.wantDone(d.plan(ad, google))
+	together := d.handOuts()
+	if len(together) != 2 || together["4"] == "" || together["4"] == together["5"] {
+		t.Fatalf("%d first passwords, want another one for each new student", len(together))
+	}
+
+	d = newDistrict(t)
+	now := time.Now()
+	d.now = func() time.Time { return now }
+	d.wantDone(d.plan(ad))
+	first := d.handOuts()
+	now = now.Add(3 * 24 * time.Hour)
+	d.wantDone(d.plan(google))
+	if both := d.handOuts(); len(first) != 2 || !reflect.DeepEqual(first, both) { // it also checks the accounts
+		t.Error("a later plan gave the students another password")
+	}
+	for number, password := range first {
+		d.checkPassword(google, number, core.NewSecret(password))
+	}
+}
+
+// The run is cut off after the account in one target was made. A resumed run
+// must give the other target the password that is saved.
+func TestResumedRunUsesTheSavedPassword(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.wrap = failing(func(target config.Target, c core.Change) error {
+		if target == google && c.Kind == core.ChangeCreate {
+			return errors.New("broken")
+		}
+		return nil
+	})
+	_, err := d.apply(t.Context(), id)
+	d.must(err)
+	var before map[string]string
+	d.with(func(in Input) {
+		list, err := in.DB.HandOuts(t.Context(), d.now())
+		d.must(err)
+		keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
+		d.must(err)
+		before = map[string]string{}
+		for _, h := range list {
+			password, err := keys.Decrypt(h.Ciphertext, h.StudentNumber)
+			d.must(err)
+			before[h.StudentNumber] = password.Reveal()
+			d.checkPassword(ad, h.StudentNumber, password)
+			if !h.Unclear || len(h.Uses) != 1 {
+				t.Errorf("student %s: unclear %v, uses %+v", h.StudentNumber, h.Unclear, h.Uses)
+			}
+		}
+	})
+	d.wrap = nil
+	d.wantDone(id)
+	after := d.handOuts()
+	if len(before) != 2 || !reflect.DeepEqual(before, after) {
+		t.Error("the resumed run made other passwords")
+	}
+	for number, password := range after {
+		d.checkPassword(google, number, core.NewSecret(password))
+	}
+}
+
+// If the data key is lost after one account was made, only that student waits.
+func TestLostDataKey(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.wrap = failing(func(target config.Target, c core.Change) error {
+		if target == google {
+			return errors.New("broken")
+		}
+		return nil
+	})
+	_, err := d.apply(t.Context(), id)
+	d.must(err)
+	d.wrap = nil
+	d.must(os.Remove(filepath.Join(d.folder, "secrets", "data-key")))
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 2 || r.Stopped != "" {
+		t.Fatalf("report %+v", r)
+	}
+	for _, s := range r.Skipped {
+		if s.Kind != core.ChangeCreate || s.Target != google || !strings.Contains(s.Why, "data key") {
+			t.Errorf("skipped %+v", s)
+		}
+	}
+	if !strings.Contains(d.read(google), "g-3,3,s3,s3@example.org,true") {
+		t.Error("the other students' changes were not made")
+	}
+}
+
+// Nothing that a person can read about a run has a password in it.
+func TestPasswordsStayOutOfTheReport(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.wrap = failing(func(target config.Target, c core.Change) error {
+		if c.StudentNumber == "4" && c.Kind == core.ChangeCreate && target == google {
+			return fmt.Errorf("the password %s is not allowed", c.Password.Reveal())
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || !strings.Contains(r.Skipped[0].Detail, "is not allowed") {
+		t.Fatalf("skipped %+v", r.Skipped)
+	}
+	d.wrap = nil
+	report := fmt.Sprintf("%+v", r)
+	d.wantDone(id)
+	for number, password := range d.handOuts() {
+		if strings.Contains(report, password) {
+			t.Errorf("the report has the password of student %s in it", number)
+		}
+		d.with(func(in Input) {
+			d.must(in.DB.EachAuditEvent(t.Context(), "", time.Time{}, func(e store.AuditEvent) error {
+				if strings.Contains(fmt.Sprintf("%+v", e), password) {
+					t.Errorf("event %d has a password in it", e.ID)
+				}
+				return nil
+			}))
+		})
 	}
 }
 

@@ -23,7 +23,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 
 ### After each run
 
-`expected/` holds the directories after each of the three is applied, starting from `directory/empty.csv`, and once more on August 3, when the graduates' accounts are turned off. `google-1-spring.csv` is Google after the first export, and so on. A test compares them.
+`expected/` holds the directories after each of the three is applied, starting from `directory/empty.csv`, and once more on August 3, when the graduates' accounts are turned off. `google-1-spring.csv` is Google after the first export, and so on. A test compares them. Every password hash has its own salt, so these files have `HASH` in its place.
 
 ## Usernames worth checking
 

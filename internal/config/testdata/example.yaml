@@ -23,7 +23,8 @@ username:
 email: '{{ .Username }}@students.example.org'
 password:
   initial: passphrase          # or a template
-  force_change_from_grade: 3
+  min_length: 8
+  force_change_from_grade: 3   # or never
 placement:
   mode: grade                  # or cohort
   ou: '/Students/{{ .School }}/Grade {{ .Grade }}'

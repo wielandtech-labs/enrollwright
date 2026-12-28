@@ -229,9 +229,17 @@ const PasswordPassphrase = "passphrase"
 
 // Password says how first passwords are made.
 type Password struct {
-	Initial              string // PasswordPassphrase or a template
+	Initial   string // PasswordPassphrase or a template
+	MinLength int    // MinPasswordLength to MaxPasswordLength
+	// ForceChangeFromGrade is not set if nobody has to change the password.
 	ForceChangeFromGrade core.Grade
 }
+
+// Google allows 8 to 100 characters.
+const (
+	MinPasswordLength = 8
+	MaxPasswordLength = 100
+)
 
 // Placement says which OU an account goes in.
 type Placement struct {
@@ -322,7 +330,7 @@ func defaults() Settings {
 	return Settings{
 		Source:    Source{SettleFor: time.Minute},
 		Username:  Username{OnCollision: CollisionAppendNumber, OnNameChange: NameChangeKeep},
-		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
+		Password:  Password{Initial: PasswordPassphrase, MinLength: MinPasswordLength, ForceChangeFromGrade: grade3},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
 		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
