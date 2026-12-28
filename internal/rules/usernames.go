@@ -303,10 +303,7 @@ func nameChanged(u Username, s core.Student) bool {
 func (a *assigner) propose(s core.Student) {
 	var bases, problems []string
 	for i, t := range a.templates {
-		base, err := t.RenderUsername(tmpl.Data{Student: s})
-		if err == nil {
-			err = checkUsername(base)
-		}
+		base, err := renderUsername(t, s)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("template %d: %v", i+1, err))
 			continue
@@ -337,6 +334,19 @@ func (a *assigner) propose(s core.Student) {
 	}
 	a.proposed[core.FoldCase(name)] = true
 	a.assigned = append(a.assigned, AssignedUsername{Username{s.StudentNumber, name, s.First, s.Last}, true})
+}
+
+// renderUsername returns a username that every target accepts, once withSuffix
+// has shortened it.
+func renderUsername(t *tmpl.Template, s core.Student) (string, error) {
+	base, err := t.RenderUsername(tmpl.Data{Student: s})
+	if err != nil {
+		return "", err
+	}
+	if err := checkUsername(base); err != nil {
+		return "", err
+	}
+	return base, nil
 }
 
 // unlinkedUse finds an account with this name that could belong to a student
