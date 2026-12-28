@@ -65,7 +65,7 @@ func oneRoster12Tables(students []core.Student) []table {
 		"sourcedId", "status", "dateLastModified", "enabledUser", "username", "userIds",
 		"givenName", "familyName", "middleName", "identifier", "email", "sms", "phone",
 		"agentSourcedIds", "grades", "password", "userMasterIdentifier",
-		"resourceSourcedIds", "preferredGivenName", "preferredMiddleName",
+		"preferredGivenName", "preferredMiddleName",
 		"preferredFamilyName", "primaryOrgSourcedId", "pronouns",
 	}}
 	roles := [][]string{{
@@ -77,7 +77,7 @@ func oneRoster12Tables(students []core.Student) []table {
 			userID(s), "", "", "true", username(s), "{SIS:" + s.StudentNumber + "}",
 			s.First, s.Last, s.Middle, s.StudentNumber, username(s) + emailDomain, "", "",
 			"", cedsGrade(s.Grade), "", "",
-			"", s.Preferred, "",
+			s.Preferred, "",
 			"", orgID(s.School), "",
 		})
 		roles = append(roles, []string{

@@ -51,6 +51,8 @@ type Source struct {
 	// These two are set only for SourceMapped.
 	File    string // a file name, which may contain * and ?
 	Mapping *Mapping
+
+	OneRoster *OneRoster // set only for SourceOneRoster
 }
 
 // ExtraNames returns the names that templates may use after .Extra, sorted.
@@ -103,6 +105,29 @@ type Mapping struct {
 	SchoolCodes map[string]string
 	ExitReasons map[string]string
 }
+
+// OneRoster holds the choices that the OneRoster standard leaves open. Like
+// Mapping, it has everything that changes what a file means.
+type OneRoster struct {
+	StudentKey StudentKey
+
+	// These translate a cell. A value that is not listed is used as it is.
+	Grades      map[string]core.Grade
+	SchoolCodes map[string]string
+}
+
+// StudentKey says which OneRoster ID is the permanent student number.
+type StudentKey struct {
+	Column string // one of the Key columns
+	Type   string // the type of ID to use, only for KeyUserIDs
+}
+
+// The columns of users.csv that can hold the student number.
+const (
+	KeyIdentifier = "identifier"
+	KeySourcedID  = "sourcedId"
+	KeyUserIDs    = "userIds" // holds several IDs, each with a type
+)
 
 // SourceType is a format of SIS export.
 type SourceType string

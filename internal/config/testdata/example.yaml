@@ -2,6 +2,7 @@ district:
   timezone: America/Detroit
 source:
   type: oneroster-csv          # or mapped-csv
+  student_key: identifier      # the OneRoster ID to match students by
   path: 'D:\enrollwright\incoming'
   settle_for: 60s
   after_import: archive        # or delete

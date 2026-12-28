@@ -13,60 +13,97 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
-// ErrNotSupported means this version can't read the settings' source type.
-var ErrNotSupported = errors.New("source type oneroster-csv is not supported yet; use mapped-csv")
-
 // Report says what an import did.
 type Report struct {
-	File string // the file's name, without its folder
+	File string // the file's name, without its folder; or LooseFiles
 	// Skipped is true if the file and its mapping are the same as in the latest
 	// import. Import then describes that one.
 	Skipped bool
 	Import  store.Import
-	// ClearErr says why the file could not be deleted or archived. The import
+	// Warnings are about students who were imported, but may need a look. There
+	// are none if the import was skipped.
+	Warnings []Problem
+	// ClearErr says why the export could not be deleted or archived. The import
 	// itself is saved, and the next run skips the file and tries again.
 	ClearErr error
 }
 
+// LooseFiles is the report's file name for a OneRoster export that is not a zip.
+const LooseFiles = "OneRoster files"
+
 // Run waits for the export to settle, reads it, saves it, and then deletes or
-// archives it. If the export is refused, the error is a *Rejection.
-func Run(ctx context.Context, db *store.Store, src config.Source) (Report, error) {
-	if src.Type != config.SourceMapped {
-		return Report{}, ErrNotSupported
-	}
-	name, err := find(src)
-	if err != nil {
-		return Report{}, err
+// archives it. If the export is refused, the error is a *Rejection. The zone
+// says which day it is in the district.
+func Run(ctx context.Context, db *store.Store, src config.Source, zone *time.Location) (Report, error) {
+	var look finder
+	switch src.Type {
+	case config.SourceMapped:
+		name, err := find(src)
+		if err != nil {
+			return Report{}, err
+		}
+		look = justFile(name)
+	case config.SourceOneRoster:
+		look = func() ([]exportFile, error) { return findOneRoster(src.Path) }
+		if _, err := look(); err != nil {
+			return Report{}, err
+		}
+	default:
+		return Report{}, errors.New("source.type is not set")
 	}
 	if err := prepareArchive(src); err != nil {
 		return Report{}, err
 	}
-	settled, err := waitUntilSettled(ctx, name, src.SettleFor)
+	files, err := waitUntilSettled(ctx, look, src.SettleFor)
 	if err != nil {
 		return Report{}, err
 	}
-	data, err := read(name, settled)
+
+	var in contents
+	if src.Type == config.SourceOneRoster {
+		in, err = readOneRoster(files, src.OneRoster, time.Now().In(zone))
+	} else {
+		in, err = readMapped(files, src.Mapping)
+	}
 	if err != nil {
 		return Report{}, err
 	}
-	report := Report{File: filepath.Base(name)}
-	if err := save(ctx, db, src, data, &report); err != nil {
+	report := Report{File: in.name}
+	if err := save(ctx, db, in, &report); err != nil {
 		return Report{}, err
 	}
-	report.ClearErr = clearAway(src, name, settled, data, time.Now())
+	report.ClearErr = clearAway(src, files, time.Now())
 	return report, nil
 }
 
-func save(ctx context.Context, db *store.Store, src config.Source, data []byte, report *Report) error {
-	mappingHash, err := hashMapping(src.Mapping)
-	if err != nil {
-		return err
+// contents is an export that has been read.
+type contents struct {
+	name        string
+	fileHash    string
+	mappingHash string // of everything else that decides what the files mean
+	parse       func() ([]core.Student, []Problem, error)
+}
+
+func readMapped(files []exportFile, m *config.Mapping) (contents, error) {
+	f := &files[0]
+	var err error
+	if f.data, err = read(f.path, f.info); err != nil {
+		return contents{}, err
 	}
+	mappingHash, err := hashSettings(m)
+	return contents{filepath.Base(f.path), hash(f.data), mappingHash, func() ([]core.Student, []Problem, error) {
+		students, err := Parse(f.data, m)
+		return students, nil, err
+	}}, err
+}
+
+func save(ctx context.Context, db *store.Store, in contents, report *Report) error {
 	imp := store.Import{
-		Source: report.File, FileHash: hash(data), MappingHash: mappingHash, ImportedAt: time.Now(),
+		Source: in.name, FileHash: in.fileHash, MappingHash: in.mappingHash, ImportedAt: time.Now(),
 	}
 	// Compare with the latest import only. If a district goes back to an older
 	// file, the students have to go back too.
@@ -78,10 +115,11 @@ func save(ctx context.Context, db *store.Store, src config.Source, data []byte, 
 		report.Skipped, report.Import = true, latest
 		return nil
 	}
-	students, err := Parse(data, src.Mapping)
+	students, warnings, err := in.parse()
 	if err != nil {
 		return err
 	}
+	report.Warnings = warnings
 	report.Import, err = db.SaveImport(ctx, imp, students)
 	return err
 }
@@ -91,10 +129,10 @@ func hash(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// hashMapping identifies the settings that decide what a file means. JSON sorts
-// the keys of a map, so equal mappings always give the same hash.
-func hashMapping(m *config.Mapping) (string, error) {
-	data, err := json.Marshal(m)
+// hashSettings identifies the settings that decide what a file means. JSON sorts
+// the keys of a map, so equal settings always give the same hash.
+func hashSettings(settings any) (string, error) {
+	data, err := json.Marshal(settings)
 	if err != nil {
 		return "", fmt.Errorf("read the column mapping: %w", err)
 	}

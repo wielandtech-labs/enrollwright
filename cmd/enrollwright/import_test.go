@@ -92,13 +92,6 @@ func testImportCommand(t *testing.T) {
 func TestRunImportErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	write(t, "bad.yaml", "colour: blue")
-	write(t, "oneroster.yaml", `district: {timezone: America/Detroit}
-source: {type: oneroster-csv, path: in, after_import: delete}
-targets: [google]
-username: {templates: ['{{ .StudentNumber }}']}
-email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: /Students}
-`)
 	for _, tt := range []struct {
 		args []string
 		code int
@@ -108,7 +101,6 @@ placement: {mode: grade, ou: /Students}
 		{[]string{"import", "--config", "bad.yaml", "extra"}, 2, importUsage},
 		{[]string{"import", "--config", "bad.yaml"}, 2, "unknown key"},
 		{[]string{"import", "--config", "missing.yaml"}, 1, "can't read the settings file"},
-		{[]string{"import", "--config", "oneroster.yaml", "--create-db"}, 1, "not supported yet"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := run(tt.args, &stdout, &stderr); code != tt.code || !strings.Contains(stderr.String(), tt.want) || stdout.Len() != 0 {
@@ -118,4 +110,32 @@ placement: {mode: grade, ou: /Students}
 	if _, err := os.Stat(defaultDatabase); !os.IsNotExist(err) {
 		t.Errorf("a database was created (%v)", err)
 	}
+}
+
+func TestImportOneRosterCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		in, settings := filepath.Join(folder, "in"), filepath.Join(folder, "e.yaml")
+		write(t, settings, `district: {timezone: America/Detroit}
+source: {type: oneroster-csv, path: '`+in+`', student_key: identifier, settle_for: 10s, after_import: delete}
+targets: [google]
+username: {templates: ['{{ .StudentNumber }}']}
+email: '{{ .Username }}@students.example.org'
+placement: {mode: grade, ou: /Students}
+`)
+		write(t, filepath.Join(in, "manifest.csv"), "propertyName,value\noneroster.version,1.1\nfile.orgs,bulk\nfile.users,bulk\n")
+		write(t, filepath.Join(in, "orgs.csv"), "sourcedId,status,dateLastModified,type,identifier\na,,,school,100\nb,,,school,200\n")
+		write(t, filepath.Join(in, "users.csv"), "sourcedId,status,dateLastModified,orgSourcedIds,role,identifier,givenName,familyName,middleName,grades\n"+
+			"u1,,,\"b,a\",student,0012,Alex,Smith,,09\n")
+
+		var stdout, stderr bytes.Buffer
+		code := importCommand(t.Context(), []string{"--config", settings, "--db", filepath.Join(folder, "e.db"), "--create-db"}, &stdout, &stderr)
+		if code != 0 || !strings.Contains(stdout.String(), "Imported OneRoster files: 1 students, 1 active.") ||
+			!strings.Contains(stderr.String(), "users.csv, row 2: the student has 2 schools") {
+			t.Errorf("code = %d; stdout = %q; stderr = %q", code, stdout.String(), stderr.String())
+		}
+		if strings.Contains(stderr.String(), "Alex") || strings.Contains(stderr.String(), "0012") {
+			t.Errorf("stderr repeats a cell: %s", stderr.String())
+		}
+	})
 }
