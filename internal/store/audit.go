@@ -155,3 +155,6 @@ func (v *View) EachAuditEvent(ctx context.Context, studentNumber string, since t
 // FormatTime writes a time the way the database holds it: in UTC, and so that
 // text sorts by time.
 func FormatTime(t time.Time) string { return formatTime(t) }
+
+// ParseTime reads what FormatTime wrote.
+func ParseTime(s string) (time.Time, error) { return time.Parse(timeFormat, s) }

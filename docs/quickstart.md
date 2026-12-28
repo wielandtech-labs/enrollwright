@@ -76,6 +76,8 @@ A spreadsheet can drop the zeros at the start of a student number, so import tha
 
 [Preview command](SPEC.md#preview-command) explains the options and exit codes.
 
+To save these changes for approval, use `plan create` instead of `preview`. [Saved plans](SPEC.md#saved-plans) describes it. It saves the usernames for good, so be sure of the preview first.
+
 ## 5. Try a broken export
 
 Now half of the students are missing from the next export. Enrollwright rejects it, with exit code 2, and keeps the students it had.

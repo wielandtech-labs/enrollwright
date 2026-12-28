@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/rules/tmpl"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
 // Status says what a run would need.
@@ -29,10 +31,14 @@ const (
 // Status returns what a run would need. Review items don't count, because a run
 // changes nothing for them.
 func (p *Preview) Status() Status {
+	return status(len(p.Checked.Trips()), len(p.Checked.Steps()))
+}
+
+func status(limits, changes int) Status {
 	switch {
-	case p.Checked.NeedsApproval():
+	case limits > 0:
 		return StatusNeedsApproval
-	case len(p.Checked.Steps()) > 0:
+	case changes > 0:
 		return StatusReady
 	}
 	return StatusNoChanges
@@ -118,29 +124,58 @@ var kinds = []core.ChangeKind{
 	core.ChangeRemoveGroup, core.ChangeSetPassword, core.ChangeEnable, core.ChangeDisable,
 }
 
+// Limits returns the limits that the plan is over, for output.
+func (p *Preview) Limits() []LimitReport {
+	limits := []LimitReport{}
+	for _, t := range p.Checked.Trips() {
+		limits = append(limits, LimitReport{p.TargetNames[t.Target], t.Kind, t.Count, t.Active, t.String()})
+	}
+	return limits
+}
+
+// Contents is what a report is made from.
+type Contents struct {
+	Settings    *config.Settings
+	Import      store.Import
+	TargetNames map[config.Target]string
+	Students    map[string]core.Student // by student number, for names and schools
+	Steps       []plan.Step
+	Review      []rules.ReviewItem
+	Limits      []LimitReport // not nil
+	Waiting     []Waiting
+	Missing     []string
+}
+
 // Report prepares the preview for output. ShowNames puts in names, usernames and
 // email addresses.
 func (p *Preview) Report(showNames bool) (Report, error) {
-	shown, err := p.shownKeys(showNames)
+	return NewReport(Contents{
+		Settings: p.settings, Import: p.Import, TargetNames: p.TargetNames, Students: p.students,
+		Steps: p.Checked.Steps(), Review: p.Checked.Review(), Limits: p.Limits(),
+		Waiting: p.Waiting, Missing: p.Missing,
+	}, showNames)
+}
+
+// NewReport prepares a preview or a saved plan for output. ShowNames is as in
+// Preview.Report.
+func NewReport(in Contents, showNames bool) (Report, error) {
+	shown, err := shownKeys(in.Settings, showNames)
 	if err != nil {
 		return Report{}, err
 	}
 	r := Report{
-		Status: p.Status(),
-		Import: ImportReport{p.Import.Source, p.Import.ImportedAt, p.Import.StudentCount, p.Import.ActiveCount},
-		Limits: []LimitReport{}, Summary: []Count{}, Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
+		Status: status(len(in.Limits), len(in.Steps)),
+		Import: ImportReport{in.Import.Source, in.Import.ImportedAt, in.Import.StudentCount, in.Import.ActiveCount},
+		Limits: in.Limits, Summary: []Count{}, Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
 		Missing: []Student{}, NamesHidden: !showNames,
 	}
 	student := func(number string) Student {
-		s, known := p.students[number]
+		s, known := in.Students[number]
 		out := Student{Number: number, School: s.School}
 		if known && showNames {
 			out.Name = displayName(s)
 		}
 		return out
-	}
-	for _, t := range p.Checked.Trips() {
-		r.Limits = append(r.Limits, LimitReport{p.names[t.Target], t.Kind, t.Count, t.Active, t.String()})
 	}
 
 	type group struct {
@@ -148,10 +183,10 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 		kind           core.ChangeKind
 	}
 	counts := map[group]int{}
-	for _, step := range p.Checked.Steps() {
+	for _, step := range in.Steps {
 		c := step.Change
 		line := ChangeReport{
-			Target: p.names[step.Target], Kind: c.Kind, Student: student(c.StudentNumber),
+			Target: in.TargetNames[step.Target], Kind: c.Kind, Student: student(c.StudentNumber),
 			Fields: []string{}, Before: map[string]string{}, After: map[string]string{}, Reason: c.Reason,
 		}
 		both := maps.Clone(c.After)
@@ -181,15 +216,15 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 		r.Summary = append(r.Summary, Count{g.target, g.school, g.kind, n})
 	}
 	rank := map[string]int{}
-	for i, target := range p.settings.Targets {
-		rank[p.names[target]] = i
+	for i, target := range in.Settings.Targets {
+		rank[in.TargetNames[target]] = i
 	}
 	slices.SortFunc(r.Summary, func(x, y Count) int {
 		return cmp.Or(cmp.Compare(rank[x.Target], rank[y.Target]), cmp.Compare(x.School, y.School),
 			cmp.Compare(slices.Index(kinds, x.Kind), slices.Index(kinds, y.Kind)))
 	})
 
-	for _, item := range p.Checked.Review() {
+	for _, item := range in.Review {
 		line := ReviewReport{item.Kind, student(item.StudentNumber), item.Detail}
 		// Of all review items, only these two repeat the result of a template.
 		switch {
@@ -200,14 +235,14 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 		}
 		r.Review = append(r.Review, line)
 	}
-	for _, w := range p.Waiting {
+	for _, w := range in.Waiting {
 		line := WaitReport{Student: student(w.StudentNumber), Reason: w.Reason}
 		if !w.Due.IsZero() {
 			line.Due = w.Due.Format(time.DateOnly)
 		}
 		r.Waiting = append(r.Waiting, line)
 	}
-	for _, number := range p.Missing {
+	for _, number := range in.Missing {
 		r.Missing = append(r.Missing, student(number))
 	}
 	return r, nil
@@ -225,11 +260,11 @@ func displayName(s core.Student) string {
 // shownKeys returns which values of a change may be shown. Without names, these
 // are the status, and the OU and groups unless their templates could put a name
 // in them. An extra column can hold anything, so it counts as a name.
-func (p *Preview) shownKeys(showNames bool) (func(key string) bool, error) {
+func shownKeys(settings *config.Settings, showNames bool) (func(key string) bool, error) {
 	if showNames {
 		return func(string) bool { return true }, nil
 	}
-	templates, err := rules.ParseTemplates(p.settings)
+	templates, err := rules.ParseTemplates(settings)
 	if err != nil {
 		return nil, err
 	}

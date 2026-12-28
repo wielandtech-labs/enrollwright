@@ -25,6 +25,13 @@ Commands:
   import accept ID --reason TEXT --config PATH
                                Import an export that was rejected for having too
                                few active students
+  plan create --config PATH    Save what a run would change, to approve and apply
+  plan list --config PATH      List the saved plans
+  plan show ID --config PATH   Show one plan
+  plan approve ID --reason TEXT --config PATH
+                               Approve a plan that is over a limit
+  plan reject ID --config PATH
+                               Reject a plan that has not started
   preview --config PATH        Show what a run would change, without changing any
                                account
   rules test --config PATH --student-number N
@@ -67,6 +74,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "plan" {
+		return runPlan(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "preview" {
 		return runPreview(args[1:], stdout, stderr)

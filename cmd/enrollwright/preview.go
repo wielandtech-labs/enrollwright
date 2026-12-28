@@ -22,6 +22,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
 const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--create-db] [--details]
@@ -63,6 +64,11 @@ type previewOptions struct {
 
 // errNoConnector means the settings name a real directory.
 var errNoConnector = errors.New("this version can't connect to real directories")
+
+// errWrongSchoolYear means a plan was not saved because of --school-year.
+var errWrongSchoolYear = errors.New("no plan was saved")
+
+const privacyReminder = "Privacy reminder: this has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done."
 
 // runPreview is previewCommand, but stops cleanly on Ctrl+C.
 func runPreview(args []string, stdout, stderr io.Writer) int {
@@ -118,16 +124,7 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	made, err := makePreview(ctx, opts, stdout, stderr)
 	if err != nil {
-		if errors.Is(err, rules.ErrSchoolYearUnknown) {
-			err = fmt.Errorf("%w. To say which, add --school-year", err)
-		}
-		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
-		_, invalid := errors.AsType[config.Problems](err)
-		_, rejected := errors.AsType[*importer.Rejection](err)
-		if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) {
-			return 2
-		}
-		return 1
+		return previewFailed(err, stderr)
 	}
 	if err := writePreview(made, opts, stdout, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
@@ -136,14 +133,23 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	return previewCodes[made.Status()]
 }
 
+// previewFailed prints why there is no preview and returns the exit code.
+func previewFailed(err error, stderr io.Writer) int {
+	if errors.Is(err, rules.ErrSchoolYearUnknown) {
+		err = fmt.Errorf("%w. To say which, add --school-year", err)
+	}
+	_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
+	_, invalid := errors.AsType[config.Problems](err)
+	_, rejected := errors.AsType[*importer.Rejection](err)
+	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) {
+		return 2
+	}
+	return 1
+}
+
 // makePreview imports the export and works out the preview.
 func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Writer) (_ *preview.Preview, err error) {
 	settings, err := config.Load(opts.settings)
-	if err != nil {
-		return nil, err
-	}
-	// Before the import, because that can delete the export.
-	readers, err := openReaders(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -152,17 +158,36 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	made, yearProblem, err := previewIn(ctx, db, settings, opts.schoolYear, stdout, stderr)
+	if err != nil {
+		return nil, err
+	}
+	// The SIS can move students up earlier or later than usual, so a person may
+	// say otherwise. But the year may just as well be left over in a script.
+	if yearProblem != "" {
+		_, _ = fmt.Fprintf(stderr, "Warning: %s\n", yearProblem)
+	}
+	return made, nil
+}
 
+// previewIn does the work of makePreview in an open database. YearProblem is not
+// empty if the school year does not match the date of the import.
+func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, schoolYear int, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
+	// Before the import, because that can delete the export.
+	readers, err := openReaders(settings)
+	if err != nil {
+		return nil, "", err
+	}
 	report, err := readExport(ctx, db, settings, nil, stderr)
 	if rejection, ok := errors.AsType[*importer.Rejection](err); ok && rejection.NoExport {
 		latest, found, latestErr := db.LatestImport(ctx)
 		if latestErr != nil {
-			return nil, latestErr
+			return nil, "", latestErr
 		}
 		if !found {
-			return nil, err
+			return nil, "", err
 		}
-		_, err = fmt.Fprintf(stdout, "There is no new export (%s).\nThis preview uses the last import: %s from %s, with %d students, %d active.\n",
+		_, err = fmt.Fprintf(stdout, "There is no new export (%s).\nThe last import is used instead: %s from %s, with %d students, %d active.\n",
 			rejection.Problems[0], latest.Source, latest.ImportedAt.In(settings.District.Timezone).Format("January 2, 2006 at 15:04"),
 			latest.StudentCount, latest.ActiveCount)
 	} else if err == nil {
@@ -171,22 +196,20 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 		err = printImport(report, stdout, stderr)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	made, err := preview.Make(ctx, preview.Input{
-		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
+	made, err = preview.Make(ctx, preview.Input{
+		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: schoolYear,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	// The SIS can move students up earlier or later than usual, so a person may
-	// say otherwise. But the year may just as well be left over in a script.
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
-	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
-		_, _ = fmt.Fprintf(stderr, "Warning: --school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.\n",
-			opts.schoolYear, year, opts.schoolYear)
+	if schoolYear != 0 && certain && year != schoolYear {
+		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
+			schoolYear, year, schoolYear)
 	}
-	return made, nil
+	return made, yearProblem, nil
 }
 
 // openReaders connects to every target in a way that can't write.
@@ -212,7 +235,7 @@ func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.
 		return err
 	}
 	if opts.showNames {
-		_, _ = fmt.Fprintln(stderr, "Privacy reminder: this preview has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done.")
+		_, _ = fmt.Fprintln(stderr, privacyReminder)
 	}
 	if _, err := fmt.Fprintln(stdout); err != nil {
 		return err

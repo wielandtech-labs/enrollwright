@@ -95,7 +95,7 @@ Changes run in this order, so that each one finds what it needs:
 - Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t, except that `missing_group` repeats a group’s name, which contains a student’s name if its template uses one.
 - Plans hold no passwords. A password is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
-- A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
+- A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A run counts once its plan starts, or if there was nothing to change, so a rejected plan with a wrong group name has no effect. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
 - Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
 - Enrollwright never creates groups. If a target can list its groups and a wanted one is missing, the plan leaves out adding students to it and reports it once. Everything else for those students goes ahead. The next plan after someone creates the group adds them.
 - OU, group and user names that differ only in letter case count as the same.
@@ -133,6 +133,43 @@ These review items come from comparing with the directory. Those under [Username
 | 1 | Any other error |
 
 [The quickstart](quickstart.md) goes from made-up students to a preview.
+
+### Saved plans
+
+`enrollwright plan create --config PATH [--db PATH] [--secrets PATH]` does what a preview does, then saves the plan. Applying one comes in a later release.
+
+| Command | What it does |
+| --- | --- |
+| `plan create` | Saves a plan, with the [usernames](#usernames) of the accounts it creates. Takes `--create-db`, `--details`, `--show-names` and `--school-year`, and has the exit codes of a preview |
+| `plan list` | Lists every plan, newest first |
+| `plan show ID` | Shows one plan. `--details` and `--show-names` work as in a preview |
+| `plan approve ID --reason TEXT` | Approves a plan that is over a limit |
+| `plan reject ID [--reason TEXT]` | Rejects a plan that has not started |
+
+- **Usernames are permanent.** They stay saved even if the plan is rejected or expires. Check new templates with a preview first.
+- **What is saved:** the changes that passed the [refusals](#limits-on-every-run), the review items, the limits that the plan is over, the import, and a hash of the settings. If there is nothing to change, no plan is saved.
+- **School year:** if `--school-year` contradicts the date of the import, no plan is saved, because a wrong year could end up in permanent usernames.
+- **Approval:** the operating system user who approved or rejected a plan is saved with it and in the [audit log](#audit-log), with the reason. The person who made a plan may also approve it.
+
+| State | Meaning | Can become |
+| --- | --- | --- |
+| `ready` | May be applied | `applying`, `rejected`, `expired` |
+| `needs_approval` | Over a limit | `approved`, `rejected`, `expired` |
+| `approved` | May be applied | `applying`, `rejected`, `expired` |
+| `applying` | Started. If nothing is running, it was cut off | `applied`, `partial`, `expired`, or `applying` again |
+| `partial` | Stopped before all of it was done | `applying`, `expired` |
+| `applied`, `rejected`, `expired` | Final | |
+
+A plan can no longer be approved, started or resumed when:
+
+- **It is 24 hours old**, counted from when it was made. Approval doesn’t extend that. A run that is already going may finish.
+- **A newer import was saved**, even by a preview. An export that is the same as the last one doesn’t count.
+- **The settings changed.** Comments, layout and the `dashboard` section don’t count.
+- **A newer plan was made.** If it would have the same changes and limits as a plan that hasn’t started, that one is kept instead, with its approval.
+
+This holds for a plan that was cut off too. A new plan compares with the directory as it is, so it has only what is left to do. It may need approval again.
+
+**Edits:** codes (HMAC-SHA256) cover every column of a saved plan, including its state and who approved it. A plan that was edited in the database can’t be approved or applied. The key is derived from the [audit key](#credentials), so after `audit new-key` earlier plans can’t be used. The codes don’t stop someone who has the audit key, and can’t show that an older copy of the plan’s row was put back. The audit log still has the decisions made since.
 
 ## SIS import
 
@@ -574,11 +611,11 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands, `audit new-key` and `import accept` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key`, `import accept` and `plan` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
-- **Audit key:** the file `audit-key` in the same folder protects the audit log against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
+- **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
 
 ### Student data
