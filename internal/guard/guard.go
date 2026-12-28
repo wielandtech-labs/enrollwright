@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -186,30 +187,87 @@ func newChecker(in Input) (*checker, error) {
 	return c, nil
 }
 
+// values says what a kind of change sets.
+type values struct {
+	must   []string // every one of these, and not empty
+	may    []string
+	fields bool // any of accountFields
+}
+
+// allowedValues holds what each kind may set in Change.After. Linking an account
+// to a student is not in it: an update can't set a student number.
+var allowedValues = map[core.ChangeKind]values{
+	core.ChangeCreateOU: {must: []string{core.KeyPlacement}},
+	core.ChangeCreate: {
+		must:   []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement},
+		may:    []string{core.KeyEmail},
+		fields: true,
+	},
+	core.ChangeUpdate:      {may: []string{core.KeyEmail}, fields: true},
+	core.ChangeMove:        {must: []string{core.KeyPlacement}},
+	core.ChangeAddGroup:    {must: []string{core.KeyGroup}},
+	core.ChangeRemoveGroup: {}, // the group is in Change.Before
+	core.ChangeSetPassword: {},
+	core.ChangeEnable:      {must: []string{core.KeyEnabled}},
+	core.ChangeDisable:     {must: []string{core.KeyEnabled}},
+}
+
+// accountFields holds every field that Enrollwright can own. Others could
+// control access.
+var accountFields = []string{
+	core.FieldFirstName, core.FieldLastName, core.FieldDisplayName,
+	core.FieldDepartment, core.FieldTitle, core.FieldOffice, core.FieldCompany,
+}
+
 // checkValues refuses a change that would do more than its kind says, such as an
-// update that turns the account off. It would get past the limits.
+// update that turns the account off. It would get past the limits and refusals.
+// The planner never makes one. Errors don't repeat any value.
 func checkValues(change core.Change) error {
-	if enabled, ok := change.After[core.KeyEnabled]; ok {
-		var allowed []string
-		switch change.Kind {
-		case core.ChangeCreate:
-			allowed = []string{"true", "false"}
-		case core.ChangeEnable:
-			allowed = []string{"true"}
-		case core.ChangeDisable:
-			allowed = []string{"false"}
-		default:
-			return errors.New("the change must not turn an account on or off")
-		}
-		if !slices.Contains(allowed, enabled) {
-			return errors.New("the change sets the wrong status")
+	allowed, ok := allowedValues[change.Kind]
+	if !ok {
+		return errors.New("nothing says what this kind of change may set")
+	}
+	for _, key := range allowed.must {
+		if change.After[key] == "" {
+			return fmt.Errorf("the change does not set the %s", key)
 		}
 	}
-	if _, ok := change.After[core.KeyPlacement]; ok {
-		switch change.Kind {
-		case core.ChangeCreate, core.ChangeMove, core.ChangeCreateOU:
-		default:
-			return errors.New("the change must not move an account")
+	for key := range change.After {
+		if slices.Contains(allowed.must, key) || slices.Contains(allowed.may, key) {
+			continue
+		}
+		isKey := func(field string) bool { return core.FieldKey(field) == key }
+		if !allowed.fields || !slices.ContainsFunc(accountFields, isKey) {
+			return fmt.Errorf("the change must not set %q", key)
+		}
+	}
+	if !change.Password.IsZero() && change.Kind != core.ChangeCreate && change.Kind != core.ChangeSetPassword {
+		return errors.New("the change must not carry a password")
+	}
+
+	enabled := change.After[core.KeyEnabled]
+	switch change.Kind {
+	case core.ChangeCreateOU:
+		if change.StudentNumber != "" || change.TargetID != "" {
+			return errors.New("the change must not name a student or an account")
+		}
+	case core.ChangeCreate:
+		if change.TargetID != "" {
+			return errors.New("the change must not name an account that exists")
+		}
+		if change.After[core.KeyStudentNumber] != change.StudentNumber {
+			return errors.New("the change sets another student's number")
+		}
+		if enabled != "true" && enabled != "false" {
+			return errors.New("the change sets the wrong status")
+		}
+	case core.ChangeEnable, core.ChangeDisable:
+		if enabled != strconv.FormatBool(change.Kind == core.ChangeEnable) {
+			return errors.New("the change sets the wrong status")
+		}
+	case core.ChangeRemoveGroup:
+		if change.Before[core.KeyGroup] == "" {
+			return errors.New("the change does not say which group")
 		}
 	}
 	return nil
