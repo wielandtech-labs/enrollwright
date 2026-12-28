@@ -424,6 +424,7 @@ func TestCreateWhoseResultWasLost(t *testing.T) {
 		in.add(google, core.ChangeCreate, 1, 1, "/Students/300")
 		after := in.Plan.Steps[0].Change.After
 		after[core.KeyEmail], after["field.first_name"] = "a@example.org", "Mei"
+		after[core.KeyMustChangePassword] = "true" // which an account can't show
 		in.Plan.Steps = append(in.Plan.Steps, step(google, core.ChangeAddGroup, 1, ""))
 		in.Plan.Steps[1].Change.TargetID = ""
 		a := core.Account{
@@ -473,20 +474,20 @@ func checkEdited(t *testing.T, kind core.ChangeKind, edit func(*core.Change)) er
 func TestValuesThatEachKindMaySet(t *testing.T) {
 	own := map[core.ChangeKind][]string{
 		core.ChangeCreateOU:    {core.KeyPlacement},
-		core.ChangeCreate:      {core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement, core.KeyEmail, "field.first_name", "field.office"},
+		core.ChangeCreate:      {core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement, core.KeyEmail, core.KeyMustChangePassword, "field.first_name", "field.office"},
 		core.ChangeUpdate:      {core.KeyEmail, "field.first_name", "field.office"},
 		core.ChangeMove:        {core.KeyPlacement},
 		core.ChangeAddGroup:    {core.KeyGroup},
 		core.ChangeRemoveGroup: {},
-		core.ChangeSetPassword: {},
+		core.ChangeSetPassword: {core.KeyMustChangePassword},
 		core.ChangeEnable:      {core.KeyEnabled},
 		core.ChangeDisable:     {core.KeyEnabled},
 	}
-	good := map[string]string{core.KeyStudentNumber: number(1), core.KeyPlacement: "/Students/300"}
+	good := map[string]string{core.KeyStudentNumber: number(1), core.KeyPlacement: "/Students/300", core.KeyMustChangePassword: "true"}
 	for _, kind := range everyKind {
 		for _, key := range []string{
 			core.KeyStudentNumber, core.KeyUsername, core.KeyEmail, core.KeyEnabled, core.KeyPlacement, core.KeyGroup,
-			"field.first_name", "field.office", "field.is_admin", "field.", "first_name", "aliases", "privileged", "",
+			core.KeyMustChangePassword, "field.first_name", "field.office", "field.is_admin", "field.", "first_name", "aliases", "privileged", "",
 		} {
 			err := checkEdited(t, kind, func(c *core.Change) {
 				if c.After[key] == "" {
@@ -532,6 +533,8 @@ func TestValuesThatAreWrong(t *testing.T) {
 		{"add to no group", core.ChangeAddGroup, set(core.KeyGroup, ""), false},
 		{"remove from no group", core.ChangeRemoveGroup, func(c *core.Change) { c.Before = nil }, false},
 		{"update that clears a field", core.ChangeUpdate, set("field.office", ""), true},
+		{"password that need not be changed", core.ChangeSetPassword, set(core.KeyMustChangePassword, "false"), false},
+		{"create, no answer about the password", core.ChangeCreate, set(core.KeyMustChangePassword, ""), false},
 		{"OU for a student", core.ChangeCreateOU, func(c *core.Change) { c.StudentNumber = number(0) }, false},
 		{"OU for an account", core.ChangeCreateOU, func(c *core.Change) { c.TargetID = "id-" + number(0) }, false},
 	} {

@@ -54,7 +54,8 @@ The nine columns in `google.csv` are required, in any order.
 - Several `groups` are separated by `;`, so a group name can't contain one.
 - `password_hash` is a salted hash. Leave it empty in a file you write by hand.
 - Names and other extra fields go in columns such as `field.first_name`. Enrollwright adds a column the first time it writes that field.
-- `aliases` (separated by `;`) and `read_only` are optional. Any other column is an error.
+- `aliases` (separated by `;`) and `read_only` are optional.
+- `must_change_password` is optional too, and is `true` if the student must choose a new password at the next sign-in. Any other column is an error.
 
 Rows that don't change keep their exact bytes. A `.lock` file appears beside the CSV during a run and can be ignored.
 

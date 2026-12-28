@@ -17,11 +17,12 @@ import (
 
 // memory is a small directory with OUs and groups. It is not safe for concurrent use.
 type memory struct {
-	accounts  []core.Account
-	passwords map[string]core.Secret // by target ID
-	ous       []string
-	groups    []string
-	writes    int // the source of target IDs and versions
+	accounts   []core.Account
+	passwords  map[string]core.Secret // by target ID
+	mustChange map[string]bool
+	ous        []string
+	groups     []string
+	writes     int // the source of target IDs and versions
 }
 
 var (
@@ -32,10 +33,11 @@ var (
 func openMemory(t *testing.T) Target {
 	t.Helper()
 	m := &memory{
-		accounts:  []core.Account{{TargetID: "admin", Username: "itadmin", Placement: "/Staff", Privileged: true, Version: "0"}},
-		passwords: map[string]core.Secret{},
-		ous:       []string{"/Staff", "/Students", "/Students/A", "/Students/B"},
-		groups:    []string{"group-a", "group-b", "group-c", "group-d"},
+		accounts:   []core.Account{{TargetID: "admin", Username: "itadmin", Placement: "/Staff", Privileged: true, Version: "0"}},
+		passwords:  map[string]core.Secret{},
+		mustChange: map[string]bool{},
+		ous:        []string{"/Staff", "/Students", "/Students/A", "/Students/B"},
+		groups:     []string{"group-a", "group-b", "group-c", "group-d"},
 	}
 	return Target{
 		Connector:    m,
@@ -50,7 +52,8 @@ func openMemory(t *testing.T) Target {
 		CheckPassword: func(_ context.Context, id string, password core.Secret) (bool, error) {
 			return m.passwords[id].Reveal() == password.Reveal(), nil
 		},
-		Protected: []string{"admin"},
+		CheckMustChange: func(_ context.Context, id string) (bool, error) { return m.mustChange[id], nil },
+		Protected:       []string{"admin"},
 	}
 }
 
@@ -102,11 +105,11 @@ func (m *memory) Apply(ctx context.Context, c core.Change) (core.Result, error) 
 	if err := m.set(&changed, c); err != nil {
 		return core.Result{}, err
 	}
-	password := m.passwords[old.TargetID]
+	password, mustChange := m.passwords[old.TargetID], m.mustChange[old.TargetID]
 	if c.Kind == core.ChangeSetPassword {
-		password = c.Password
+		password, mustChange = c.Password, c.After[core.KeyMustChangePassword] == "true"
 	}
-	if same(old, changed) && password.Reveal() == m.passwords[old.TargetID].Reveal() {
+	if same(old, changed) && mustChange == m.mustChange[old.TargetID] && password.Reveal() == m.passwords[old.TargetID].Reveal() {
 		return core.Result{TargetID: old.TargetID, Version: old.Version}, nil
 	}
 	if c.BaseVersion != old.Version {
@@ -115,7 +118,7 @@ func (m *memory) Apply(ctx context.Context, c core.Change) (core.Result, error) 
 	changed.Version = m.next()
 	i := slices.IndexFunc(m.accounts, func(a core.Account) bool { return a.TargetID == old.TargetID })
 	m.accounts[i] = changed
-	m.passwords[old.TargetID] = password
+	m.passwords[old.TargetID], m.mustChange[old.TargetID] = password, mustChange
 	return core.Result{TargetID: changed.TargetID, Version: changed.Version}, nil
 }
 
@@ -146,7 +149,7 @@ func (m *memory) create(c core.Change) (core.Result, error) {
 	}
 	a.TargetID, a.Version = "id-"+m.next(), m.next()
 	m.accounts = append(m.accounts, a)
-	m.passwords[a.TargetID] = c.Password
+	m.passwords[a.TargetID], m.mustChange[a.TargetID] = c.Password, c.After[core.KeyMustChangePassword] == "true"
 	return core.Result{TargetID: a.TargetID, Version: a.Version}, nil
 }
 
