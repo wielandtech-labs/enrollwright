@@ -5,12 +5,7 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
@@ -20,7 +15,6 @@ import (
 var ErrDecrypt = errors.New("can't decrypt: the data was changed, belongs to another student or was made with another data key")
 
 const (
-	dataKeySize = 32 // AES-256
 	// formatV1 is the first byte of encrypted data. A random nonce, the
 	// ciphertext and the tag follow it.
 	formatV1 = 1
@@ -32,7 +26,7 @@ func (s *Store) Encrypt(password core.Secret, studentNumber string) ([]byte, err
 	if password.IsZero() || studentNumber == "" {
 		return nil, errors.New("encrypt: a password and a student number are required")
 	}
-	key, err := s.ensureDataKey()
+	key, err := s.ensureKey(dataKeyName)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +43,7 @@ func (s *Store) Decrypt(data []byte, studentNumber string) (core.Secret, error) 
 	if len(data) == 0 || data[0] != formatV1 {
 		return core.Secret{}, ErrDecrypt
 	}
-	key, err := s.dataKey()
+	key, err := s.key(dataKeyName)
 	if err != nil {
 		return core.Secret{}, err
 	}
@@ -75,32 +69,4 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 
 func boundTo(studentNumber string) []byte {
 	return []byte("enrollwright first password\x00" + studentNumber)
-}
-
-func (s *Store) dataKey() ([]byte, error) {
-	value, err := s.read(dataKeyName)
-	if err != nil {
-		return nil, fmt.Errorf("data key: %w", err)
-	}
-	key, err := base64.StdEncoding.DecodeString(value.Reveal())
-	if err != nil || len(key) != dataKeySize {
-		return nil, fmt.Errorf("data key: %s in %s must be %d random bytes in base64", dataKeyName, s.folder, dataKeySize)
-	}
-	return key, nil
-}
-
-// ensureDataKey returns the data key, creating it if there is none.
-func (s *Store) ensureDataKey() ([]byte, error) {
-	key, err := s.dataKey()
-	if !errors.Is(err, ErrNotFound) {
-		return key, err
-	}
-	key = make([]byte, dataKeySize)
-	_, _ = rand.Read(key) // never fails
-	// Link, unlike Rename, never replaces a key that another process just made.
-	err = s.write(dataKeyName, core.NewSecret(base64.StdEncoding.EncodeToString(key)), os.Link)
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, fmt.Errorf("create the data key: %w", err)
-	}
-	return s.dataKey()
 }
