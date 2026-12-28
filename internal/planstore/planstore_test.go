@@ -3,6 +3,7 @@
 package planstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,12 +51,38 @@ type fixture struct {
 	plans        *Store
 }
 
+// emptyDatabase is a database without rows. Copying it is much faster than
+// making the tables for each test, which would slow down the timed tests of other
+// packages that run at the same moment.
+var emptyDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "planstore")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "e.db")
+	db, err := store.Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := &fixture{t: t, path: filepath.Join(dir, "e.db"), folder: filepath.Join(dir, "secrets"), now: start}
-	var err error
-	if f.db, err = store.Open(t.Context(), f.path); err != nil {
+	empty, err := emptyDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.path, empty, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f.db, err = store.OpenExisting(t.Context(), f.path); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Close() })
@@ -271,7 +299,6 @@ func TestActionsInEveryState(t *testing.T) {
 	for state, get := range reach {
 		for name, action := range actions {
 			t.Run(string(state)+" "+name, func(t *testing.T) {
-				t.Parallel()
 				f := newFixture(t)
 				f.t = t
 				n := 1
@@ -352,7 +379,6 @@ func TestExpiry(t *testing.T) {
 		// A plan that needs approval, one that has it, and one that was cut off.
 		for _, state := range []State{StateNeedsApproval, StateApproved, StateApplying, StatePartial} {
 			t.Run(name+" "+string(state), func(t *testing.T) {
-				t.Parallel()
 				f := newFixture(t)
 				id := f.create(26)
 				use := func() error { _, err := f.plans.Start(t.Context(), id); return err }
@@ -438,7 +464,6 @@ func TestEditedPlans(t *testing.T) {
 	}
 	for name, query := range edits {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			f := newFixture(t)
 			id := f.create(26)
 			if name != "approve it" {
