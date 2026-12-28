@@ -441,6 +441,24 @@ New installs start in preview mode. A person turns on writes for each target sep
 - **Google:** a service account with a custom admin role limited to student OUs where possible.
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
 
+Credentials are stored on the server that runs Enrollwright, one file each.
+
+- `enrollwright secrets set NAME` asks for the value without showing it, or reads it from standard input. It is never an argument. Line breaks at the end are dropped.
+- `enrollwright secrets list` prints names only, and `enrollwright secrets delete NAME` removes one. No command prints a value.
+- `--secrets PATH` names the folder. The default is `secrets` in the current folder. Names use lowercase letters, digits, `-` and `_`.
+- Enrollwright checks the folder and every file in it before using any of them, and stops if other accounts have access.
+
+| System | How a file is protected | Who may have access |
+| --- | --- | --- |
+| Windows | Encrypted for that machine with DPAPI, plus file permissions | Administrators, SYSTEM, the account running Enrollwright, and single accounts someone added. Any other group is refused |
+| Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
+
+- **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
+- **Linux:** run `secrets` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
+- **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
+- **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet.
+
 ### Student data
 
 - Enrollwright sends no usage data. Logs use student numbers, never names, birth dates or passwords.
