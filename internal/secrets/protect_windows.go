@@ -3,6 +3,7 @@
 package secrets
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -24,16 +25,25 @@ func protect(name string, plain []byte) ([]byte, error) {
 	if err := windows.CryptProtectData(blob(plain), nil, boundToName(name), 0, nil, dpapiFlags, &out); err != nil {
 		return nil, fmt.Errorf("encrypt with DPAPI: %w", err)
 	}
-	return takeBlob(out), nil
+	data := takeBlob(out)
+	sum := sha256.Sum256(data)
+	return append(sum[:], data...), nil
 }
 
+// unprotect reverses protect. DPAPI ignores changes to 16 bytes near the start
+// of its data, which name the provider. The checksum in front catches those;
+// DPAPI itself protects the value.
 func unprotect(name string, data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, nil // reported as empty
 	}
+	const problem = "can't decrypt: the file was changed, renamed or made on another machine"
+	if len(data) <= sha256.Size || sha256.Sum256(data[sha256.Size:]) != [sha256.Size]byte(data[:sha256.Size]) {
+		return nil, errors.New(problem)
+	}
 	var out windows.DataBlob
-	if err := windows.CryptUnprotectData(blob(data), nil, boundToName(name), 0, nil, dpapiFlags, &out); err != nil {
-		return nil, fmt.Errorf("can't decrypt: the file was changed, renamed or made on another machine: %w", err)
+	if err := windows.CryptUnprotectData(blob(data[sha256.Size:]), nil, boundToName(name), 0, nil, dpapiFlags, &out); err != nil {
+		return nil, fmt.Errorf(problem+": %w", err)
 	}
 	return takeBlob(out), nil
 }
