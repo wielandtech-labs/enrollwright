@@ -545,3 +545,33 @@ func TestSplitAndJoinPlacement(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateOff(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "google, active_directory", "")
+	in := accountInput(settings, pupil("1", "Ann", "Lee"))
+	known, unknown, both := pupil("2", "Ann", "Lee"), pupil("3", "Bo", "Ray"), pupil("4", "Cy", "Fox")
+	known.GradYear, both.GradYear = 2030, 2030
+	in.CreateOff = []core.Student{known, unknown, both}
+	in.Accounts[config.TargetGoogle] = []core.Account{
+		{TargetID: "x", StudentNumber: "4", Username: "30cfox", Email: "30cfox@students.example.org", Enabled: true},
+	}
+	got := mustAccounts(t, in)
+	expect(t, got, []string{
+		"1 google 30alee@students.example.org", "1 active_directory 30alee@students.example.org",
+		"2 google 30alee2@students.example.org", "2 active_directory 30alee2@students.example.org",
+		"4 active_directory 30cfox@students.example.org", // the one in Google stays as it is
+	}, []string{"3:template_failed"})
+	for _, a := range got.Accounts {
+		if a.Enabled != (a.StudentNumber == "1") {
+			t.Errorf("%s in %s: enabled is %t", a.StudentNumber, a.Target, a.Enabled)
+		}
+	}
+	if len(got.Usernames) != 3 {
+		t.Errorf("usernames to save: %+v", got.Usernames)
+	}
+
+	in.SavedUsernames = []Username{{StudentNumber: "3", Username: "s3"}} // so the year is not needed
+	if got = mustAccounts(t, in); len(got.Review) != 0 {
+		t.Errorf("with a saved username: %+v", got.Review)
+	}
+}

@@ -209,6 +209,13 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err != nil {
 		return nil, "", err
 	}
+	pending := make([]store.PendingDisable, len(made.Waiting))
+	for i, w := range made.Waiting {
+		pending[i] = store.PendingDisable{StudentNumber: w.StudentNumber, Due: w.Due, Reason: w.Reason}
+	}
+	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
+		return nil, "", err
+	}
 	schoolYear := opts.schoolYear
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
 	if schoolYear != 0 && certain && year != schoolYear {

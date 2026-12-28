@@ -807,3 +807,44 @@ func TestFailedOU(t *testing.T) {
 		}
 	}
 }
+
+// A hold that is newer than the plan stops the disable, and nothing else.
+func TestHoldAddedAfterThePlan(t *testing.T) {
+	today := time.Date(2027, time.June, 10, 12, 0, 0, 0, time.UTC)
+	for name, tt := range map[string]struct {
+		until time.Time
+		held  bool
+	}{
+		"last day": {today.Truncate(24 * time.Hour), true},
+		"ended":    {today.Truncate(24*time.Hour).AddDate(0, 0, -1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDistrict(t)
+			d.now = func() time.Time { return today }
+			id := d.plan(ad, google)
+			d.with(func(in Input) {
+				d.must(in.DB.AddHold(t.Context(), store.Hold{StudentNumber: "2", Until: tt.until, Reason: "summer", Person: "tech", At: today}, tt.until))
+			})
+			r, err := d.apply(t.Context(), id)
+			d.must(err)
+			if on := strings.Contains(d.read(google), "s2@example.org,true"); on != tt.held {
+				t.Errorf("the account is on: %t", on)
+			}
+			if !tt.held {
+				if !r.Done() {
+					t.Errorf("skipped %+v", r.Skipped)
+				}
+				return
+			}
+			if len(r.Skipped) != 2 || r.Made != len(r.Plan.Steps)-2 || !strings.Contains(r.Skipped[0].Why, "on hold through 2027-06-10") {
+				t.Errorf("made %d of %d, skipped %+v", r.Made, len(r.Plan.Steps), r.Skipped)
+			}
+			if state := d.state(id); state != planstore.StatePartial {
+				t.Errorf("the plan is %s", state)
+			}
+			// Once the hold is removed, the same plan can finish.
+			d.with(func(in Input) { d.must(in.DB.RemoveHold(t.Context(), "2")) })
+			d.wantDone(id)
+		})
+	}
+}

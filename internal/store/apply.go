@@ -49,6 +49,7 @@ type Switch struct {
 	Connector     string // the name that the connector gives its target
 	StudentNumber string
 	On            bool
+	Created       bool // the account is new, so it was never on; only if On is false
 }
 
 // SaveProgress records that a change was made. If the change turned an account on
@@ -69,10 +70,11 @@ func (s *Store) SaveProgress(ctx context.Context, p ProgressRow, turned *Switch)
 			return err
 		default:
 			_, err := tx.ExecContext(ctx, `
-				INSERT INTO turned_off (connector, target_id, student_number, plan_id, at) VALUES (?, ?, ?, ?, ?)
+				INSERT INTO turned_off (connector, target_id, student_number, plan_id, at, created) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT (connector, target_id) DO UPDATE SET
-					student_number = excluded.student_number, plan_id = excluded.plan_id, at = excluded.at`,
-				turned.Connector, p.TargetID, turned.StudentNumber, p.PlanID, p.MadeAt)
+					student_number = excluded.student_number, plan_id = excluded.plan_id, at = excluded.at,
+					created = excluded.created`,
+				turned.Connector, p.TargetID, turned.StudentNumber, p.PlanID, p.MadeAt, turned.Created)
 			return err
 		}
 	})
@@ -88,11 +90,12 @@ type TurnedOff struct {
 	Connector     string // the name that the connector gives its target
 	TargetID      string
 	StudentNumber string
+	Created       bool // Enrollwright created it turned off, and never turned it on
 }
 
 // TurnedOff returns every such account, sorted.
 func (v *View) TurnedOff(ctx context.Context) ([]TurnedOff, error) {
-	rows, err := v.db.QueryContext(ctx, "SELECT connector, target_id, student_number FROM turned_off ORDER BY connector, target_id")
+	rows, err := v.db.QueryContext(ctx, "SELECT connector, target_id, student_number, created FROM turned_off ORDER BY connector, target_id")
 	if err != nil {
 		return nil, fmt.Errorf("read the accounts that were turned off: %w", err)
 	}
@@ -100,7 +103,7 @@ func (v *View) TurnedOff(ctx context.Context) ([]TurnedOff, error) {
 	var accounts []TurnedOff
 	for rows.Next() {
 		var a TurnedOff
-		if err := rows.Scan(&a.Connector, &a.TargetID, &a.StudentNumber); err != nil {
+		if err := rows.Scan(&a.Connector, &a.TargetID, &a.StudentNumber, &a.Created); err != nil {
 			return nil, fmt.Errorf("read the accounts that were turned off: %w", err)
 		}
 		accounts = append(accounts, a)
