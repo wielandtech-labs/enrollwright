@@ -76,7 +76,7 @@ func Run(ctx context.Context, db *store.Store, src config.Source, zone *time.Loc
 		return Report{}, err
 	}
 	report := Report{File: in.name}
-	if err := save(ctx, db, in, limit, &report); err != nil {
+	if err := save(ctx, db, in, time.Now().In(zone), limit, &report); err != nil {
 		return Report{}, err
 	}
 	report.ClearErr = clearAway(src, files, time.Now())
@@ -111,7 +111,7 @@ func readMapped(files []exportFile, m *config.Mapping) (contents, error) {
 	}}, err
 }
 
-func save(ctx context.Context, db *store.Store, in contents, limit Limit, report *Report) error {
+func save(ctx context.Context, db *store.Store, in contents, today time.Time, limit Limit, report *Report) error {
 	imp := store.Import{
 		Source: in.name, FileHash: in.fileHash, MappingHash: in.mappingHash, ImportedAt: time.Now(),
 	}
@@ -130,7 +130,7 @@ func save(ctx context.Context, db *store.Store, in contents, limit Limit, report
 		return err
 	}
 	report.Warnings, report.LeftOut = out.warnings, out.leftOut
-	report.Import, err = saveWithin(ctx, db, imp, latest, out.students, limit)
+	report.Import, err = saveWithin(ctx, db, imp, latest, out.students, today, limit)
 	return err
 }
 

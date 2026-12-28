@@ -4,6 +4,7 @@ package importer
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -78,14 +79,15 @@ func TestAcceptOneExport(t *testing.T) {
 		t.Error("the same export got another ID")
 	}
 
-	log := openLog(t, db)
+	l := openLog(t, db)
+	log := func() (*audit.Log, error) { return l, nil }
 	before := snapshotOf(t, db)
-	accept := &Acceptance{ID: "0123456789ab", Person: "tech", Reason: "a school closed", Log: log}
+	accept := &Acceptance{ID: "0123456789ab", Person: "tech", Reason: "a school closed", OpenLog: log}
 	_, err = try(accept)
 	if r := rejection(t, err); !strings.Contains(r.Error(), "This export is "+id) {
 		t.Errorf("a wrong ID gives %v", r)
 	}
-	for _, a := range []Acceptance{{ID: id, Reason: "x", Log: log}, {ID: id, Person: "x", Log: log}, {ID: id, Person: "x", Reason: "x"}} {
+	for _, a := range []Acceptance{{ID: id, Reason: "x", OpenLog: log}, {ID: id, Person: "x", OpenLog: log}, {ID: id, Person: "x", Reason: "x"}} {
 		if _, err := try(&a); err == nil {
 			t.Errorf("accepted with %+v", a)
 		}
@@ -141,7 +143,8 @@ func offeredChanged(t *testing.T, err error) string {
 func TestAcceptNeedsTheAuditLog(t *testing.T) {
 	src, db, _ := halfMissing(t)
 	_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
-	accept := &Acceptance{ID: offeredID(t, err), Person: "tech", Reason: "x", Log: openLog(t, db)}
+	l := openLog(t, db)
+	accept := &Acceptance{ID: offeredID(t, err), Person: "tech", Reason: "x", OpenLog: func() (*audit.Log, error) { return l, nil }}
 	other := openLog(t, db) // has another key, and writes first
 	if err := other.Record(context.Background(), audit.Event{Kind: "sign_in", Person: "x", Result: audit.ResultOK}); err != nil {
 		t.Fatal(err)
@@ -181,4 +184,67 @@ func actives(students []core.Student) []core.Student {
 		}
 	}
 	return list
+}
+
+// If the students can't be saved, the log says so.
+func TestAcceptedImportThatFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	students := actives(generated(t, 200))
+	src := newSource(t, mappedColumns())
+	put(t, src.Path, "students.csv", export(t, students, devdata.FormatMapped, devdata.FaultNone))
+	mustRun(t, db, src)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(t.Context(), "CREATE TRIGGER broken BEFORE INSERT ON imports BEGIN SELECT RAISE(ABORT, 'broken'); END"); err != nil {
+		t.Fatal(err)
+	}
+
+	put(t, src.Path, "students.csv", export(t, students, devdata.FormatMapped, devdata.FaultHalfMissing))
+	_, err = Run(t.Context(), db, src, time.UTC, fivePercent)
+	accept := &Acceptance{ID: offeredID(t, err), Person: "tech", Reason: "x", OpenLog: func() (*audit.Log, error) { return openLog(t, db), nil }}
+	if _, err := Run(t.Context(), db, src, time.UTC, Limit{MaxDropPercent: 5, Accept: accept}); err == nil {
+		t.Error("no error")
+	}
+	if e := events(t, db); len(e) != 2 || e[0].Result != "started" || e[1].Result != "failed" {
+		t.Errorf("events = %+v", e)
+	}
+}
+
+// Graduates leave the count only from May 1 to the end of the rollover window.
+func TestTimeOfGraduation(t *testing.T) {
+	db, students := newDB(t), actives(generated(t, 200))[:100]
+	senior, err := core.ParseGrade("12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range students {
+		students[i].Grade = senior
+	}
+	saved, err := db.SaveImport(t.Context(), store.Import{ImportedAt: time.Now()}, students)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		students[i].Status, students[i].ExitReason = core.StatusInactive, "graduated"
+	}
+	for day, tooMany := range map[string]bool{
+		"2027-04-30": true, "2027-05-01": false, "2027-08-31": false, "2027-09-01": true, "2027-12-28": true,
+	} {
+		today, err := time.Parse(time.DateOnly, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limit := Limit{MaxDropPercent: 5, GraduatesUntil: config.MonthDay{Month: time.August, Day: 31}}
+		if d, err := checkDrop(t.Context(), db, saved, students, today, limit); err != nil || d.TooMany != tooMany {
+			t.Errorf("%s: %+v, %v; want TooMany %v", day, d, err, tooMany)
+		}
+	}
 }

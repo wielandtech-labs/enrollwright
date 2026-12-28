@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -23,6 +25,9 @@ const KindAcceptImport audit.Kind = "accept_import"
 // Limit is how far the number of active students may drop.
 type Limit struct {
 	MaxDropPercent float64 // config.Limits.MaxImportDropPercent
+	// GraduatesUntil is config.Rollover.Closes. Graduates don't count toward the
+	// limit from May 1 to this day.
+	GraduatesUntil config.MonthDay
 	// Accept lets one export past the limit. It is nil unless a person asked.
 	Accept *Acceptance
 }
@@ -33,7 +38,9 @@ type Acceptance struct {
 	ID     string // from the rejection
 	Person string
 	Reason string // goes in the audit log, so it must not have names in it
-	Log    *audit.Log
+	// OpenLog is called only once the ID is known to be right, because opening an
+	// empty log creates its key.
+	OpenLog func() (*audit.Log, error)
 }
 
 // exportID names one export for Acceptance. It changes with the file, the
@@ -49,8 +56,8 @@ func exportID(imp, latest store.Import) (string, error) {
 }
 
 // saveWithin saves the import if it is within the limit, or was accepted.
-func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, students []core.Student, limit Limit) (store.Import, error) {
-	drop, err := checkDrop(ctx, db, latest, students, limit)
+func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, students []core.Student, today time.Time, limit Limit) (store.Import, error) {
+	drop, err := checkDrop(ctx, db, latest, students, today, limit)
 	if err != nil {
 		return store.Import{}, err
 	}
@@ -66,19 +73,23 @@ func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, 
 		return db.SaveImport(ctx, imp, students)
 	case accept == nil:
 		return store.Import{}, reject("%s. If that is right, accept this one export with: enrollwright import accept %s --reason TEXT "+
-			"and the same --config and --db", drop, id)
+			"and the same --config, --db and --secrets as always", drop, id)
 	case accept.ID != id:
-		return store.Import{}, reject("the export, the settings or the saved students changed since %q was rejected. "+
+		return store.Import{}, reject("the export, the settings or the saved students changed since %q was rejected, or it is another day and the export has dates. "+
 			"This export is %s, and %s. Check it again before accepting it", accept.ID, id, drop)
-	case accept.Person == "" || accept.Reason == "" || accept.Log == nil:
+	case accept.Person == "" || accept.Reason == "" || accept.OpenLog == nil:
 		return store.Import{}, errors.New("accepting an export needs a person, a reason and the audit log")
 	}
 
+	log, err := accept.OpenLog()
+	if err != nil {
+		return store.Import{}, err
+	}
 	event := audit.Event{
 		Kind: KindAcceptImport, Person: accept.Person, Result: audit.ResultStarted,
 		Reason: fmt.Sprintf("Export %s: %s. Accepted because: %s", id, drop, accept.Reason),
 	}
-	if err := accept.Log.Record(ctx, event); err != nil {
+	if err := log.Record(ctx, event); err != nil {
 		return store.Import{}, err
 	}
 	saved, err := db.SaveImport(ctx, imp, students)
@@ -87,7 +98,7 @@ func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, 
 		event.Result = audit.ResultFailed
 	}
 	// Stopping the program must not lose the result.
-	if logErr := accept.Log.Record(context.WithoutCancel(ctx), event); logErr != nil {
+	if logErr := log.Record(context.WithoutCancel(ctx), event); logErr != nil {
 		if err == nil {
 			logErr = fmt.Errorf("the students are saved, but not the result in the audit log: %w", logErr)
 		}
@@ -96,7 +107,7 @@ func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, 
 	return saved, err
 }
 
-func checkDrop(ctx context.Context, db *store.Store, latest store.Import, students []core.Student, limit Limit) (guard.Drop, error) {
+func checkDrop(ctx context.Context, db *store.Store, latest store.Import, students []core.Student, today time.Time, limit Limit) (guard.Drop, error) {
 	saved, err := db.Students(ctx)
 	if err != nil {
 		return guard.Drop{}, err
@@ -107,5 +118,7 @@ func checkDrop(ctx context.Context, db *store.Store, latest store.Import, studen
 			before = append(before, s.Student)
 		}
 	}
-	return guard.CheckImport(before, students, limit.MaxDropPercent)
+	day := config.MonthDay{Month: today.Month(), Day: today.Day()}
+	graduation := !day.Before(config.MonthDay{Month: time.May, Day: 1}) && !limit.GraduatesUntil.Before(day)
+	return guard.CheckImport(before, students, limit.MaxDropPercent, graduation)
 }

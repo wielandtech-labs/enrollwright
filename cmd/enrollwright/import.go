@@ -148,7 +148,7 @@ func importExport(ctx context.Context, opts importOptions, stderr io.Writer) (_ 
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent}
+	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, GraduatesUntil: settings.Rollover.Closes}
 	if opts.accept != "" {
 		if limit.Accept, err = acceptance(ctx, db, opts); err != nil {
 			return importer.Report{}, err
@@ -166,13 +166,11 @@ func acceptance(ctx context.Context, db *store.Store, opts importOptions) (*impo
 	if err != nil {
 		return nil, err
 	}
-	keys, err := secrets.Open(opts.secrets)
-	if err != nil {
-		return nil, err
-	}
-	log, err := audit.Open(ctx, db, keys, time.Now)
-	if err != nil {
-		return nil, err
-	}
-	return &importer.Acceptance{ID: opts.accept, Person: person, Reason: opts.reason, Log: log}, nil
+	return &importer.Acceptance{ID: opts.accept, Person: person, Reason: opts.reason, OpenLog: func() (*audit.Log, error) {
+		keys, err := secrets.Open(opts.secrets)
+		if err != nil {
+			return nil, err
+		}
+		return audit.Open(ctx, db, keys, time.Now)
+	}}, nil
 }

@@ -34,7 +34,7 @@ func actives(t *testing.T, first, n int) []core.Student {
 
 func checkImport(t *testing.T, latest, export []core.Student, percent float64) Drop {
 	t.Helper()
-	d, err := CheckImport(latest, export, percent)
+	d, err := CheckImport(latest, export, percent, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestImportLimit(t *testing.T) {
 
 func TestLimitsOutOfRangeAreErrors(t *testing.T) {
 	for _, percent := range []float64{-1, 25.01, 100, math.Inf(1), math.NaN()} {
-		if _, err := CheckImport(nil, nil, percent); err == nil {
+		if _, err := CheckImport(nil, nil, percent, true); err == nil {
 			t.Errorf("%v%% was accepted for an import", percent)
 		}
 		in := input(t, 1)
@@ -132,6 +132,10 @@ func TestGraduatesDoNotCount(t *testing.T) {
 		if d.Counted != tt.counted || d.TooMany != tt.tooMany {
 			t.Errorf("%s: %+v, want %d counted, TooMany %v", tt.name, d, tt.counted, tt.tooMany)
 		}
+	}
+
+	if d, err := CheckImport(latest, graduate(actives(t, 0, 100), 10), 5, false); err != nil || !d.TooMany || d.Counted != 10 {
+		t.Errorf("a class that graduates at another time of year: %+v, %v", d, err)
 	}
 
 	transferred := graduate(actives(t, 0, 100), 10)

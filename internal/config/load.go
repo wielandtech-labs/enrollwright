@@ -13,6 +13,7 @@ import (
 	"time"
 	_ "time/tzdata" // Windows has no time zone files that Go can read
 	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
 
@@ -94,6 +95,13 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 		if names, ok := value(c, item.node, item.path, "a path such as '/Students'. "+
 			"It can't be a template, or the top level /, which would let Enrollwright touch every account", parseOU); ok {
 			out.Placement.ManagedOUs = append(out.Placement.ManagedOUs, names)
+		}
+	}
+	for i, names := range out.Placement.ManagedOUs {
+		tooLong := func(name string) bool { return utf8.RuneCountInString(name) > 64 }
+		if slices.Contains(out.Targets, TargetAD) && slices.ContainsFunc(names, tooLong) {
+			c.add(placement.fields["managed_ous"].Line, fmt.Sprintf("placement.managed_ous[%d]", i),
+				"an OU name is longer than 64 characters, the limit in AD")
 		}
 	}
 	c.placementManaged(placement, out.Placement)

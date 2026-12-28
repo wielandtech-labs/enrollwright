@@ -256,6 +256,7 @@ func TestProblems(t *testing.T) {
 		{"no managed OUs", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: []", 4, "placement.managed_ous", "one or more OUs"},
 		{"managed top level", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/]", 4, "placement.managed_ous[0]", "the top level"},
 		{"managed OU without a slash", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/A, B]", 4, "placement.managed_ous[1]", "a path"},
+		{"managed OU too long for AD", "targets: [active_directory]\nplacement:\n  mode: grade\n  ou: '/{{ .School }}'\n  managed_ous: [/" + strings.Repeat("a", 65) + "]", 5, "placement.managed_ous[0]", "64 characters"},
 		{"managed OU with a slash at the end", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: [/A/]", 4, "placement.managed_ous[0]", "a path"},
 		{"managed OU with a blank name", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: ['/ ']", 4, "placement.managed_ous[0]", "a path"},
 		{"managed OU that is a template", "placement:\n  mode: grade\n  ou: /A\n  managed_ous: ['/{{ .School }}']", 4, "placement.managed_ous[0]", "can't be a template"},

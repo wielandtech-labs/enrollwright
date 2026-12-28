@@ -120,6 +120,9 @@ func TestImportAcceptCommand(t *testing.T) {
 		try(2, importUsage, "accept", "--reason", "x")
 		try(2, importUsage, "accept", id, "more", "--reason", "x")
 		try(2, "This export is "+id, "accept", "123", "--reason", "x", "--secrets", keys)
+		if _, err := os.Stat(keys); !os.IsNotExist(err) {
+			t.Errorf("a wrong ID created a key (%v)", err)
+		}
 		try(0, "1 students, 1 active", "accept", "--reason", "Mei moved", id, "--secrets", keys)
 
 		var stdout, stderr bytes.Buffer

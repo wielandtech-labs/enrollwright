@@ -115,6 +115,7 @@ type key struct {
 
 type checker struct {
 	accounts map[key]core.Account // by target ID
+	linked   map[key]int          // accounts with this student number
 	created  map[key]bool         // student numbers that the plan creates an account for
 	students map[string]bool
 	managed  map[config.Target][]string // folded OU paths
@@ -129,7 +130,7 @@ type checker struct {
 
 func newChecker(in Input) (*checker, error) {
 	c := &checker{
-		accounts: map[key]core.Account{}, created: map[key]bool{}, students: map[string]bool{},
+		accounts: map[key]core.Account{}, linked: map[key]int{}, created: map[key]bool{}, students: map[string]bool{},
 		managed: map[config.Target][]string{}, active: map[config.Target]int{},
 		refused: map[key]bool{}, refusedOUs: map[key]bool{},
 	}
@@ -160,6 +161,9 @@ func newChecker(in Input) (*checker, error) {
 				return nil, fmt.Errorf("%s has accounts without an ID of their own", target)
 			}
 			c.accounts[id] = a
+			if a.StudentNumber != "" {
+				c.linked[key{target, a.StudentNumber}]++
+			}
 			if kind, _ := c.untouchable(target, a); kind == "" && a.Enabled {
 				c.active[target]++
 			}
@@ -172,11 +176,37 @@ func newChecker(in Input) (*checker, error) {
 		if !step.Change.Kind.Valid() {
 			return nil, fmt.Errorf("unknown kind of change for %s", step.Target)
 		}
+		if err := checkValues(step.Change); err != nil {
+			return nil, fmt.Errorf("%s for %s: %w", step.Change.Kind, step.Target, err)
+		}
 		if step.Change.Kind == core.ChangeCreate {
 			c.created[key{step.Target, step.Change.StudentNumber}] = true
 		}
 	}
 	return c, nil
+}
+
+// checkValues refuses a change that would do more than its kind says, such as an
+// update that turns the account off. It would get past the limits.
+func checkValues(change core.Change) error {
+	if enabled, ok := change.After[core.KeyEnabled]; ok {
+		switch change.Kind {
+		case core.ChangeCreate, core.ChangeEnable, core.ChangeDisable:
+			if (enabled == "false") == (change.Kind == core.ChangeEnable) || (enabled == "true") == (change.Kind == core.ChangeDisable) {
+				return errors.New("the change sets the wrong status")
+			}
+		default:
+			return errors.New("the change must not turn an account on or off")
+		}
+	}
+	if _, ok := change.After[core.KeyPlacement]; ok {
+		switch change.Kind {
+		case core.ChangeCreate, core.ChangeMove, core.ChangeCreateOU:
+		default:
+			return errors.New("the change must not move an account")
+		}
+	}
+	return nil
 }
 
 // untouchable returns why Enrollwright must not touch an account, or an empty
@@ -250,6 +280,10 @@ func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 	switch {
 	case !c.students[change.StudentNumber]:
 		return ReviewNotLinked, "the student was never imported"
+	case change.Kind == core.ChangeCreate && c.linked[key{step.Target, change.StudentNumber}] > 0:
+		return plan.ReviewDuplicateAccounts, "the student already has an account there"
+	case c.linked[key{step.Target, change.StudentNumber}] > 1:
+		return plan.ReviewDuplicateAccounts, "several accounts have this number"
 	case change.TargetID != "":
 		a, ok := c.accounts[key{step.Target, change.TargetID}]
 		if !ok {

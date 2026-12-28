@@ -47,7 +47,9 @@ func step(target config.Target, kind core.ChangeKind, i int, placement string) p
 		c.TargetID, c.StudentNumber = "", ""
 	}
 	if placement != "" {
-		c.After = map[string]string{core.KeyPlacement: placement}
+		if kind == core.ChangeCreate || kind == core.ChangeCreateOU || kind == core.ChangeMove {
+			c.After = map[string]string{core.KeyPlacement: placement}
+		}
 	}
 	return plan.Step{Target: target, Change: c}
 }
@@ -216,7 +218,7 @@ func TestRefusals(t *testing.T) {
 		{"admin", func(a *core.Account) { a.Privileged = true }, plan.ReviewProtectedAccount, "admin role"},
 		{"managed elsewhere", func(a *core.Account) { a.ReadOnly = true }, plan.ReviewProtectedAccount, "another system"},
 		{"not linked", func(a *core.Account) { a.StudentNumber = "" }, ReviewNotLinked, "no student number"},
-		{"linked to another student", func(a *core.Account) { a.StudentNumber = number(1) }, ReviewNotLinked, "another student number"},
+		{"linked to another student", func(a *core.Account) { a.StudentNumber = number(2) }, ReviewNotLinked, "another student number"},
 		{"linked to nobody", func(a *core.Account) { a.StudentNumber = "x" }, ReviewNotLinked, "never imported"},
 		{"gone", func(a *core.Account) { a.TargetID = "other" }, ReviewNotLinked, "no longer exists"},
 		{"staff OU", func(a *core.Account) { a.Placement = "/Staff" }, ReviewOutsideManagedOUs, "outside"},
@@ -227,6 +229,7 @@ func TestRefusals(t *testing.T) {
 	} {
 		for _, kind := range every {
 			in := input(t, 2)
+			in.Students = append(in.Students, number(2))
 			tt.edit(&in.Existing[google].Accounts[0])
 			in.add(google, kind, 0, 1, "/Students/200")
 			in.add(google, kind, 1, 1, "/Students/200")
@@ -369,6 +372,46 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 		in.ManagedOUs = managed
 		if _, err := Check(in); err == nil {
 			t.Errorf("managed OUs %q were accepted", managed)
+		}
+	}
+}
+
+// An account that appeared after the plan was made must not get a twin.
+func TestDuplicateAccounts(t *testing.T) {
+	in := input(t, 3)
+	existing := in.Existing[google]
+	existing.Accounts = append(existing.Accounts, core.Account{TargetID: "twin", StudentNumber: number(1), Placement: "/Staff"})
+	in.Existing[google] = existing
+	in.add(google, core.ChangeCreate, 0, 1, "/Students")
+	in.add(google, core.ChangeDisable, 1, 2, "")
+	c := check(t, in)
+	if len(c.Steps()) != 1 || c.Steps()[0].Change.StudentNumber != number(2) || len(c.Review()) != 2 ||
+		c.Review()[0].Kind != plan.ReviewDuplicateAccounts || c.Review()[1].Kind != plan.ReviewDuplicateAccounts {
+		t.Errorf("steps %+v, review %+v", c.Steps(), c.Review())
+	}
+}
+
+// Otherwise an update could turn accounts off without counting as a disable.
+func TestChangesThatDoMoreThanTheirKind(t *testing.T) {
+	for _, tt := range []struct {
+		kind       core.ChangeKind
+		key, value string
+		ok         bool
+	}{
+		{core.ChangeUpdate, core.KeyEnabled, "false", false},
+		{core.ChangeEnable, core.KeyEnabled, "false", false},
+		{core.ChangeDisable, core.KeyEnabled, "true", false},
+		{core.ChangeEnable, core.KeyEnabled, "true", true},
+		{core.ChangeDisable, core.KeyEnabled, "false", true},
+		{core.ChangeUpdate, core.KeyPlacement, "/Staff", false},
+		{core.ChangeDisable, core.KeyPlacement, "/Staff", false},
+		{core.ChangeMove, core.KeyPlacement, "/Students", true},
+	} {
+		in := input(t, 1)
+		in.add(google, tt.kind, 0, 1, "")
+		in.Plan.Steps[0].Change.After = map[string]string{tt.key: tt.value}
+		if _, err := Check(in); (err == nil) != tt.ok {
+			t.Errorf("%s with %s=%s: %v", tt.kind, tt.key, tt.value, err)
 		}
 	}
 }

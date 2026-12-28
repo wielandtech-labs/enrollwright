@@ -37,10 +37,10 @@ type Drop struct {
 // CheckImport compares an export with the students of the latest import, of any
 // status. Without a latest import, nothing can drop.
 //
-// Graduates don't count, because a whole grade leaves on one day. New students
-// make up for graduates first, so that they never hide other losses behind
-// them.
-func CheckImport(latest, export []core.Student, maxDropPercent float64) (Drop, error) {
+// If it is the time of year for graduation, graduates don't count, because a
+// whole grade leaves on one day. New students make up for graduates first. Only
+// new students beyond that number make up for other losses.
+func CheckImport(latest, export []core.Student, maxDropPercent float64, graduation bool) (Drop, error) {
 	l, err := newLimit(maxDropPercent, 0)
 	if err != nil {
 		return Drop{}, fmt.Errorf("check the import: %w", err)
@@ -61,7 +61,7 @@ func CheckImport(latest, export []core.Student, maxDropPercent float64) (Drop, e
 		d.Before++
 		switch today := now[s.StudentNumber]; {
 		case today.Status == core.StatusActive:
-		case today.Status == core.StatusInactive && today.ExitReason == ExitGraduated && s.Grade == lastGrade:
+		case graduation && today.Status == core.StatusInactive && today.ExitReason == ExitGraduated && s.Grade == lastGrade:
 			d.Graduates++
 		default:
 			left++

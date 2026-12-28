@@ -247,7 +247,7 @@ limits:
 | `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
 | `rollover.reset_passwords` | `false` | `true` or `false` |
-| `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip |
+| `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
@@ -504,7 +504,7 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
 
 - A count exactly at a limit doesn’t trip it.
-- **Dropped students:** the number of active students is compared with the latest import. Students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for graduates first, so they can’t hide other losses. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Dropped students:** the number of active students is compared with the latest import. From May 1 to the end of the rollover window, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. The limit is on the total, so it doesn’t notice students who were replaced by as many others. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
 - **Disables and creates:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates can’t be changed.
 - **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
 - **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
@@ -514,6 +514,9 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
 | `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
 | `protected_account` | As under [Plans](#plans) |
+| `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one |
+
+New installs start in preview mode. A person turns on writes for each target separately.
 
 ### Accepting a smaller export
 
@@ -521,9 +524,7 @@ A rejected export stays where it is, and the message gives it an ID. After check
 
 `enrollwright import accept ID --reason TEXT --config PATH [--db PATH] [--secrets PATH]`
 
-This imports that one export. The ID no longer works once the file, the settings for reading it or the saved students change. Two events in the [audit log](#audit-log) record the numbers, the reason and the operating system user: one before the students are saved and one with the result. If the first can’t be saved, nothing is imported.
-
-New installs start in preview mode. A person turns on writes for each target separately.
+This imports that one export. The ID no longer works once the file, the settings for reading it or the saved students change. For a OneRoster export with role dates, it works only on the same day. Two events in the [audit log](#audit-log) record the numbers, the reason and the operating system user: one before the students are saved and one with the result. If the first can’t be saved, nothing is imported.
 
 ### Credentials
 
@@ -545,7 +546,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands and `audit new-key` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key` and `import accept` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
