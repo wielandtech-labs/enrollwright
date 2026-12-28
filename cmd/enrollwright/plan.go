@@ -146,7 +146,7 @@ func planCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			if err != nil {
 				return err
 			}
-			return printPlan(ctx, view, settings, p, opts, stdout, stderr)
+			return printPlan(ctx, view, settings, p, plans, opts, stdout, stderr)
 		})
 	default:
 		err = planDecide(ctx, command, opts, stdout)
@@ -219,7 +219,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if _, err := fmt.Fprintln(stdout); err != nil {
 		return 0, err
 	}
-	if err := printPlan(ctx, &db.View, settings, p, opts, stdout, stderr); err != nil {
+	if err := printPlan(ctx, &db.View, settings, p, &plans.Reader, opts, stdout, stderr); err != nil {
 		return 0, err
 	}
 	if p.State == planstore.StateNeedsApproval {
@@ -317,7 +317,7 @@ func planList(ctx context.Context, plans *planstore.Reader, settings *config.Set
 	return t.Flush()
 }
 
-func printPlan(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, opts planOptions, stdout, stderr io.Writer) error {
+func printPlan(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, plans *planstore.Reader, opts planOptions, stdout, stderr io.Writer) error {
 	contents := preview.Contents{
 		Settings: settings, TargetNames: p.TargetNames, Students: map[string]core.Student{},
 		Steps: p.Steps, Review: p.Review, Limits: []preview.LimitReport{},
@@ -346,6 +346,10 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 		_, _ = fmt.Fprintln(stderr, privacyReminder)
 	}
 
+	made, err := plans.Progress(ctx, p)
+	if err != nil {
+		return err
+	}
 	header := fmt.Sprintf("Plan %d: %s\nMade on %s by %s, from the import of %s on %s.\n", p.ID, p.State,
 		localTime(p.CreatedAt, settings), p.CreatedBy, contents.Import.Source, localTime(contents.Import.ImportedAt, settings))
 	if p.ApprovedBy != "" {
@@ -365,7 +369,13 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 		closing = fmt.Sprintf("%d changes need a person's approval before %s. To approve them, run \"enrollwright plan approve %d\" with --reason. No account was changed.",
 			p.Changes, localTime(p.Expires(), settings), p.ID)
 	case planstore.StateReady, planstore.StateApproved:
-		closing = fmt.Sprintf("%d changes may be applied before %s. No account was changed.", p.Changes, localTime(p.Expires(), settings))
+		closing = fmt.Sprintf("%d changes may be applied before %s. No account was changed. To apply them, run \"enrollwright apply %d\".",
+			p.Changes, localTime(p.Expires(), settings), p.ID)
+	case planstore.StateApplying, planstore.StatePartial:
+		closing = fmt.Sprintf("%d of %d changes are made. To go on before %s, run \"enrollwright apply %d\".",
+			len(made), p.Changes, localTime(p.Expires(), settings), p.ID)
+	case planstore.StateApplied:
+		closing = fmt.Sprintf("All %d changes are made.", p.Changes)
 	}
 	if _, err := fmt.Fprintln(stdout, header); err != nil {
 		return err

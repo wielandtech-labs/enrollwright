@@ -6,7 +6,7 @@
 ![Status: in early development](https://img.shields.io/badge/status-early%20development-orange.svg)
 
 > [!IMPORTANT]
-> Enrollwright is being designed in the open. It can't change any account yet, but you can [preview a made-up district](docs/quickstart.md). This page describes the plan.
+> Enrollwright is being designed in the open. It can't change a real directory yet, but you can [try it with a made-up district](docs/quickstart.md), where a CSV file stands in for Google. This page describes the plan.
 
 Enrollwright will keep K-12 student accounts in step with a school district's student information system (SIS). When a student enrolls, it creates their accounts using the district's own rules. When they change schools or grades, it updates them. When they leave or graduate, it disables them on the district's schedule.
 

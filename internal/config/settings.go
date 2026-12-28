@@ -285,15 +285,20 @@ func (m MonthDay) String() string {
 	return fmt.Sprintf("%02d-%02d", int(m.Month), m.Day)
 }
 
-// Limits holds the safety limits a district can tune, in percent.
+// Limits holds the safety limits a district can tune.
 type Limits struct {
 	MaxDisablePercent    float64
 	MaxImportDropPercent float64
+	// StopAfterFailures is how many changes in a row can fail before a run stops.
+	StopAfterFailures int
 }
 
 // MaxLimitPercent is the highest value for either limit. At 100 percent a
 // limit could never trip.
 const MaxLimitPercent = 25
+
+// MaxStopAfterFailures is the highest value for Limits.StopAfterFailures.
+const MaxStopAfterFailures = 100
 
 // defaults returns the settings used for keys that are left out. Required keys
 // have no default.
@@ -308,6 +313,6 @@ func defaults() Settings {
 		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
-		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5},
+		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}
 }

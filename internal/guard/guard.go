@@ -115,9 +115,9 @@ type key struct {
 }
 
 type checker struct {
-	accounts map[key]core.Account // by target ID
-	linked   map[key]int          // accounts with this student number
-	created  map[key]bool         // student numbers that the plan creates an account for
+	accounts map[key]core.Account   // by target ID
+	linked   map[key][]core.Account // by student number
+	created  map[key]bool           // student numbers that the plan creates an account for
 	students map[string]bool
 	managed  map[config.Target][]string // folded OU paths
 	active   map[config.Target]int
@@ -131,7 +131,7 @@ type checker struct {
 
 func newChecker(in Input) (*checker, error) {
 	c := &checker{
-		accounts: map[key]core.Account{}, linked: map[key]int{}, created: map[key]bool{}, students: map[string]bool{},
+		accounts: map[key]core.Account{}, linked: map[key][]core.Account{}, created: map[key]bool{}, students: map[string]bool{},
 		managed: map[config.Target][]string{}, active: map[config.Target]int{},
 		refused: map[key]bool{}, refusedOUs: map[key]bool{},
 	}
@@ -163,7 +163,8 @@ func newChecker(in Input) (*checker, error) {
 			}
 			c.accounts[id] = a
 			if a.StudentNumber != "" {
-				c.linked[key{target, a.StudentNumber}]++
+				id := key{target, a.StudentNumber}
+				c.linked[id] = append(c.linked[id], a)
 			}
 			if kind, _ := c.untouchable(target, a); kind == "" && a.Enabled {
 				c.active[target]++
@@ -341,13 +342,20 @@ func (c *checker) checkAccount(step plan.Step) {
 // refuse returns why a change to an account must not be made, or an empty kind.
 func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 	change := step.Change
+	linked := c.linked[key{step.Target, change.StudentNumber}]
+	// The create was made, but its result was lost. Repeating it finds the account.
+	made := change.Kind == core.ChangeCreate && len(linked) == 1 && alreadyCreated(change, linked[0])
 	switch {
 	case !c.students[change.StudentNumber]:
 		return ReviewNotLinked, "the student was never imported"
-	case change.Kind == core.ChangeCreate && c.linked[key{step.Target, change.StudentNumber}] > 0:
+	case change.Kind == core.ChangeCreate && len(linked) > 0 && !made:
 		return plan.ReviewDuplicateAccounts, "the student already has an account there"
-	case c.linked[key{step.Target, change.StudentNumber}] > 1:
+	case len(linked) > 1:
 		return plan.ReviewDuplicateAccounts, "several accounts have this number"
+	case made:
+		if kind, why := c.untouchable(step.Target, linked[0]); kind != "" {
+			return kind, "the account " + why
+		}
 	case change.TargetID != "":
 		a, ok := c.accounts[key{step.Target, change.TargetID}]
 		if !ok {
@@ -376,6 +384,34 @@ func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 		}
 	}
 	return "", ""
+}
+
+// alreadyCreated reports whether an account has every value that a create would
+// set. The student number is the same already.
+func alreadyCreated(change core.Change, a core.Account) bool {
+	for key, want := range change.After {
+		var same bool
+		switch key {
+		case core.KeyStudentNumber:
+			same = a.StudentNumber == want
+		case core.KeyUsername:
+			same = a.Username == want
+		case core.KeyEmail:
+			same = a.Email == want
+		case core.KeyEnabled:
+			same = strconv.FormatBool(a.Enabled) == want
+		case core.KeyPlacement:
+			same = core.FoldCase(a.Placement) == core.FoldCase(want)
+		default:
+			same = slices.ContainsFunc(accountFields, func(name string) bool {
+				return core.FieldKey(name) == key && a.Fields[name] == want
+			})
+		}
+		if !same {
+			return false
+		}
+	}
+	return true
 }
 
 // allowed returns the steps that were not refused, without the new OUs that

@@ -187,6 +187,27 @@ func (r *Reader) load(ctx context.Context, id int64) (store.PlanRow, *FullPlan, 
 	return row, full, nil
 }
 
+// Progress returns the result of each change of the plan that was made, by change
+// ID. The error matches ErrEdited if it is not as it was saved.
+func (r *Reader) Progress(ctx context.Context, p *FullPlan) (map[string]core.Result, error) {
+	rows, err := r.view.PlanProgress(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > 0 && r.keyErr != nil {
+		return nil, r.keyErr
+	}
+	made := make(map[string]core.Result, len(rows))
+	for _, row := range rows {
+		if row.Position < 1 || row.Position > int64(len(p.Steps)) || p.Steps[row.Position-1].Change.ID != row.ChangeID ||
+			!hmac.Equal(row.MAC, r.seal.progress(row)) {
+			return nil, fmt.Errorf("plan %d: %w", p.ID, ErrEdited)
+		}
+		made[row.ChangeID] = core.Result{TargetID: row.TargetID, Version: row.Version}
+	}
+	return made, nil
+}
+
 // check reports whether the plan's own columns are as they were saved. Its
 // changes are checked only when they are read.
 func (r *Reader) check(row store.PlanRow) error {

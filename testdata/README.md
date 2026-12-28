@@ -21,6 +21,10 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 | `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4. The file is well formed, but the drop is over the 5% limits on the total and on students who left |
 | `powerschool/91-bad-cut-off.csv` | The last row is cut off |
 
+### After each run
+
+`expected/` holds the directories after each of the three is applied, starting from `directory/empty.csv`, and once more on August 3, when the graduates' accounts are turned off. `google-1-spring.csv` is Google after the first export, and so on. A test compares them.
+
 ## Usernames worth checking
 
 | Student | Expected username | Why |

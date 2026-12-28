@@ -1,0 +1,770 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package apply
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/contracttest"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/plan"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
+	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/secrets"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
+)
+
+const (
+	google = config.TargetGoogle
+	ad     = config.TargetAD
+	header = "target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash\n"
+)
+
+// district is a small district with two targets that are files:
+//
+//   - Student 1 has to be updated, moved, and put in another group.
+//   - Student 2 has to be turned off, and student 3 turned on.
+//   - Students 4 and 5 are new.
+type district struct {
+	t      *testing.T
+	folder string
+	now    func() time.Time
+	// wrap can change how a connector behaves.
+	wrap func(config.Target, core.Connector) core.Connector
+	off  config.Target
+	real bool // act as if the targets were real directories
+	stop int  // limits.stop_after_failures
+}
+
+// emptyDatabase is a database without rows. Copying it is much faster than
+// making the tables for each test.
+var emptyDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "apply")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "e.db")
+	db, err := store.Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+func newDistrict(t *testing.T) *district {
+	t.Helper()
+	d := openDistrict(t, t.TempDir())
+	empty, err := emptyDatabase()
+	d.must(err)
+	d.must(os.WriteFile(filepath.Join(d.folder, "e.db"), empty, 0o600))
+	d.write(google, header+
+		"g-1,1,s1,s1@example.org,true,/Students/200,students-200,false,\n"+
+		"g-2,2,s2,s2@example.org,true,/Students/300,students-300,false,\n"+
+		"g-3,3,s3,s3@example.org,false,/Students/300,students-300,false,\n"+
+		"g-9,,teacher,teacher@example.org,true,/Staff,,true,\n")
+	d.write(ad, header+
+		"a-1,1,s1,s1@example.org,true,\"OU=200,OU=Students\",students-200,false,\n"+
+		"a-2,2,s2,s2@example.org,true,\"OU=300,OU=Students\",students-300,false,\n"+
+		"a-3,3,s3,s3@example.org,false,\"OU=300,OU=Students\",students-300,false,\n")
+	return d
+}
+
+// openDistrict uses a folder that newDistrict has filled.
+func openDistrict(t *testing.T, folder string) *district {
+	return &district{t: t, folder: folder, now: time.Now, stop: 20}
+}
+
+func (d *district) path(target config.Target) string {
+	return filepath.Join(d.folder, string(target)+".csv")
+}
+
+func (d *district) write(target config.Target, text string) {
+	d.t.Helper()
+	d.must(os.WriteFile(d.path(target), []byte(text), 0o600))
+}
+
+func (d *district) read(target config.Target) string {
+	d.t.Helper()
+	text, err := os.ReadFile(d.path(target))
+	d.must(err)
+	return string(text)
+}
+
+func (d *district) must(err error) {
+	d.t.Helper()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// with opens everything that a run needs, then closes it again.
+func (d *district) with(use func(Input)) {
+	d.t.Helper()
+	ctx := d.t.Context()
+	settings, err := config.Parse("test.yaml", fmt.Appendf(nil, `district: {timezone: UTC}
+source:
+  type: mapped-csv
+  path: in
+  file: a.csv
+  after_import: delete
+  columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
+targets: [active_directory, google]
+file_targets: {active_directory: '%s', google: '%s'}
+username: {templates: ['s{{ .StudentNumber }}']}
+email: '{{ .Username }}@example.org'
+placement: {mode: grade, ou: '/Students/{{ .School }}', managed_ous: [/Students]}
+limits: {stop_after_failures: %d}
+`, d.path(ad), d.path(google), d.stop))
+	d.must(err)
+	keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
+	d.must(err)
+	db, err := store.Open(ctx, filepath.Join(d.folder, "e.db"))
+	d.must(err)
+	defer func() { d.must(db.Close()) }()
+	plans, err := planstore.Open(ctx, db, keys, settings, d.now)
+	d.must(err)
+	log, err := audit.Open(ctx, db, keys, d.now)
+	d.must(err)
+	in := Input{Settings: settings, DB: db, Plans: plans, Log: log, Connectors: map[config.Target]core.Connector{}, Person: "tester", Now: d.now}
+	for _, target := range settings.Targets {
+		if target == d.off {
+			continue
+		}
+		dir, err := file.Open(string(target), d.path(target))
+		d.must(err)
+		defer func() { d.must(dir.Close()) }()
+		in.Connectors[target] = dir
+		if d.wrap != nil {
+			in.Connectors[target] = d.wrap(target, dir)
+		}
+	}
+	if d.real {
+		copied := *settings
+		copied.FileTargets = nil
+		in.Settings = &copied
+	}
+	use(in)
+}
+
+// plan saves a plan with every kind of change that a file can take, except
+// set_password.
+func (d *district) plan(targets ...config.Target) int64 {
+	d.t.Helper()
+	ctx := d.t.Context()
+	var id int64
+	d.with(func(in Input) {
+		grade, err := core.ParseGrade("9")
+		d.must(err)
+		var students []core.Student
+		saved := planstore.NewPlan{Person: "maker", TargetNames: map[config.Target]string{ad: "active_directory (file)", google: "google (file)"}}
+		compare := plan.Input{
+			Targets: targets, Existing: map[config.Target]plan.Existing{}, Groups: []string{"students-200"},
+			Enable: map[config.Target][]string{google: {"3"}, ad: {"3"}},
+		}
+		for i := 1; i <= 5; i++ {
+			number := fmt.Sprint(i)
+			students = append(students, core.Student{StudentNumber: number, Status: core.StatusActive, First: "Mei", Last: "Li", Grade: grade, School: "300"})
+			compare.Students = append(compare.Students, number)
+			saved.Usernames = append(saved.Usernames, rules.AssignedUsername{
+				Username: rules.Username{StudentNumber: number, Username: "s" + number, First: "Mei", Last: "Li"}, Unsaved: true,
+			})
+			for _, target := range targets {
+				placement := map[config.Target]string{ad: "OU=300,OU=Students", google: "/Students/300"}[target]
+				compare.Desired = append(compare.Desired, core.DesiredAccount{
+					Target: string(target), StudentNumber: number, Username: "s" + number, Email: "s" + number + "@example.org",
+					Enabled: i != 2, Placement: placement, Groups: []string{"students-300", "all"}, Fields: map[string]string{core.FieldFirstName: "Mei"},
+				})
+			}
+		}
+		for _, target := range targets {
+			compare.Existing[target], err = preview.ReadTarget(ctx, in.Connectors[target])
+			d.must(err)
+		}
+		made, err := plan.Make(compare)
+		d.must(err)
+		saved.Checked, err = guard.Check(guard.Input{
+			Plan: made, Existing: compare.Existing, Students: compare.Students,
+			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
+		})
+		d.must(err)
+		imported, err := in.DB.SaveImport(ctx, store.Import{Source: "a.csv", FileHash: "x", ImportedAt: d.now()}, students)
+		d.must(err)
+		saved.ImportID = imported.ID
+		created, err := in.Plans.Create(ctx, saved)
+		d.must(err)
+		id = created.ID
+	})
+	return id
+}
+
+// apply runs a plan with everything opened anew.
+func (d *district) apply(ctx context.Context, id int64) (report *Report, err error) {
+	d.t.Helper()
+	d.with(func(in Input) { report, err = Run(ctx, in, id) })
+	return report, err
+}
+
+func (d *district) state(id int64) (state planstore.State) {
+	d.t.Helper()
+	d.with(func(in Input) {
+		p, err := in.Plans.Get(d.t.Context(), id)
+		d.must(err)
+		state = p.State
+	})
+	return state
+}
+
+func (d *district) turnedOff() (accounts []store.TurnedOff) {
+	d.t.Helper()
+	d.with(func(in Input) {
+		var err error
+		accounts, err = in.DB.TurnedOff(d.t.Context())
+		d.must(err)
+	})
+	return accounts
+}
+
+func (d *district) edit(query string) {
+	d.t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(d.folder, "e.db"))
+	d.must(err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(d.t.Context(), query)
+	d.must(err)
+}
+
+// connector calls a function instead of Apply.
+type connector struct {
+	core.Connector
+	apply func(context.Context, core.Change) (core.Result, error)
+}
+
+func (c connector) Apply(ctx context.Context, change core.Change) (core.Result, error) {
+	return c.apply(ctx, change)
+}
+
+// failing makes the changes for which fail returns an error fail with it.
+func failing(fail func(config.Target, core.Change) error) func(config.Target, core.Connector) core.Connector {
+	return func(target config.Target, conn core.Connector) core.Connector {
+		return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+			if err := fail(target, c); err != nil {
+				return core.Result{}, err
+			}
+			return conn.Apply(ctx, c)
+		}}
+	}
+}
+
+func (d *district) wantDone(id int64) *Report {
+	d.t.Helper()
+	r, err := d.apply(d.t.Context(), id)
+	d.must(err)
+	if !r.Done() || len(r.Skipped) != 0 || r.Stopped != "" {
+		d.t.Fatalf("not all was done: %+v", r)
+	}
+	if state := d.state(id); state != planstore.StateApplied {
+		d.t.Errorf("the plan is %s", state)
+	}
+	return r
+}
+
+func TestApply(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	r := d.wantDone(id)
+	if r.Made != len(r.Plan.Steps) || r.Made < 20 {
+		t.Errorf("%d changes of %d", r.Made, len(r.Plan.Steps))
+	}
+	want := `target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash,field.first_name
+g-1,1,s1,s1@example.org,true,/Students/300,students-300;all,false,,Mei
+g-2,2,s2,s2@example.org,false,/Students/300,students-300,false,,
+g-3,3,s3,s3@example.org,true,/Students/300,students-300;all,false,,Mei
+g-9,,teacher,teacher@example.org,true,/Staff,,true,,
+file-4,4,s4,s4@example.org,true,/Students/300,students-300;all,false,,Mei
+file-5,5,s5,s5@example.org,true,/Students/300,students-300;all,false,,Mei
+`
+	sorted := func(text string) string { // the order within a cell of groups follows the plan
+		return strings.ReplaceAll(text, "all;students-300", "students-300;all")
+	}
+	if got := sorted(d.read(google)); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if off := d.turnedOff(); !slices.Equal(off, []store.TurnedOff{
+		{Connector: "active_directory (file)", TargetID: "a-2", StudentNumber: "2"}, {Connector: "google (file)", TargetID: "g-2", StudentNumber: "2"},
+	}) {
+		t.Errorf("turned off: %+v", off)
+	}
+
+	if _, err := d.apply(t.Context(), id); !errors.Is(err, planstore.ErrWrongState) {
+		t.Errorf("applying it again: %v", err)
+	}
+	d.with(func(in Input) {
+		var events, started int
+		runs := map[string]bool{}
+		d.must(in.DB.EachAuditEvent(t.Context(), "", time.Time{}, func(e store.AuditEvent) error {
+			events++
+			runs[e.Run] = true
+			if e.Result == string(audit.ResultStarted) {
+				started++
+			} else if e.Result != string(audit.ResultOK) {
+				t.Errorf("event %d: %s", e.ID, e.Result)
+			}
+			if e.PlanID != id || e.Person != "tester" {
+				t.Errorf("event %d is for plan %d by %s", e.ID, e.PlanID, e.Person)
+			}
+			return nil
+		}))
+		if events != 2*r.Made || started != r.Made || len(runs) != 1 {
+			t.Errorf("%d events, %d started, %d runs", events, started, len(runs))
+		}
+	})
+}
+
+func TestLostResponseMakesNoSecondAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clean := newDistrict(t)
+		clean.wantDone(clean.plan(ad, google))
+
+		d := newDistrict(t)
+		id := d.plan(ad, google)
+		lost := map[string]bool{}
+		// The first try of every change is made, but its response is lost.
+		d.wrap = func(target config.Target, conn core.Connector) core.Connector {
+			return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+				if !lost[c.ID] {
+					lost[c.ID] = true
+					conn = contracttest.NewFaulty(conn, contracttest.TimeoutAfterWrite())
+				}
+				return conn.Apply(ctx, c)
+			}}
+		}
+		d.wantDone(id)
+		for _, target := range []config.Target{ad, google} {
+			if got, want := d.read(target), clean.read(target); got != want {
+				t.Errorf("%s: got\n%s\nwant\n%s", target, got, want)
+			}
+		}
+		if !reflect.DeepEqual(d.turnedOff(), clean.turnedOff()) {
+			t.Errorf("turned off: %+v", d.turnedOff())
+		}
+	})
+}
+
+func TestTargetThatIsOff(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	before := d.read(google)
+	d.off = google
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if !slices.Equal(r.Off, []config.Target{google}) || r.Made == 0 || r.Done() || len(r.Skipped) != 0 {
+		t.Errorf("report %+v", r)
+	}
+	if d.read(google) != before {
+		t.Error("the target that is off was changed")
+	}
+	if state := d.state(id); state != planstore.StatePartial {
+		t.Errorf("the plan is %s", state)
+	}
+
+	// Only the target that is off has something left.
+	if _, err := d.apply(t.Context(), id); !errors.Is(err, ErrTargetsOff) {
+		t.Errorf("nothing to do: %v", err)
+	}
+	if state := d.state(id); state != planstore.StatePartial {
+		t.Errorf("the plan is %s", state)
+	}
+	made := r.Made
+	d.off = ""
+	if r := d.wantDone(id); r.Earlier != made {
+		t.Errorf("%d earlier changes, want %d", r.Earlier, made)
+	}
+
+	all := newDistrict(t)
+	id = all.plan(google)
+	all.off = google
+	if _, err := all.apply(t.Context(), id); !errors.Is(err, ErrTargetsOff) {
+		t.Errorf("every target is off: %v", err)
+	}
+	if state := all.state(id); state != planstore.StateReady {
+		t.Errorf("the plan is %s", state)
+	}
+}
+
+// A failure skips the rest for that student in that target, and nothing else.
+func TestFailureSkipsOnlyThatAccount(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.wrap = failing(func(target config.Target, c core.Change) error {
+		if target == google && c.StudentNumber == "1" && c.Kind == core.ChangeUpdate {
+			return errors.New("Mei Li is odd")
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Made != len(r.Plan.Steps)-r.Skipped[0].Changes {
+		t.Fatalf("report %+v", r)
+	}
+	s := r.Skipped[0]
+	if s.Target != google || s.StudentNumber != "1" || s.Kind != core.ChangeUpdate || s.Changes < 4 ||
+		strings.Contains(s.Why, "Mei") || !strings.Contains(s.Detail, "Mei Li is odd") {
+		t.Errorf("skipped %+v", s)
+	}
+	if !strings.Contains(d.read(google), "g-1,1,s1,s1@example.org,true,/Students/200,students-200,false") {
+		t.Errorf("later changes for the student were made:\n%s", d.read(google))
+	}
+	if !strings.Contains(d.read(ad), `a-1,1,s1,s1@example.org,true,"OU=300,OU=Students"`) {
+		t.Errorf("the other target was not changed:\n%s", d.read(ad))
+	}
+	if state := d.state(id); state != planstore.StatePartial {
+		t.Errorf("the plan is %s", state)
+	}
+	d.wrap = nil
+	d.wantDone(id)
+}
+
+func TestAccountChangedAfterThePlan(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.write(google, strings.Replace(d.read(google), "s1@example.org", "other@example.org", 1))
+	for range 2 { // a second run must not make the change either
+		r, err := d.apply(t.Context(), id)
+		d.must(err)
+		if len(r.Skipped) != 1 || r.Skipped[0].StudentNumber != "1" || r.Skipped[0].Why != "it changed after the plan was made" {
+			t.Fatalf("report %+v", r)
+		}
+	}
+	if !strings.Contains(d.read(google), "g-1,1,s1,other@example.org,true,/Students/200,students-200,false") {
+		t.Errorf("the account was changed:\n%s", d.read(google))
+	}
+}
+
+func TestStopsAfterFailuresInARow(t *testing.T) {
+	for _, tt := range []struct {
+		stop    int
+		stopped bool
+	}{{3, true}, {100, false}} {
+		d := newDistrict(t)
+		d.stop = tt.stop
+		id := d.plan(ad, google)
+		calls := 0
+		d.wrap = failing(func(config.Target, core.Change) error {
+			calls++
+			return errors.New("broken")
+		})
+		r, err := d.apply(t.Context(), id)
+		d.must(err)
+		if (r.Stopped != "") != tt.stopped || r.Made != 0 {
+			t.Errorf("stop after %d: %+v", tt.stop, r)
+		}
+		if tt.stopped && calls != tt.stop {
+			t.Errorf("%d calls, want %d", calls, tt.stop)
+		}
+		if state := d.state(id); state != planstore.StatePartial {
+			t.Errorf("the plan is %s", state)
+		}
+	}
+
+	// A change that is made starts the count again.
+	d := newDistrict(t)
+	d.stop = 2
+	id := d.plan(ad, google)
+	calls := 0
+	d.wrap = failing(func(config.Target, core.Change) error {
+		if calls++; calls%2 == 1 {
+			return errors.New("broken")
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if r.Stopped != "" || r.Made == 0 {
+		t.Errorf("report %+v", r)
+	}
+}
+
+func TestRetries(t *testing.T) {
+	limited := func(after time.Duration) error {
+		return &core.RetryableError{Err: errors.New("slow down"), After: after}
+	}
+	for name, tt := range map[string]struct {
+		err      error
+		failures int // how many tries fail
+		tries    int
+		min, max time.Duration
+		made     bool
+	}{
+		"twice":            {limited(0), 2, 3, 1500 * time.Millisecond, 3 * time.Second, true},
+		"always":           {limited(0), 99, maxTries, 15 * time.Second, 31 * time.Second, false},
+		"asked to wait":    {limited(5 * time.Minute), 1, 2, 5 * time.Minute, 5*time.Minute + time.Second, true},
+		"asked too much":   {limited(time.Hour), 99, 1, 0, 0, false},
+		"timed out":        {fmt.Errorf("x: %w", context.DeadlineExceeded), 1, 2, 500 * time.Millisecond, time.Second, true},
+		"another error":    {errors.New("no"), 99, 1, 0, 0, false},
+		"changed account":  {core.ErrStaleVersion, 99, 1, 0, 0, false},
+		"refused":          {core.ErrRefused, 99, 1, 0, 0, false},
+		"account is gone":  {core.ErrNotFound, 99, 1, 0, 0, false},
+		"nothing recorded": {errors.Join(limited(0), audit.ErrResultNotSaved), 99, 1, 0, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start, tries := time.Now(), 0
+				err := retry(t.Context(), func(context.Context) error {
+					if tries++; tries <= tt.failures {
+						return tt.err
+					}
+					return nil
+				})
+				if waited := time.Since(start); (err == nil) != tt.made || tries != tt.tries || waited < tt.min || waited > tt.max {
+					t.Errorf("%v after %d tries and %v", err, tries, waited)
+				}
+			})
+		})
+	}
+}
+
+// The limits count again, with the directory as it is now.
+func TestLimitsAreCheckedAgain(t *testing.T) {
+	d := newDistrict(t)
+	var rows strings.Builder
+	for i := 100; i < 1100; i++ {
+		fmt.Fprintf(&rows, "g-%d,%d,s%d,s%d@example.org,true,/Students/300,students-300,false,\n", i, i, i, i)
+	}
+	d.write(google, header+rows.String())
+	var id int64
+	ctx := t.Context()
+	d.with(func(in Input) {
+		existing, err := preview.ReadTarget(ctx, in.Connectors[google])
+		d.must(err)
+		compare := plan.Input{Targets: []config.Target{google}, Existing: map[config.Target]plan.Existing{google: existing}}
+		grade, err := core.ParseGrade("9")
+		d.must(err)
+		var students []core.Student
+		for i := 100; i < 1100; i++ {
+			number := fmt.Sprint(i)
+			compare.Students = append(compare.Students, number)
+			students = append(students, core.Student{StudentNumber: number, Status: core.StatusInactive, First: "Mei", Last: "Li", Grade: grade, School: "300"})
+			if i < 120 { // exactly at the limit of 2 percent
+				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number})
+			}
+		}
+		made, err := plan.Make(compare)
+		d.must(err)
+		checked, err := guard.Check(guard.Input{
+			Plan: made, Existing: compare.Existing, Students: compare.Students, ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: 2,
+		})
+		d.must(err)
+		imported, err := in.DB.SaveImport(ctx, store.Import{Source: "a.csv", FileHash: "x", ImportedAt: d.now()}, students)
+		d.must(err)
+		created, err := in.Plans.Create(ctx, planstore.NewPlan{Checked: checked, ImportID: imported.ID, Person: "maker"})
+		d.must(err)
+		id = created.ID
+	})
+	if state := d.state(id); state != planstore.StateReady {
+		t.Fatalf("the plan is %s, want it under the limits at first", state)
+	}
+	// Someone turns off 500 others.
+	text := d.read(google)
+	for i := 600; i < 1100; i++ {
+		text = strings.Replace(text, fmt.Sprintf("s%d@example.org,true", i), fmt.Sprintf("s%d@example.org,false", i), 1)
+	}
+	d.write(google, text)
+	_, err := d.apply(ctx, id)
+	if !errors.Is(err, ErrNeedsApproval) || !strings.Contains(err.Error(), "20 accounts to disable") {
+		t.Errorf("over a limit: %v", err)
+	}
+	if d.read(google) != text {
+		t.Error("accounts were changed")
+	}
+	if state := d.state(id); state != planstore.StateReady {
+		t.Errorf("the plan is %s", state)
+	}
+}
+
+// What the guard refuses now is left out, and the rest is done.
+func TestRefusalsAreCheckedAgain(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.write(google, strings.Replace(d.read(google), "students-200,false", "students-200,true", 1)) // student 1 is an admin now
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Skipped[0].StudentNumber != "1" || !strings.Contains(r.Skipped[0].Why, "admin role") ||
+		r.Made+r.Skipped[0].Changes != len(r.Plan.Steps) {
+		t.Errorf("report %+v", r)
+	}
+}
+
+// If a person turned the account off first, it isn't Enrollwright's to turn on.
+func TestDisabledByAPersonFirst(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.write(google, strings.Replace(d.read(google), "s2@example.org,true", "s2@example.org,false", 1))
+	d.wantDone(id)
+	if off := d.turnedOff(); len(off) != 0 {
+		t.Errorf("turned off by Enrollwright: %+v", off)
+	}
+}
+
+func TestNoNewAccountsInRealDirectories(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.real = true
+	d.with(func(in Input) { // the plan would expire with other settings, so check only the part that decides
+		p, err := in.Plans.Get(t.Context(), id)
+		d.must(err)
+		r := &run{Input: in, report: &Report{Plan: p}, skipped: map[account]int{}}
+		left := r.withoutNewAccounts(slices.Clone(p.Steps))
+		for _, step := range left {
+			if n := step.Change.StudentNumber; n == "4" || n == "5" {
+				t.Errorf("%s for the new student %s is left", step.Change.Kind, n)
+			}
+		}
+		if len(left) == 0 || len(r.report.Skipped) != 2 || r.report.Skipped[0].Kind != core.ChangeCreate || r.report.Skipped[0].Changes != 3 {
+			t.Errorf("%d left, skipped %+v", len(left), r.report.Skipped)
+		}
+	})
+}
+
+func TestInterrupted(t *testing.T) {
+	clean := newDistrict(t)
+	clean.wantDone(clean.plan(ad, google))
+
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	d.wrap = func(_ config.Target, conn core.Connector) core.Connector {
+		return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+			if calls++; calls == 5 {
+				cancel()
+			}
+			if err := ctx.Err(); err != nil {
+				t.Error("the current change was cut off")
+			}
+			return conn.Apply(ctx, c)
+		}}
+	}
+	r, err := d.apply(ctx, id)
+	d.must(err)
+	if r.Made != 5 || calls != 5 || r.Stopped == "" || d.state(id) != planstore.StatePartial {
+		t.Errorf("report %+v", r)
+	}
+	d.wantDone(id)
+	if d.read(google) != clean.read(google) || d.read(ad) != clean.read(ad) {
+		t.Error("the result is not that of a run without a break")
+	}
+
+	// During a wait, the change is not made.
+	d = newDistrict(t)
+	id = d.plan(google)
+	ctx, cancel = context.WithCancel(t.Context())
+	d.wrap = failing(func(config.Target, core.Change) error {
+		cancel()
+		return &core.RetryableError{After: time.Minute}
+	})
+	r, err = d.apply(ctx, id)
+	d.must(err)
+	if r.Made != 0 || r.Stopped == "" || len(r.Skipped) != 0 {
+		t.Errorf("report %+v", r)
+	}
+}
+
+// Without the audit log, nothing may be changed.
+func TestAuditLogCannotBeWritten(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	before := d.read(google)
+	d.edit(`CREATE TRIGGER broken BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'disk'); END`)
+	r, err := d.apply(t.Context(), id)
+	if !errors.Is(err, audit.ErrNotSent) || r == nil || r.Made != 0 || d.read(google) != before {
+		t.Errorf("report %+v, error %v", r, err)
+	}
+	d.edit("DROP TRIGGER broken")
+
+	// Only the result can't be saved.
+	d.edit(`CREATE TRIGGER broken BEFORE INSERT ON audit_events WHEN new.result <> 'started' BEGIN SELECT RAISE(ABORT, 'disk'); END`)
+	r, err = d.apply(t.Context(), id)
+	if !errors.Is(err, audit.ErrResultNotSaved) || r == nil || r.Made != 0 {
+		t.Errorf("report %+v, error %v", r, err)
+	}
+	d.edit("DROP TRIGGER broken")
+	d.wantDone(id)
+}
+
+func TestEditedProgress(t *testing.T) {
+	for _, query := range []string{
+		"UPDATE plan_progress SET target_id = 'g-9' WHERE position = 1",
+		"UPDATE plan_progress SET version = 'x' WHERE position = 1",
+		"UPDATE plan_progress SET position = 90 WHERE position = 1",
+	} {
+		d := newDistrict(t)
+		id := d.plan(ad, google)
+		d.off = google
+		_, err := d.apply(t.Context(), id)
+		d.must(err)
+		d.off = ""
+		before := d.read(google)
+		d.edit("PRAGMA foreign_keys = 0; " + query)
+		if _, err := d.apply(t.Context(), id); !errors.Is(err, planstore.ErrEdited) || d.read(google) != before {
+			t.Errorf("%s: %v", query, err)
+		}
+	}
+}
+
+func TestTargetsOn(t *testing.T) {
+	enabled := []store.EnabledTarget{{Target: "google", Connector: "google (file)"}, {Target: "entra", Connector: "entra"}}
+	on := TargetsOn(enabled, map[config.Target]string{google: "google", ad: "active_directory"})
+	if on[google] || on[ad] || on[config.TargetEntra] {
+		t.Errorf("on: %v, but google was a file when it was turned on", on)
+	}
+	if on := TargetsOn(enabled, map[config.Target]string{google: "google (file)"}); !on[google] {
+		t.Error("google is off")
+	}
+}
+
+// If an OU can't be created, only what needs it is skipped.
+func TestFailedOU(t *testing.T) {
+	step := func(kind core.ChangeKind, number, placement string) plan.Step {
+		return plan.Step{Target: google, Change: core.Change{
+			ID: string(kind) + number + placement, Kind: kind, StudentNumber: number, After: map[string]string{core.KeyPlacement: placement},
+		}}
+	}
+	r := &run{failedOUs: map[config.Target][]string{google: {"/Students/New"}, ad: {`OU=A\, B,OU=Students`}}}
+	for _, tt := range []struct {
+		step plan.Step
+		want bool
+	}{
+		{step(core.ChangeCreateOU, "", "/Students/New/Grade 9"), true},
+		{step(core.ChangeMove, "1", "/students/new"), true},
+		{step(core.ChangeCreate, "1", "/Students/New/Grade 9"), true},
+		{step(core.ChangeMove, "1", "/Students/Newer"), false},
+		{step(core.ChangeMove, "1", "/Students"), false},
+		{plan.Step{Target: google, Change: core.Change{Kind: core.ChangeDisable}}, false},
+		{plan.Step{Target: ad, Change: core.Change{Kind: core.ChangeMove, After: map[string]string{core.KeyPlacement: `OU=9,OU=A\, B,OU=Students`}}}, true},
+	} {
+		if got := r.needsFailedOU(tt.step); got != tt.want {
+			t.Errorf("%s: %v", tt.step.Change.After, got)
+		}
+	}
+}

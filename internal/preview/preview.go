@@ -153,8 +153,8 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	groups = append(groups, earlier...)
 	check := func(result rules.AccountResult) (guard.Checked, error) {
-		// Enable and SetPassword stay empty: nothing records yet which accounts
-		// Enrollwright turned off, so an account that is off is only reported.
+		// Enable and SetPassword stay empty until returning students get a new
+		// password, so an account that is off is only reported.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
 			Students: numbers, Groups: groups, Reasons: reasons,
@@ -199,25 +199,34 @@ func (p *Preview) read(ctx context.Context, in Input) (map[config.Target]plan.Ex
 			return nil, nil, fmt.Errorf("there is no connection to %s", target)
 		}
 		p.TargetNames[target] = reader.Name()
-		e := plan.Existing{Capabilities: reader.Capabilities()}
-		var err error
-		if e.Accounts, err = reader.List(ctx); err != nil {
-			return nil, nil, fmt.Errorf("list the accounts in %s: %w", reader.Name(), err)
-		}
-		if lister, ok := reader.(core.OULister); ok {
-			if e.OUs, err = lister.ListOUs(ctx); err != nil {
-				return nil, nil, fmt.Errorf("list the OUs in %s: %w", reader.Name(), err)
-			}
-		}
-		if lister, ok := reader.(core.GroupLister); ok {
-			if e.Groups, err = lister.ListGroups(ctx); err != nil {
-				return nil, nil, fmt.Errorf("list the groups in %s: %w", reader.Name(), err)
-			}
-			if e.Groups == nil {
-				e.Groups = []string{} // it has none; nil would mean that it can't say
-			}
+		e, err := ReadTarget(ctx, reader)
+		if err != nil {
+			return nil, nil, err
 		}
 		existing[target], accounts[target] = e, e.Accounts
 	}
 	return existing, accounts, nil
+}
+
+// ReadTarget lists what a target holds now.
+func ReadTarget(ctx context.Context, reader core.Reader) (plan.Existing, error) {
+	e := plan.Existing{Capabilities: reader.Capabilities()}
+	var err error
+	if e.Accounts, err = reader.List(ctx); err != nil {
+		return plan.Existing{}, fmt.Errorf("list the accounts in %s: %w", reader.Name(), err)
+	}
+	if lister, ok := reader.(core.OULister); ok {
+		if e.OUs, err = lister.ListOUs(ctx); err != nil {
+			return plan.Existing{}, fmt.Errorf("list the OUs in %s: %w", reader.Name(), err)
+		}
+	}
+	if lister, ok := reader.(core.GroupLister); ok {
+		if e.Groups, err = lister.ListGroups(ctx); err != nil {
+			return plan.Existing{}, fmt.Errorf("list the groups in %s: %w", reader.Name(), err)
+		}
+		if e.Groups == nil {
+			e.Groups = []string{} // it has none; nil would mean that it can't say
+		}
+	}
+	return e, nil
 }

@@ -63,6 +63,18 @@ func (s *sealer) plan(p store.PlanRow) []byte {
 	return mac.Sum(nil)
 }
 
+// progress returns the code for every column of a row of progress but MAC.
+func (s *sealer) progress(p store.ProgressRow) []byte {
+	mac := hmac.New(sha256.New, s.key)
+	writePart(mac, "enrollwright plan progress")
+	writeNumber(mac, p.PlanID)
+	writeNumber(mac, p.Position)
+	for _, part := range []string{p.ChangeID, p.TargetID, p.Version, p.MadeAt} {
+		writePart(mac, part)
+	}
+	return mac.Sum(nil)
+}
+
 func writeNumber(h hash.Hash, n int64) { writePart(h, strconv.FormatInt(n, 10)) }
 
 // writePart puts the length first, so that text can't move from one column to

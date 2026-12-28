@@ -13,6 +13,8 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
+  apply PLAN_ID --config PATH  Carry out a saved plan, or go on with one that was
+                               cut off
   audit search                 Show who changed an account, when and why
   audit verify                 Check that nobody edited the audit log
   audit new-key --reason TEXT  Go on after the audit log's key was lost
@@ -40,6 +42,11 @@ Commands:
   secrets list                 Print the names of the stored credentials
   secrets delete NAME          Remove a stored credential
   serve --config PATH          Serve the dashboard
+  target list --config PATH    Show which directories may be changed
+  target enable NAME --config PATH
+                               Let runs change a directory
+  target disable NAME --config PATH
+                               Stop runs from changing a directory
   version                      Print the version, commit and build date
   web local-login --config PATH
                                Make an emergency link to the dashboard
@@ -56,6 +63,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if len(args) > 0 && args[0] == "apply" {
+		return runApply(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "target" {
+		return runTarget(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "audit" {
 		return runAudit(args[1:], stdout, stderr)

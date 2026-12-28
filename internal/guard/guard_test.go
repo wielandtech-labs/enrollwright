@@ -362,7 +362,7 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "ManagedOUs", "MaxDisablePercent"}) {
 		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
-	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent"}) {
+	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent", "StopAfterFailures"}) {
 		t.Errorf("Limits has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
 
@@ -399,6 +399,49 @@ func TestDuplicateAccounts(t *testing.T) {
 	if len(c.Steps()) != 1 || c.Steps()[0].Change.StudentNumber != number(2) || len(c.Review()) != 2 ||
 		c.Review()[0].Kind != plan.ReviewDuplicateAccounts || c.Review()[1].Kind != plan.ReviewDuplicateAccounts {
 		t.Errorf("steps %+v, review %+v", c.Steps(), c.Review())
+	}
+}
+
+// A create is repeated only if the account is exactly what it would make.
+func TestCreateWhoseResultWasLost(t *testing.T) {
+	for name, tt := range map[string]struct {
+		edit func(*core.Account)
+		kind rules.ReviewKind // empty if the create may be repeated
+	}{
+		"the same":       {func(*core.Account) {}, ""},
+		"a later group":  {func(a *core.Account) { a.Groups = []string{"x"} }, ""},
+		"another field":  {func(a *core.Account) { a.Fields["title"] = "x" }, ""},
+		"username":       {func(a *core.Account) { a.Username = "x" }, plan.ReviewDuplicateAccounts},
+		"email":          {func(a *core.Account) { a.Email = "x" }, plan.ReviewDuplicateAccounts},
+		"status":         {func(a *core.Account) { a.Enabled = false }, plan.ReviewDuplicateAccounts},
+		"OU":             {func(a *core.Account) { a.Placement = "/Students/200" }, plan.ReviewDuplicateAccounts},
+		"field":          {func(a *core.Account) { a.Fields = nil }, plan.ReviewDuplicateAccounts},
+		"an admin":       {func(a *core.Account) { a.Privileged = true }, plan.ReviewProtectedAccount},
+		"managed by AD":  {func(a *core.Account) { a.ReadOnly = true }, plan.ReviewProtectedAccount},
+		"student number": {func(a *core.Account) { a.StudentNumber = "" }, ""}, // unlinked, so the connector decides
+	} {
+		in := input(t, 1)
+		in.add(google, core.ChangeCreate, 1, 1, "/Students/300")
+		after := in.Plan.Steps[0].Change.After
+		after[core.KeyEmail], after["field.first_name"] = "a@example.org", "Mei"
+		in.Plan.Steps = append(in.Plan.Steps, step(google, core.ChangeAddGroup, 1, ""))
+		in.Plan.Steps[1].Change.TargetID = ""
+		a := core.Account{
+			TargetID: "new", StudentNumber: number(1), Username: "user" + number(1), Email: "a@example.org", Enabled: true,
+			Placement: "/students/300", Fields: map[string]string{"first_name": "Mei"},
+		}
+		tt.edit(&a)
+		existing := in.Existing[google]
+		existing.Accounts = append(existing.Accounts, a)
+		in.Existing[google] = existing
+		c := check(t, in)
+		if tt.kind == "" {
+			if len(c.Steps()) != 2 || len(c.Review()) != 0 {
+				t.Errorf("%s: %d steps left, review %+v", name, len(c.Steps()), c.Review())
+			}
+		} else if len(c.Steps()) != 0 || len(c.Review()) != 1 || c.Review()[0].Kind != tt.kind {
+			t.Errorf("%s: %d steps left, review %+v, want %s", name, len(c.Steps()), c.Review(), tt.kind)
+		}
 	}
 }
 
