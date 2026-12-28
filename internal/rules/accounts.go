@@ -317,10 +317,7 @@ func (b *builder) enable(s core.Student, username AssignedUsername) *draft {
 		email = emails[0]
 	} else {
 		var err error
-		if email, err = b.templates.Email.Render(data); err == nil {
-			err = checkEmail(email)
-		}
-		if err != nil {
+		if email, err = renderChecked(b.templates.Email, data, checkEmail); err != nil {
 			problems = append(problems, "email: "+err.Error())
 		}
 	}
@@ -448,10 +445,7 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 	}
 	seen := map[string]bool{}
 	for i, t := range b.templates.Groups {
-		name, err := t.Render(data)
-		if err == nil {
-			err = checkText(name)
-		}
+		name, err := renderChecked(t, data, checkText)
 		if err != nil {
 			fail(fmt.Sprintf("groups[%d]", i), err)
 			continue
@@ -463,10 +457,7 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.templates.Fields)) {
-		text, err := b.templates.Fields[name].Render(data)
-		if err == nil {
-			err = checkText(text)
-		}
+		text, err := renderChecked(b.templates.Fields[name], data, checkText)
 		if err != nil {
 			fail("fields."+name, err)
 			continue
@@ -474,6 +465,19 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 		r.fields[name] = text
 	}
 	return r, problems
+}
+
+// renderChecked renders a template and returns the result only if check accepts
+// it.
+func renderChecked(t *tmpl.Template, data tmpl.Data, check func(string) error) (string, error) {
+	s, err := t.Render(data)
+	if err != nil {
+		return "", err
+	}
+	if err := check(s); err != nil {
+		return "", err
+	}
+	return s, nil
 }
 
 func checkText(s string) error {
