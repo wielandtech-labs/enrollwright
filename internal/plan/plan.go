@@ -37,7 +37,8 @@ const (
 	// is off, and Enrollwright did not turn it off.
 	ReviewAccountDisabled rules.ReviewKind = "account_disabled"
 	// ReviewMissingGroup means students should be added to a group that the
-	// target doesn't have. The item has no student number.
+	// target doesn't have. The item has no student number. Don't log its Detail:
+	// the group's name can contain a student's name.
 	ReviewMissingGroup rules.ReviewKind = "missing_group"
 )
 
@@ -197,9 +198,9 @@ type planner struct {
 	password   map[string]bool
 	reasons    map[string]string
 	ous        map[config.Target]*ouTree // only targets that can create OUs
-	// existing holds each group's spelling in the directory. A target that
-	// can't list groups is not in it.
-	existing map[config.Target]map[string]string // the inner key is folded
+	// existing holds the spellings of each group in the directory, sorted. A
+	// target that can't list groups is not in it.
+	existing map[config.Target]map[string][]string // the inner key is folded
 	missing  map[groupKey]*missingGroup
 
 	steps  []Step
@@ -215,7 +216,7 @@ func newPlanner(in Input) (*planner, error) {
 		password:   set(in.SetPassword),
 		reasons:    in.Reasons,
 		ous:        map[config.Target]*ouTree{},
-		existing:   map[config.Target]map[string]string{},
+		existing:   map[config.Target]map[string][]string{},
 		missing:    map[groupKey]*missingGroup{},
 		review:     slices.Clone(in.Review),
 	}
@@ -250,10 +251,11 @@ func newPlanner(in Input) (*planner, error) {
 			p.ous[target] = newOUTree(target, existing.OUs)
 		}
 		if existing.Groups != nil {
-			names := make(map[string]string, len(existing.Groups))
+			names := make(map[string][]string, len(existing.Groups))
 			// Sorted, so that the order of the list makes no difference.
 			for _, name := range slices.Sorted(slices.Values(existing.Groups)) {
-				names[core.FoldCase(name)] = name
+				key := core.FoldCase(name)
+				names[key] = append(names[key], name)
 			}
 			p.existing[target] = names
 		}
@@ -419,7 +421,8 @@ func (p *planner) create(target config.Target, want core.DesiredAccount) {
 }
 
 // checkGroups leaves out each add_group for a group that doesn't exist, and
-// counts it. The others get the spelling of the group that exists.
+// counts it. A name that is spelled differently in the directory gets the
+// spelling from there.
 func (p *planner) checkGroups(target config.Target, steps []Step) []Step {
 	existing, ok := p.existing[target]
 	if !ok {
@@ -431,8 +434,10 @@ func (p *planner) checkGroups(target config.Target, steps []Step) []Step {
 		}
 		name := s.Change.After[core.KeyGroup]
 		key := groupKey{target, core.FoldCase(name)}
-		if spelling, ok := existing[key.name]; ok {
-			s.Change.After[core.KeyGroup] = spelling
+		if spellings := existing[key.name]; len(spellings) > 0 {
+			if !slices.Contains(spellings, name) {
+				s.Change.After[core.KeyGroup] = spellings[0]
+			}
 			return false
 		}
 		if p.missing[key] == nil {

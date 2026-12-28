@@ -49,6 +49,10 @@ type Target struct {
 	// directly inside it. Only a connector that supports create_ou needs them.
 	NewOUs [2]string
 
+	// MoreGroups are other groups that exist. For a connector that lists groups
+	// in pages, name enough of them to fill more than one.
+	MoreGroups []string
+
 	// ManyAccounts is how many accounts the paging test creates. Make it more
 	// than the connector asks for in one page.
 	ManyAccounts int
@@ -446,7 +450,7 @@ func testGroupList(ctx context.Context, tg Target) error {
 	return nil
 }
 
-// expectGroups checks that both groups are listed once.
+// expectGroups checks that every group the target names is listed once.
 func (tg Target) expectGroups(ctx context.Context) error {
 	list, err := tg.Connector.(core.GroupLister).ListGroups(ctx)
 	if err != nil {
@@ -456,7 +460,7 @@ func (tg Target) expectGroups(ctx context.Context) error {
 	for _, name := range list {
 		got[name]++
 	}
-	for _, name := range tg.Groups {
+	for _, name := range append(tg.Groups[:], tg.MoreGroups...) {
 		if got[name] != 1 {
 			return fmt.Errorf("group %q is listed %d times, want once", name, got[name])
 		}

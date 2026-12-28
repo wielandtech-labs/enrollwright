@@ -234,6 +234,9 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 				return slices.ContainsFunc(accounts, func(a core.Account) bool { return slices.Contains(a.Groups, name) })
 			})
 		}},
+		{"lists only the first page of groups", func(groups []string, _ []core.Account) []string {
+			return groups[:3]
+		}},
 		{"lists a group twice", func(groups []string, _ []core.Account) []string {
 			return append(groups, groups[len(groups)-1])
 		}},

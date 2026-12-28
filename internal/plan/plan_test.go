@@ -479,6 +479,17 @@ func TestMissingGroupLetterCase(t *testing.T) {
 	}
 }
 
+// If a target has a group in two spellings, the one in the settings wins.
+func TestGroupInTwoSpellings(t *testing.T) {
+	for want, group := range map[string]string{"Grade-1": "Grade-1", "grade-1": "grade-1", "GRADE-1": "Grade-1"} {
+		d := desired("1")
+		d.Groups = []string{"students-300", want}
+		in := input([]core.DesiredAccount{d}, matching("1"))
+		setGroups(in, google, []string{"grade-1", "students-300", "Grade-1"})
+		expect(t, mustMake(t, in), []string{"google add_group 1 >group=" + group}, nil)
+	}
+}
+
 // Accounts that the plan leaves alone keep their own review item, and don't
 // count as waiting for the group.
 func TestMissingGroupOnUntouchedAccounts(t *testing.T) {

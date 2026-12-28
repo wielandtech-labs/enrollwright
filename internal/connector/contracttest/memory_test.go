@@ -35,7 +35,7 @@ func openMemory(t *testing.T) Target {
 		accounts:  []core.Account{{TargetID: "admin", Username: "itadmin", Placement: "/Staff", Privileged: true, Version: "0"}},
 		passwords: map[string]core.Secret{},
 		ous:       []string{"/Staff", "/Students", "/Students/A", "/Students/B"},
-		groups:    []string{"group-a", "group-b"},
+		groups:    []string{"group-a", "group-b", "group-c", "group-d"},
 	}
 	return Target{
 		Connector:    m,
@@ -43,6 +43,7 @@ func openMemory(t *testing.T) Target {
 		EmailDomain:  "students.example.org",
 		Placements:   [2]string{"/Students/A", "/Students/B"},
 		Groups:       [2]string{"group-a", "group-b"},
+		MoreGroups:   []string{"group-c", "group-d"},
 		Field:        "first_name",
 		NewOUs:       [2]string{"/Students/New", "/Students/New/Grade 9"},
 		ManyAccounts: 5,
