@@ -2,7 +2,7 @@
 
 Everyone here is fictional. The files let you run the whole engine without AD, Entra, Google or a real SIS. Schools: `100` elementary, `200` middle, `300` high. The expected results use the example settings in `docs/SPEC.md`.
 
-The PowerSchool layout follows public documentation. It has not been checked against a real export.
+The PowerSchool layout follows public documentation. It has not been checked against a real export. `preset: powerschool` reads these files; see `docs/sis/powerschool.md`.
 
 ## PowerSchool exports
 
@@ -18,7 +18,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 
 | File | Problem |
 | --- | --- |
-| `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4. The file is well formed, so the import accepts it until the limits in issue #16 are built |
+| `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4. The file is well formed, but the drop is over the 5% limit |
 | `powerschool/91-bad-cut-off.csv` | The last row is cut off |
 
 ## Usernames worth checking

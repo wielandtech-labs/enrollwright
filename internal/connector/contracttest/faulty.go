@@ -69,16 +69,31 @@ type faulty struct {
 }
 
 // NewFaulty returns a connector whose first calls to Apply meet these faults,
-// one each. Later calls work normally. It lists OUs only if conn does.
+// one each. Later calls work normally. It lists OUs or groups only if conn does.
 func NewFaulty(conn core.Connector, faults ...Fault) core.Connector {
 	f := &faulty{Connector: conn, faults: faults}
-	if lister, ok := conn.(core.OULister); ok {
+	ous, hasOUs := conn.(core.OULister)
+	groups, hasGroups := conn.(core.GroupLister)
+	switch {
+	case hasOUs && hasGroups:
 		return struct {
 			*faulty
 			core.OULister
-		}{f, lister}
+			core.GroupLister
+		}{f, ous, groups}
+	case hasOUs:
+		return struct {
+			*faulty
+			core.OULister
+		}{f, ous}
+	case hasGroups:
+		return struct {
+			*faulty
+			core.GroupLister
+		}{f, groups}
+	default:
+		return f
 	}
-	return f
 }
 
 // Apply applies the change, with the next fault if any are left.

@@ -92,11 +92,12 @@ Changes run in this order, so that each one finds what it needs:
 7. Enable accounts
 8. Disable accounts
 
-- Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t.
+- Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t, except that `missing_group` repeats a group’s name, which contains a student’s name if its template uses one.
 - Plans hold no passwords. A password is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
 - Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
+- Enrollwright never creates groups. If a target can list its groups and a wanted one is missing, the plan leaves out adding students to it and reports it once. Everything else for those students goes ahead. The next plan after someone creates the group adds them.
 - OU, group and user names that differ only in letter case count as the same.
 
 These review items come from comparing with the directory. Those under [Usernames](#usernames) and [Account contents](#account-contents) are repeated in the plan.
@@ -106,6 +107,7 @@ These review items come from comparing with the directory. Those under [Username
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
 | `account_disabled` | The student should have an active account, but someone else turned it off |
 | `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported |
+| `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
 | `unlinked_accounts` | How many accounts in a target have no student number, such as those of staff. One item for each target |
 
@@ -115,7 +117,7 @@ The first importer reads CSV files from a folder, in either OneRoster format or 
 
 | SIS | First route | Watch for |
 | --- | --- | --- |
-| PowerSchool | [Data Export Manager](https://amplifiedlabs.zendesk.com/hc/en-us/articles/4402066448403-Sync-Job-Data-Requirements) on a schedule, custom mapping | Built first. The export must include inactive students. [Status codes](https://powerschool.misd.net/State_Reporting/PowerSchool-State-Reporting-Procedures-for-General-Collections-2023-241.docx) include 0 for active, -1 for pre-registered and 3 for graduated |
+| PowerSchool | [Data Export Manager](https://amplifiedlabs.zendesk.com/hc/en-us/articles/4402066448403-Sync-Job-Data-Requirements) on a schedule, `powerschool` [preset](#powerschool-preset) | Built first, and experimental until a real export confirms it. The export must include inactive students. [Status codes](https://powerschool.misd.net/State_Reporting/PowerSchool-State-Reporting-Procedures-for-General-Collections-2023-241.docx) include 0 for active, -1 for pre-registered and 3 for graduated |
 | Infinite Campus | OneRoster 1.1 files from the Data Extract Utility | Campus offers the files [as a courtesy](https://files.helpdocs.io/z2y71lhe15/other/1647266852611/one-roster-csv-extract-configuration.pdf) and prefers its API |
 | Skyward | Scheduled export, custom mapping | SMS 2.0 and Qmlativ are different products and need separate presets |
 
@@ -196,6 +198,7 @@ password:
 placement:
   mode: grade                  # or cohort
   ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
+  managed_ous: ['/Students']   # accounts anywhere else are never touched
 groups:
   - name: 'students-{{ .School }}'
 lifecycle:
@@ -224,6 +227,8 @@ limits:
 | `source.student_key` | Required for `oneroster-csv` | `identifier`, `sourcedId`, or `userIds:TYPE` for one type of ID in the `userIds` column, such as `userIds:SIS`. See [OneRoster files](#oneroster-files) |
 | `source.file` | Required for `mapped-csv` | A file name without a folder. `*` and `?` stand for other characters, and letter case is ignored |
 | `source.values` | See [Column mapping](#column-mapping) | For `oneroster-csv`, only `grade` and `school_code` |
+| `source.preset` | No preset | `powerschool`. Only for `mapped-csv`. See [PowerSchool preset](#powerschool-preset) |
+| `source.allow_no_inactive` | `false` | `true` or `false`. Only with a preset. `true` accepts an export without any inactive student |
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
@@ -236,6 +241,7 @@ limits:
 | `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
 | `placement.mode` | Required | `grade` or `cohort` |
 | `placement.ou` | Required | A template that starts with `/`, with a `/` between OUs. It can't use `.Grade` in a cohort district, or `.GradYear` in a grade district |
+| `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must the OU that disabled accounts move to |
 | `groups` | No groups | A list; each item has a `name`, which is a template. If the result is empty, the student is not in that group |
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
@@ -243,7 +249,7 @@ limits:
 | `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
 | `rollover.reset_passwords` | `false` | `true` or `false` |
-| `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip |
+| `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
 | `dashboard` | No dashboard | See [Dashboard sign-in](#dashboard-sign-in) |
 
@@ -282,7 +288,29 @@ source:
 - `values` translates cells of `status`, `grade`, `school_code` and `exit_reason`. A cell that is not listed is used as it is, so an unknown status or grade rejects the import.
 - `extra` gives a column a name of letters, digits and `_`, starting with a letter. Names that look like a credential, such as `password`, are refused.
 - `date_format` is `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
-- Column names and values must match exactly, including letter case. Spaces around a cell are removed.
+- Column names and values must match exactly, including letter case. Spaces around a cell are removed. With a preset, letter case in column names doesn’t matter.
+
+### PowerSchool preset
+
+`preset: powerschool` is a built-in column mapping for a Data Export Manager export of the Students table. It is experimental until a district confirms it with real headers. [docs/sis/powerschool.md](sis/powerschool.md) lists the columns, the codes and a public source for each.
+
+```yaml
+source:
+  type: mapped-csv
+  preset: powerschool
+  path: 'D:\enrollwright\incoming'
+  file: 'students*.csv'
+  after_import: delete
+```
+
+- `columns`, `values`, `extra` and `date_format` still work. An entry replaces the preset’s own for that field or code only. The exception is naming another column for `status` or `grade`: the preset’s codes for that field then no longer apply, so list the column’s own codes in `values`.
+- Headers may have a `STUDENTS.` prefix. If a column that is used is there both with and without it, the import is rejected.
+- Rows with status `4`, historical, are left out and counted in the summary. Nothing else in them is checked.
+- Status `3` gives the exit reason `graduated`, unless `values.exit_reason` lists the row’s exit code. That stays so if `values.status` lists `3` as `inactive`.
+- Grade `99` means grade 12 for a student with status `3`, because PowerSchool moves graduates there. For anyone else it rejects the import, like every unknown code.
+- An export without any inactive student is rejected, because it probably filters them out. `allow_no_inactive: true` accepts it.
+
+`enrollwright config init --sis powerschool --config PATH` writes a commented settings file, and never replaces a file. The settings that only the district can decide have no value, so `config check` refuses the file until they are filled in.
 
 ### Templates
 
@@ -471,14 +499,35 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 
 | Check | Default | If it trips |
 | --- | --- | --- |
-| Active students drop between imports | More than 5% | Import is rejected |
-| Accounts to disable in one run | More than 2% of active accounts, minimum 10 | Whole plan waits for approval |
-| Accounts to create in one run | More than 10% of active accounts, minimum 25 | Whole plan waits for approval |
+| Active students drop between imports | More than 5% | Import is rejected, unless a person [accepts that one export](#accepting-a-smaller-export) |
+| Accounts to disable in one run | More than 2% of active accounts and more than 10 | Whole plan waits for approval |
+| Accounts to create in one run | More than 10% of active accounts and more than 25 | Whole plan waits for approval |
 | Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
 | Account has an admin role | Always | Enrollwright refuses to touch it |
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
 
+- A count exactly at a limit doesn’t trip it.
+- **Dropped students:** the number of active students is compared with the latest import. From May 1 to the end of the rollover window, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. The limit is on the total, so it doesn’t notice students who were replaced by as many others. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Disables and creates:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates can’t be changed.
+- **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
+- **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
+
+| Review item | Meaning |
+| --- | --- |
+| `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
+| `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
+| `protected_account` | As under [Plans](#plans) |
+| `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one |
+
 New installs start in preview mode. A person turns on writes for each target separately.
+
+### Accepting a smaller export
+
+A rejected export stays where it is, and the message gives it an ID. After checking that the drop is right, such as when a school closed, run:
+
+`enrollwright import accept ID --reason TEXT --config PATH [--db PATH] [--secrets PATH]`
+
+This imports that one export. The ID no longer works once the file, the settings for reading it or the saved students change. For a OneRoster export with role dates, it works only on the same day. Two events in the [audit log](#audit-log) record the numbers, the reason and the operating system user: one before the students are saved and one with the result. If the first can’t be saved, nothing is imported.
 
 ### Credentials
 
@@ -500,7 +549,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands and `audit new-key` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key` and `import accept` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
@@ -522,7 +571,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in) and printed password sheets.
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets and [accepted exports](#accepting-a-smaller-export).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
@@ -637,7 +686,7 @@ file_targets:
 
 The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
 
-For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left on its own, active students would drop by more than the 5% limit.
+For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left without being marked as graduated, active students would drop by more than the 5% limit.
 
 ### Testing with Active Directory
 

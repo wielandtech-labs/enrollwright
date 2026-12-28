@@ -1,0 +1,92 @@
+# Enrollwright settings for a PowerSchool district.
+#
+# The PowerSchool preset is EXPERIMENTAL. It follows public documentation and has
+# not been checked against a real export. See docs/sis/powerschool.md.
+#
+# 1. Fill in every setting that has no value. Only your district can decide them.
+# 2. Run: enrollwright config check --config PATH
+#
+# Never put a password or key in this file. Use: enrollwright secrets set NAME
+# Put templates and Windows paths in 'single quotes'.
+# Every setting is described under "Account rules" in docs/SPEC.md.
+
+district:
+  timezone:                    # such as America/Detroit
+
+source:
+  type: mapped-csv
+  preset: powerschool          # knows the columns and codes of the Students table
+  path:                        # the folder with the exports, such as 'D:\enrollwright\incoming'
+  file: 'students*.csv'        # must match exactly one file
+  settle_for: 60s              # how long the file must stay unchanged before it is read
+  after_import:                # delete or archive
+  # archive_path: 'D:\enrollwright\archive'      # needed for archive
+
+  # If the import says that ExitDate is not a date, try another format.
+  # date_format: MM/DD/YYYY
+
+  # An export without any inactive student is rejected, because it probably
+  # leaves them out. Set this only if your district really has none.
+  # allow_no_inactive: true
+
+  # The preset has these columns. To read another one, name it here.
+  # columns:
+  #   student_number: Student_Number
+  #   status: Enroll_Status
+  #   first_name: First_Name
+  #   middle_name: Middle_Name
+  #   last_name: Last_Name
+  #   grade: Grade_Level
+  #   school_code: SchoolID
+  #   exit_date: ExitDate
+  #   exit_reason: ExitCode
+  #   preferred_first_name: Your_Column        # the preset has none
+  #   grad_year: Your_Column                   # the preset has none
+
+  # A code listed here replaces the preset's meaning for that code only.
+  # values:
+  #   status: { '5': inactive }
+  #   grade: { '-3': PK }
+  #   school_code: { '300': High School }      # what .School gives in a template
+  #   exit_reason: { 'G1': graduated }         # by ExitCode, whatever the status
+
+  # Other columns that templates can use, such as {{ .Extra.homeroom }}.
+  # extra:
+  #   homeroom: Home_Room
+
+targets:                       # one or more, such as [active_directory, google]
+
+username:
+  templates:                   # tried in order until one is free, such as:
+    # - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
+    # - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Middle | initial }}{{ .Last | slug | max 10 }}'
+  on_collision: append_number
+  on_name_change: keep         # or flag
+
+email:                         # such as '{{ .Username }}@students.example.org'
+
+password:
+  initial: passphrase          # or a template
+  force_change_from_grade: 3
+
+placement:
+  mode:                        # grade or cohort
+  ou:                          # such as '/Students/{{ .School }}/Grade {{ .Grade }}'
+  managed_ous:                 # such as ['/Students']; other accounts are never touched
+
+# groups:
+#   - name: 'students-{{ .School }}'
+
+lifecycle:
+  inactive_disable_after: 0d
+  graduate_disable_after: 60d
+  missing_imports_before_inactive: 3
+
+rollover:
+  opens: '07-01'
+  closes: '08-31'
+  reset_passwords: false
+
+limits:
+  max_disable_percent: 2
+  max_import_drop_percent: 5

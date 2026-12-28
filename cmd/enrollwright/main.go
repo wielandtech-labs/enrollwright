@@ -16,10 +16,15 @@ Commands:
   audit search                 Show who changed an account, when and why
   audit verify                 Check that nobody edited the audit log
   audit new-key --reason TEXT  Go on after the audit log's key was lost
+  config init --sis powerschool --config PATH
+                               Write a commented settings file to fill in (experimental)
   config check --config PATH   Check a settings file and print every problem
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
   import --config PATH         Read the SIS export and save its students
+  import accept ID --reason TEXT --config PATH
+                               Import an export that was rejected for having too
+                               few active students
   rules test --config PATH --student-number N
                                Show what the templates give for one student
   secrets set NAME             Store a credential for a directory
@@ -48,6 +53,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
+	}
+	if len(args) >= 2 && args[0] == "config" && args[1] == "init" {
+		return configInit(args[2:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(args[1:], stdout, stderr)

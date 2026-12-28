@@ -24,6 +24,9 @@ type Report struct {
 	// import. Import then describes that one.
 	Skipped bool
 	Import  store.Import
+	// LeftOut is how many rows the preset left out, such as historical students.
+	// It is zero if the import was skipped.
+	LeftOut int
 	// Warnings are about students who were imported, but may need a look. There
 	// are none if the import was skipped.
 	Warnings []Problem
@@ -38,7 +41,7 @@ const LooseFiles = "OneRoster files"
 // Run waits for the export to settle, reads it, saves it, and then deletes or
 // archives it. If the export is refused, the error is a *Rejection. The zone
 // says which day it is in the district.
-func Run(ctx context.Context, db *store.Store, src config.Source, zone *time.Location) (Report, error) {
+func Run(ctx context.Context, db *store.Store, src config.Source, zone *time.Location, limit Limit) (Report, error) {
 	var look finder
 	switch src.Type {
 	case config.SourceMapped:
@@ -73,7 +76,7 @@ func Run(ctx context.Context, db *store.Store, src config.Source, zone *time.Loc
 		return Report{}, err
 	}
 	report := Report{File: in.name}
-	if err := save(ctx, db, in, &report); err != nil {
+	if err := save(ctx, db, in, time.Now().In(zone), limit, &report); err != nil {
 		return Report{}, err
 	}
 	report.ClearErr = clearAway(src, files, time.Now())
@@ -85,7 +88,14 @@ type contents struct {
 	name        string
 	fileHash    string
 	mappingHash string // of everything else that decides what the files mean
-	parse       func() ([]core.Student, []Problem, error)
+	parse       func() (parsed, error)
+}
+
+// parsed is what an export says.
+type parsed struct {
+	students []core.Student
+	warnings []Problem
+	leftOut  int
 }
 
 func readMapped(files []exportFile, m *config.Mapping) (contents, error) {
@@ -95,13 +105,13 @@ func readMapped(files []exportFile, m *config.Mapping) (contents, error) {
 		return contents{}, err
 	}
 	mappingHash, err := hashSettings(m)
-	return contents{filepath.Base(f.path), hash(f.data), mappingHash, func() ([]core.Student, []Problem, error) {
-		students, err := Parse(f.data, m)
-		return students, nil, err
+	return contents{filepath.Base(f.path), hash(f.data), mappingHash, func() (parsed, error) {
+		students, leftOut, err := Parse(f.data, m)
+		return parsed{students: students, leftOut: leftOut}, err
 	}}, err
 }
 
-func save(ctx context.Context, db *store.Store, in contents, report *Report) error {
+func save(ctx context.Context, db *store.Store, in contents, today time.Time, limit Limit, report *Report) error {
 	imp := store.Import{
 		Source: in.name, FileHash: in.fileHash, MappingHash: in.mappingHash, ImportedAt: time.Now(),
 	}
@@ -115,12 +125,12 @@ func save(ctx context.Context, db *store.Store, in contents, report *Report) err
 		report.Skipped, report.Import = true, latest
 		return nil
 	}
-	students, warnings, err := in.parse()
+	out, err := in.parse()
 	if err != nil {
 		return err
 	}
-	report.Warnings = warnings
-	report.Import, err = db.SaveImport(ctx, imp, students)
+	report.Warnings, report.LeftOut = out.warnings, out.leftOut
+	report.Import, err = saveWithin(ctx, db, imp, latest, out.students, today, limit)
 	return err
 }
 

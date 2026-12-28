@@ -20,6 +20,8 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
+var fivePercent = Limit{MaxDropPercent: 5}
+
 func mappedColumns() *config.Mapping {
 	m := &config.Mapping{Columns: map[config.Field]string{}, DateLayout: time.DateOnly}
 	for _, f := range []config.Field{
@@ -111,7 +113,7 @@ func generated(t *testing.T, n int) []core.Student {
 
 func mustRun(t *testing.T, db *store.Store, src config.Source) Report {
 	t.Helper()
-	report, err := Run(t.Context(), db, src, time.UTC)
+	report, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,9 +171,6 @@ func TestFaultsAreRejectedAndChangeNothing(t *testing.T) {
 	}{{devdata.FormatMapped, mappedColumns()}, {devdata.FormatPowerSchool, powerSchoolColumns()}} {
 		for _, fault := range devdata.Faults() {
 			t.Run(string(layout.format)+" "+string(fault), func(t *testing.T) {
-				if fault == devdata.FaultHalfMissing {
-					t.Skip("this file is well formed; the limit in issue #16 rejects it")
-				}
 				students := generated(t, 100)
 				src, db := newSource(t, layout.mapping), newDB(t)
 				put(t, src.Path, "students.csv", export(t, students, layout.format, devdata.FaultNone))
@@ -179,7 +178,7 @@ func TestFaultsAreRejectedAndChangeNothing(t *testing.T) {
 				before := snapshotOf(t, db)
 
 				put(t, src.Path, "students.csv", export(t, students, layout.format, fault))
-				_, err := Run(t.Context(), db, src, time.UTC)
+				_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 				_ = rejection(t, err)
 				for _, s := range students {
 					for _, secret := range []string{s.StudentNumber, s.First, s.Last} {
@@ -228,10 +227,20 @@ func TestSampleDistrict(t *testing.T) {
 
 	before := snapshotOf(t, db)
 	sample("91-bad-cut-off.csv")
-	_, err := Run(t.Context(), db, src, time.UTC)
+	_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 	_ = rejection(t, err)
 	if !reflect.DeepEqual(snapshotOf(t, db), before) {
 		t.Error("the cut off file changed the snapshot")
+	}
+
+	// This one is well formed, but only 4 of the 10 active students are left.
+	sample("90-bad-most-students-missing.csv")
+	_, err = Run(t.Context(), db, src, time.UTC, fivePercent)
+	if r := rejection(t, err); !strings.Contains(r.Error(), "from 10 to 4. 6 count toward the limit, which is 5% of 10") {
+		t.Errorf("rejected with %v", r)
+	}
+	if !reflect.DeepEqual(snapshotOf(t, db), before) {
+		t.Error("the file with most students missing changed the snapshot")
 	}
 
 	sample("02-transfers.csv")
@@ -354,7 +363,7 @@ func TestFilesThatStopTheImport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			src, db := newSource(t, testMapping()), newDB(t)
 			tt.setup(t, &src)
-			_, err := Run(t.Context(), db, src, time.UTC)
+			_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}

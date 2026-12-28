@@ -13,6 +13,7 @@ import (
 	"time"
 	_ "time/tzdata" // Windows has no time zone files that Go can read
 	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
 
@@ -85,10 +86,25 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	}
 	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
 
-	placement := root.section("placement", "mode", "ou")
+	placement := root.section("placement", "mode", "ou", "managed_ous")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
 	required(placement, "ou", "a template, such as '/Students/{{ .School }}'", &out.Placement.OU, parseText)
 	c.placementOU(placement, out.Placement, tmpl.Scope{Username: true, Extra: extra})
+	const managed = "a list of one or more OUs, such as ['/Students']"
+	for _, item := range placement.list("managed_ous", managed, true) {
+		if names, ok := value(c, item.node, item.path, "a path such as '/Students'. "+
+			"It can't be a template, or the top level /, which would let Enrollwright touch every account", parseOU); ok {
+			out.Placement.ManagedOUs = append(out.Placement.ManagedOUs, names)
+		}
+	}
+	for i, names := range out.Placement.ManagedOUs {
+		tooLong := func(name string) bool { return utf8.RuneCountInString(name) > 64 }
+		if slices.Contains(out.Targets, TargetAD) && slices.ContainsFunc(names, tooLong) {
+			c.add(placement.fields["managed_ous"].Line, fmt.Sprintf("placement.managed_ous[%d]", i),
+				"an OU name is longer than 64 characters, the limit in AD")
+		}
+	}
+	c.placementManaged(placement, out.Placement)
 
 	for _, item := range root.list("groups", "a list of groups, each with a name", false) {
 		var group Group
@@ -120,7 +136,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 
 	c.rollover(root, out)
 
-	percent := fmt.Sprintf("a number from 0 to %d", maxLimitPercent)
+	percent := fmt.Sprintf("a number from 0 to %d", MaxLimitPercent)
 	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent")
 	optional(limits, "max_disable_percent", percent, &out.Limits.MaxDisablePercent, parsePercent)
 	optional(limits, "max_import_drop_percent", percent, &out.Limits.MaxImportDropPercent, parsePercent)
@@ -160,6 +176,30 @@ func (c *checker) placementOU(s *section, p Placement, scope tmpl.Scope) {
 	if p.Mode == PlacementGrade && t.Uses("GradYear") {
 		c.add(node.Line, path, ".GradYear can't be used with mode: grade; use .Grade, or set mode: cohort")
 	}
+}
+
+// placementManaged reports a placement.ou that can't be inside a managed OU, as
+// far as the text before its first template shows. The guard checks the rest.
+func (c *checker) placementManaged(s *section, p Placement) {
+	node := s.fields["ou"]
+	if node == nil || !strings.HasPrefix(p.OU, "/") || len(p.ManagedOUs) == 0 {
+		return
+	}
+	fixed, _, isTemplate := strings.Cut(p.OU, "{{")
+	names := strings.Split(fixed[1:], "/")
+	if isTemplate {
+		names = names[:len(names)-1] // the last one goes on in the template
+	}
+	for _, managed := range p.ManagedOUs {
+		if len(names) < len(managed) && !isTemplate {
+			continue
+		}
+		n := min(len(names), len(managed))
+		if slices.EqualFunc(names[:n], managed[:n], strings.EqualFold) {
+			return
+		}
+	}
+	c.add(node.Line, s.join("ou"), "not inside any of placement.managed_ous, so every new account would be refused")
 }
 
 func (c *checker) templateError(line int, path string, err error) {
@@ -248,6 +288,20 @@ func parseText(s string) (string, bool) {
 	return s, strings.TrimSpace(s) != "" && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
+// parseOU reads a plain OU path into the names of its OUs.
+func parseOU(s string) ([]string, bool) {
+	if _, ok := parseText(s); !ok || !strings.HasPrefix(s, "/") || strings.Contains(s, "{{") {
+		return nil, false
+	}
+	names := strings.Split(s[1:], "/")
+	for _, name := range names {
+		if name == "" || strings.TrimSpace(name) != name {
+			return nil, false
+		}
+	}
+	return names, true
+}
+
 func parseBool(s string) (value, ok bool) {
 	return s == "true", s == "true" || s == "false"
 }
@@ -312,7 +366,7 @@ func parsePercent(s string) (float64, bool) {
 		return 0, false
 	}
 	n, err := strconv.ParseFloat(s, 64)
-	return n, err == nil && n <= maxLimitPercent
+	return n, err == nil && n <= MaxLimitPercent
 }
 
 func parseMonthDay(s string) (MonthDay, bool) {

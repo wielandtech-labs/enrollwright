@@ -17,32 +17,55 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/guard"
 )
 
-// Parse reads a mapped CSV file. Any error is a *Rejection.
-func Parse(data []byte, m *config.Mapping) ([]core.Student, error) {
+// Parse reads a mapped CSV file. It also returns how many rows the preset left
+// out. Any error is a *Rejection.
+func Parse(data []byte, m *config.Mapping) (students []core.Student, leftOut int, err error) {
 	wanted := slices.Collect(maps.Values(m.Columns))
 	wanted = slices.AppendSeq(wanted, maps.Values(m.Extra))
 
 	p := &parser{mapping: m, seen: map[string]int{}}
-	var students []core.Student
-	if err := p.read(data, wanted, func() { students = append(students, p.student()) }); err != nil {
-		return nil, err
+	if m.Preset != nil {
+		p.sameHeader = m.Preset.SameHeader
 	}
-	if len(p.problems) > 0 {
-		return nil, &Rejection{Problems: p.problems}
+	hasInactive := false
+	err = p.read(data, wanted, func() {
+		if p.skipped() {
+			leftOut++
+			return
+		}
+		s := p.student()
+		hasInactive = hasInactive || s.Status == core.StatusInactive
+		students = append(students, s)
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	if len(students) == 0 {
-		return nil, reject("the file has a header but no students")
+	switch {
+	case len(p.problems) > 0:
+		return nil, 0, &Rejection{Problems: p.problems}
+	case len(students) == 0 && leftOut > 0:
+		return nil, 0, reject("the file has only historical students, which are left out")
+	case len(students) == 0:
+		return nil, 0, reject("the file has a header but no students")
+	case m.Preset != nil && !m.Preset.AllowNoInactive && !hasInactive:
+		return nil, 0, reject("the export has no inactive students, so it probably leaves them out; " +
+			"include them, or set source.allow_no_inactive: true if there really are none")
 	}
-	return students, nil
+	return students, leftOut, nil
 }
 
 // sheet reads one CSV file and collects what is wrong with it.
 type sheet struct {
 	file     string         // named in problems; empty if it is the only one
-	columns  map[string]int // header to position
+	columns  map[string]int // wanted column to position
 	problems []Problem
+
+	// sameHeader gives equal names for headers that mean the same column. If it
+	// is nil, headers must match exactly.
+	sameHeader func(string) string
 
 	row   int
 	cells []string
@@ -56,7 +79,7 @@ func (s *sheet) read(data []byte, wanted []string, each func()) error {
 	if err != nil {
 		return inFile(s.file, err)
 	}
-	rows, columns, err := readHeader(text, wanted)
+	rows, columns, err := readHeader(text, wanted, s.sameHeader)
 	if err != nil {
 		return inFile(s.file, err)
 	}
@@ -166,8 +189,11 @@ func (r *rowReader) next() ([]string, error) {
 // readHeader works out the separator, and where each wanted column is. Its
 // errors name only wanted columns: if the header is missing, the first row
 // holds a student.
-func readHeader(text []byte, wanted []string) (*rowReader, map[string]int, error) {
+func readHeader(text []byte, wanted []string, sameHeader func(string) string) (*rowReader, map[string]int, error) {
 	wanted = slices.Compact(slices.Sorted(slices.Values(wanted)))
+	if sameHeader == nil {
+		sameHeader = func(name string) string { return name }
+	}
 
 	var fewest []Problem
 	for _, separator := range []rune{',', '\t'} {
@@ -180,22 +206,25 @@ func readHeader(text []byte, wanted []string) (*rowReader, map[string]int, error
 			continue
 		}
 		rows.width = len(header)
-		columns := map[string]int{}
+		positions := map[string]int{}
 		repeated := map[string]bool{}
 		for i, name := range header {
-			name = strings.TrimSpace(name)
-			if _, found := columns[name]; found {
+			name = sameHeader(strings.TrimSpace(name))
+			if _, found := positions[name]; found {
 				repeated[name] = true
 			}
-			columns[name] = i
+			positions[name] = i
 		}
+		columns := map[string]int{}
 		var problems []Problem
 		for _, name := range wanted {
-			if _, found := columns[name]; !found {
+			position, found := positions[sameHeader(name)]
+			if !found {
 				problems = append(problems, Problem{"", rows.row, name, "this column is missing from the header"})
-			} else if repeated[name] {
+			} else if repeated[sameHeader(name)] {
 				problems = append(problems, Problem{"", rows.row, name, "this column is in the header more than once"})
 			}
+			columns[name] = position
 		}
 		if len(problems) == 0 {
 			return rows, columns, nil
@@ -213,6 +242,22 @@ type parser struct {
 	seen    map[string]int // student number to row
 }
 
+// skipped reports whether the preset leaves this row out. Nothing else in such a
+// row is checked. The settings can give the status a meaning instead.
+func (p *parser) skipped() bool {
+	preset := p.mapping.Preset
+	if preset == nil || preset.SkipStatus == "" {
+		return false
+	}
+	_, hasMeaning := p.mapping.Statuses[preset.SkipStatus]
+	return !hasMeaning && p.is(config.FieldStatus, preset.SkipStatus)
+}
+
+// is reports whether a field's cell holds exactly this value.
+func (p *parser) is(field config.Field, value string) bool {
+	return strings.TrimSpace(p.cells[p.columns[p.mapping.Columns[field]]]) == value
+}
+
 func (p *parser) student() core.Student {
 	m := p.mapping
 	before := len(p.problems)
@@ -223,7 +268,7 @@ func (p *parser) student() core.Student {
 		Middle:        p.text(config.FieldMiddleName, false),
 		Last:          p.text(config.FieldLastName, true),
 		Preferred:     p.text(config.FieldPreferredName, false),
-		Grade:         translate(p, config.FieldGrade, m.Grades, core.ParseGrade),
+		Grade:         p.grade(),
 		School:        translate(p, config.FieldSchoolCode, m.SchoolCodes, unchanged),
 		GradYear:      p.gradYear(),
 		ExitDate:      p.exitDate(),
@@ -231,6 +276,8 @@ func (p *parser) student() core.Student {
 	}
 	if reason, ok := m.ExitReasons[s.ExitReason]; ok {
 		s.ExitReason = reason
+	} else if s.Status == core.StatusInactive && p.graduated() {
+		s.ExitReason = guard.ExitGraduated
 	}
 	for name, column := range m.Extra {
 		if s.Extra == nil {
@@ -246,6 +293,30 @@ func (p *parser) student() core.Student {
 	}
 	return s
 }
+
+// graduated reports whether the preset's status for graduates is on this row.
+func (p *parser) graduated() bool {
+	preset := p.mapping.Preset
+	return preset != nil && preset.GraduateStatus != "" && p.is(config.FieldStatus, preset.GraduateStatus)
+}
+
+func (p *parser) grade() core.Grade {
+	meanings := p.mapping.Grades
+	if p.graduated() && p.mapping.Preset.GraduateGrade != "" && p.is(config.FieldGrade, p.mapping.Preset.GraduateGrade) {
+		if _, listed := meanings[p.mapping.Preset.GraduateGrade]; !listed {
+			return grade12
+		}
+	}
+	return translate(p, config.FieldGrade, meanings, core.ParseGrade)
+}
+
+var grade12 = func() core.Grade {
+	g, err := core.ParseGrade("12")
+	if err != nil {
+		panic(err) // the text above is fixed
+	}
+	return g
+}()
 
 // text returns the cell for a field, or nothing if the field is not mapped.
 func (p *parser) text(field config.Field, required bool) string {

@@ -70,8 +70,8 @@ func readOneRoster(files []exportFile, o *config.OneRoster, now time.Time) (cont
 		meaning.Today = r.today
 	}
 	settingsHash, err := hashSettings(meaning)
-	return contents{name, hex.EncodeToString(sum.Sum(nil)), settingsHash, func() ([]core.Student, []Problem, error) {
-		return students, r.warnings, nil
+	return contents{name, hex.EncodeToString(sum.Sum(nil)), settingsHash, func() (parsed, error) {
+		return parsed{students: students, warnings: r.warnings}, nil
 	}}, err
 }
 
