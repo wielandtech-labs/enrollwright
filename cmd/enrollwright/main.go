@@ -17,6 +17,8 @@ Commands:
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
   import --config PATH         Read the SIS export and save its students
+  rules test --config PATH --student-number N
+                               Show what the templates give for one student
   secrets set NAME             Store a credential for a directory
   secrets list                 Print the names of the stored credentials
   secrets delete NAME          Remove a stored credential
@@ -46,6 +48,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "rules" {
+		return runRules(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "secrets" {
 		return runSecrets(args[1:], os.Stdin, stdout, stderr)

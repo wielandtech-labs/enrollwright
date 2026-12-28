@@ -118,20 +118,42 @@ func saveImport(ctx context.Context, tx *sql.Tx, imp Import, students []core.Stu
 
 // LatestImport returns the newest import, or false if there is none.
 func (v *View) LatestImport(ctx context.Context) (Import, bool, error) {
+	imp, found, err := v.queryImport(ctx, "ORDER BY id DESC LIMIT 1")
+	if err != nil {
+		return Import{}, false, fmt.Errorf("read the latest import: %w", err)
+	}
+	return imp, found, nil
+}
+
+// Import returns one import by its ID, such as SavedStudent.LastImportID.
+func (v *View) Import(ctx context.Context, id int64) (Import, error) {
+	imp, found, err := v.queryImport(ctx, "WHERE id = ?", id)
+	if err == nil && !found {
+		err = errors.New("it is not in the database")
+	}
+	if err != nil {
+		return Import{}, fmt.Errorf("read import %d: %w", id, err)
+	}
+	return imp, nil
+}
+
+// queryImport returns the import that the end of the query picks, or false if
+// there is none.
+func (v *View) queryImport(ctx context.Context, where string, args ...any) (Import, bool, error) {
 	var imp Import
 	var importedAt string
 	err := v.db.QueryRowContext(ctx, `
 		SELECT id, source, file_hash, mapping_hash, imported_at, student_count, active_count
-		FROM imports ORDER BY id DESC LIMIT 1`).
+		FROM imports `+where, args...).
 		Scan(&imp.ID, &imp.Source, &imp.FileHash, &imp.MappingHash, &importedAt, &imp.StudentCount, &imp.ActiveCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Import{}, false, nil
 	}
 	if err != nil {
-		return Import{}, false, fmt.Errorf("read the latest import: %w", err)
+		return Import{}, false, err
 	}
 	if imp.ImportedAt, err = time.Parse(timeFormat, importedAt); err != nil {
-		return Import{}, false, fmt.Errorf("read the latest import: %w", err)
+		return Import{}, false, err
 	}
 	return imp, true, nil
 }
