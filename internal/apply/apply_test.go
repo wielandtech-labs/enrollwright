@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -52,9 +53,31 @@ type district struct {
 	stop int  // limits.stop_after_failures
 }
 
+// emptyDatabase is a database without rows. Copying it is much faster than
+// making the tables for each test.
+var emptyDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "apply")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "e.db")
+	db, err := store.Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newDistrict(t *testing.T) *district {
 	t.Helper()
 	d := openDistrict(t, t.TempDir())
+	empty, err := emptyDatabase()
+	d.must(err)
+	d.must(os.WriteFile(filepath.Join(d.folder, "e.db"), empty, 0o600))
 	d.write(google, header+
 		"g-1,1,s1,s1@example.org,true,/Students/200,students-200,false,\n"+
 		"g-2,2,s2,s2@example.org,true,/Students/300,students-300,false,\n"+

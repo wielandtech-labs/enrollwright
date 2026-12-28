@@ -18,6 +18,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
 const (
@@ -102,13 +103,29 @@ func TestResumeAfterEveryStep(t *testing.T) {
 					t.Fatalf("step %d: %v\n%s", at, err, out)
 				}
 				crashed++
-				if d.state(id) != planstore.StateApplied { // it can die after the last write
-					d.wantDone(id)
-				}
+				var got []store.TurnedOff
+				d.with(func(in Input) { // once, because opening everything takes most of the time
+					p, err := in.Plans.Get(t.Context(), id)
+					d.must(err)
+					if p.State != planstore.StateApplied { // it can die after the last write
+						r, err := Run(t.Context(), in, id)
+						d.must(err)
+						if !r.Done() || len(r.Skipped) != 0 {
+							t.Errorf("step %d: not all was done: %+v", at, r)
+						}
+						p, err = in.Plans.Get(t.Context(), id)
+						d.must(err)
+					}
+					if p.State != planstore.StateApplied {
+						t.Errorf("step %d: the plan is %s", at, p.State)
+					}
+					got, err = in.DB.TurnedOff(t.Context())
+					d.must(err)
+				})
 				if got, want := d.read(google), clean.read(google); got != want {
 					t.Errorf("step %d: got\n%s\nwant\n%s", at, got, want)
 				}
-				if got := d.turnedOff(); !reflect.DeepEqual(got, off) {
+				if !reflect.DeepEqual(got, off) {
 					t.Errorf("step %d: turned off %+v, want %+v", at, got, off)
 				}
 			}

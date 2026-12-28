@@ -42,7 +42,7 @@ func (d *district) addAD() string {
 	d.t.Helper()
 	path := filepath.Join(d.folder, "ad.csv")
 	write(d.t, path, readFile(d.t, filepath.Join(sampleData, "directory", "empty.csv")))
-	text := readFile(d.t, d.settings)
+	text := strings.ReplaceAll(readFile(d.t, d.settings), "\r\n", "\n") // git may check it out with these
 	for old, new := range map[string]string{
 		"targets: [google]": "targets: [active_directory, google]",
 		"file_targets:\n":   "file_targets:\n  active_directory: '" + path + "'\n",
@@ -236,7 +236,8 @@ func TestTargetCommands(t *testing.T) {
 			}, 2, append(args, "--show-names")...)
 		}
 		// A real directory can't be reached yet.
-		write(t, d.settings, strings.Replace(readFile(t, d.settings), "file_targets:\n  google:", "#", 1))
+		text := strings.ReplaceAll(readFile(t, d.settings), "\r\n", "\n")
+		write(t, d.settings, strings.Replace(text, "file_targets:\n  google:", "#", 1))
 		d.target(2, "enable", "google")
 		d.applyPlan(2, "1")
 	})
