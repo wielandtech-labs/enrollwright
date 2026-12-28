@@ -48,7 +48,7 @@ func TestSaveImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []SavedStudent{{full, first.ID}, {changed, second.ID}}
+	want := []SavedStudent{{Student: full, LastImportID: first.ID, InactiveSince: first.ImportedAt}, {Student: changed, LastImportID: second.ID}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}

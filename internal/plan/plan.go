@@ -34,7 +34,7 @@ const (
 	// role or is managed by another system.
 	ReviewProtectedAccount rules.ReviewKind = "protected_account"
 	// ReviewAccountDisabled means the account of a student who should have one
-	// is off, and Enrollwright did not turn it off.
+	// is off, and Enrollwright may not turn it on.
 	ReviewAccountDisabled rules.ReviewKind = "account_disabled"
 	// ReviewMissingGroup means students should be added to a group that the
 	// target doesn't have. The item has no student number. Don't log its Detail:
@@ -72,6 +72,13 @@ type Input struct {
 	// off, or created turned off, by Enrollwright. Only these are turned on
 	// again. The targets can differ, because staff may have turned off just one.
 	Enable map[config.Target][]string
+	// Returning holds, for each target, the students whose account there was
+	// turned off by Enrollwright, but can't be turned on again yet. It only changes
+	// what the review item says.
+	Returning map[config.Target][]string
+	// CreateOff holds the students whose desired accounts are not enabled, but are
+	// to be created all the same.
+	CreateOff []string
 	// SetPassword holds the students who need a new password. Only accounts
 	// that exist and should be on get one.
 	SetPassword []string
@@ -200,6 +207,8 @@ type planner struct {
 	duplicated map[string]bool // student numbers with two accounts in one target
 	managed    map[string]bool // groups, folded with core.FoldCase
 	enable     map[linkKey]bool
+	returning  map[linkKey]bool
+	createOff  map[string]bool
 	password   map[string]bool
 	reasons    map[string]string
 	ous        map[config.Target]*ouTree // only targets that can create OUs
@@ -218,6 +227,8 @@ func newPlanner(in Input) (*planner, error) {
 		duplicated: map[string]bool{},
 		managed:    map[string]bool{},
 		enable:     map[linkKey]bool{},
+		returning:  map[linkKey]bool{},
+		createOff:  set(in.CreateOff),
 		password:   set(in.SetPassword),
 		reasons:    in.Reasons,
 		ous:        map[config.Target]*ouTree{},
@@ -248,6 +259,9 @@ func newPlanner(in Input) (*planner, error) {
 		}
 		for _, number := range in.Enable[target] {
 			p.enable[linkKey{target, number}] = true
+		}
+		for _, number := range in.Returning[target] {
+			p.returning[linkKey{target, number}] = true
 		}
 		if existing.Capabilities.Supports(core.ChangeCreateOU) {
 			if existing.OUs == nil {
@@ -284,7 +298,7 @@ func newPlanner(in Input) (*planner, error) {
 		seen[key] = true
 		// A disabled student's groups are only a copy of what the account has,
 		// so they are not Enrollwright's to remove.
-		if want.Enabled {
+		if want.Enabled || p.createOff[want.StudentNumber] {
 			for _, name := range want.Groups {
 				p.managed[core.FoldCase(name)] = true
 			}
@@ -343,7 +357,7 @@ func (p *planner) compare(want core.DesiredAccount) {
 	target := config.Target(want.Target)
 	accounts := p.linked[linkKey{target, want.StudentNumber}]
 	if len(accounts) == 0 {
-		if want.Enabled {
+		if want.Enabled || p.createOff[want.StudentNumber] {
 			p.create(target, want)
 		}
 		return
@@ -354,7 +368,7 @@ func (p *planner) compare(want core.DesiredAccount) {
 	e := edit{planner: p, target: target, account: a}
 	switch {
 	case !want.Enabled:
-		if a.Enabled {
+		if a.Enabled && !p.createOff[want.StudentNumber] {
 			e.setEnabled(false)
 		}
 	case core.FoldCase(a.Username) != core.FoldCase(want.Username):
@@ -362,9 +376,12 @@ func (p *planner) compare(want core.DesiredAccount) {
 			"the username of student number %q is not the one on their account in %s, and Enrollwright never renames an account",
 			want.StudentNumber, target)
 	case !a.Enabled && !p.enable[linkKey{target, want.StudentNumber}] && !protected:
-		p.flag(want.StudentNumber, ReviewAccountDisabled,
-			"the account of student number %q in %s is off, but Enrollwright did not turn it off, so it is left as it is",
-			want.StudentNumber, target)
+		why := "but Enrollwright did not turn it off, so it is left as it is"
+		if p.returning[linkKey{target, want.StudentNumber}] {
+			why = "because the student had left. They are back, but need a new password first, so a person has to turn it on"
+		}
+		p.flag(want.StudentNumber, ReviewAccountDisabled, "the account of student number %q in %s is off, %s",
+			want.StudentNumber, target, why)
 	default:
 		e.update(want)
 		e.move(want)
@@ -411,7 +428,7 @@ func (p *planner) create(target config.Target, want core.DesiredAccount) {
 	after := map[string]string{
 		core.KeyStudentNumber: want.StudentNumber,
 		core.KeyUsername:      want.Username,
-		core.KeyEnabled:       "true",
+		core.KeyEnabled:       strconv.FormatBool(want.Enabled),
 		core.KeyPlacement:     p.needOU(target, want.Placement),
 	}
 	if want.Email != "" {
@@ -423,7 +440,11 @@ func (p *planner) create(target config.Target, want core.DesiredAccount) {
 		}
 	}
 	e := edit{planner: p, target: target, account: core.Account{StudentNumber: want.StudentNumber}}
-	e.add(core.ChangeCreate, nil, after, fmt.Sprintf("The student has no account in %s.", target))
+	reason := fmt.Sprintf("The student has no account in %s.", target)
+	if !want.Enabled {
+		reason = fmt.Sprintf("The student is pre-enrolled and has no account in %s, so one is created that is turned off.", target)
+	}
+	e.add(core.ChangeCreate, nil, after, reason)
 	e.groups(want)
 	p.steps = append(p.steps, p.checkGroups(target, e.steps)...)
 }

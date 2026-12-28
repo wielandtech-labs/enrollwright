@@ -152,6 +152,7 @@ func TestAllowedValues(t *testing.T) {
 		{"0 days", "lifecycle: {graduate_disable_after: 0d}", func(s *Settings) bool { return s.Lifecycle.GraduateDisableAfter == 0 }},
 		{"many days", "lifecycle: {inactive_disable_after: 9999d}", func(s *Settings) bool { return s.Lifecycle.InactiveDisableAfter == 9999 }},
 		{"1 import", "lifecycle: {missing_imports_before_inactive: 1}", func(s *Settings) bool { return s.Lifecycle.MissingImportsBeforeInactive == 1 }},
+		{"pre-enrolled", "lifecycle: {create_pre_enrolled: true}", func(s *Settings) bool { return s.Lifecycle.CreatePreEnrolled }},
 		{"date without quotes", "rollover: {opens: 06-15}", func(s *Settings) bool { return s.Rollover.Opens == MonthDay{time.June, 15} }},
 		{"reset passwords", "rollover: {reset_passwords: true}", func(s *Settings) bool { return s.Rollover.ResetPasswords }},
 		{"highest limit", "limits: {max_disable_percent: 25}", func(s *Settings) bool { return s.Limits.MaxDisablePercent == 25 }},

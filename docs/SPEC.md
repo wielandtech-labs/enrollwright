@@ -106,7 +106,7 @@ These review items come from comparing with the directory. Those under [Username
 | Review item | Meaning |
 | --- | --- |
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
-| `account_disabled` | The student should have an active account, but someone else turned it off |
+| `account_disabled` | The student should have an active account, but it is off, and Enrollwright may not turn it on. Someone else turned it off, or the student came back and needs a new password first |
 | `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported if the student has an AD account that Enrollwright manages |
 | `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
@@ -121,8 +121,8 @@ These review items come from comparing with the directory. Those under [Username
 - **Files:** `--format json --out FILE` or `--format csv --out FILE` also writes every change to a file. It never replaces one. In a CSV file, a cell that a spreadsheet could run as a formula starts with `'`.
 - **Names:** the output has student numbers. Usernames, email addresses and name fields are named, but their values are left out. OUs and groups are shown, unless a template for them uses a name, the username or an extra column. The OU that an account is in now is shown as the directory has it. `--show-names` shows everything and prints a privacy reminder.
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
-- **Who is disabled:** an inactive student once `lifecycle.inactive_disable_after` has passed since the exit date, and one with the exit reason `graduated` once `lifecycle.graduate_disable_after` has. Without an exit date, a student is due at once if the delay is `0d`, and otherwise is listed as waiting. An active student who is missing from the last import is only reported. One who was last seen as inactive stays inactive.
-- **Not covered yet:** counting missing imports, holds, the grade 12 rule for graduates, turning returning students’ accounts on again, and holding back grade moves during the rollover window. Later releases add these.
+- **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
+- **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, the holding OU, and holding back grade moves during the rollover window. Later releases add these.
 - **Targets:** Entra can be [a real tenant](setup/entra.md), whose certificate is in the secrets folder. For now, every other target needs a CSV file under [`file_targets`](#testing-with-flat-files), or it is refused before anything is imported.
 
 | Exit code | Meaning |
@@ -185,6 +185,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 3. The changes are made in order, each with two events in the audit log. What was made is saved after each change.
 
 - **Targets that are off** are left out, and the plan ends as `partial`. Turn them on and apply the plan again for the rest.
+- **Holds** are read again. If a student was put on [hold](#account-lifecycle) after the plan was made, the disable is left out, and the plan ends as `partial`. The rest of the plan and its approval stay valid.
 - **When a change fails,** the later changes to the same account are left out. Everything else goes on, including changes for the same student in other targets. If an OU can’t be created, the accounts that need it are left out too.
 - **If an account changed after the plan was made,** its change is not made. Applying the plan again doesn’t help, so make a new plan.
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
@@ -192,7 +193,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
 - **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
-- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. If a person had already turned the account off, it isn’t one of them.
+- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. The ones that were created turned off are turned on already, once the student is active. If a person had already turned the account off, it isn’t one of them.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
 
 The output uses student numbers and gives reasons in Enrollwright’s own words. `--show-names` adds the directory’s own error messages, which can contain names.
@@ -301,6 +302,7 @@ lifecycle:
   inactive_disable_after: 0d
   graduate_disable_after: 60d
   missing_imports_before_inactive: 3
+  create_pre_enrolled: false
 rollover:
   opens: '07-01'
   closes: '08-31'
@@ -347,7 +349,8 @@ limits:
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
 | `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
-| `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
+| `lifecycle.missing_imports_before_inactive` | `3` | 1 or more. See [Account lifecycle](#account-lifecycle) |
+| `lifecycle.create_pre_enrolled` | `false` | `true` or `false` |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
 | `rollover.reset_passwords` | `false` | `true` or `false` |
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
@@ -546,7 +549,28 @@ The SIS status decides what happens; the district’s rules decide when.
 
 A student counts as a graduate if the SIS says so, as PowerSchool does with status 3. If the export does not say, a student who was last seen in grade 12 and leaves between May 1 and the end of rollover counts too. Districts can change those dates.
 
-Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery. Holds need a reason and an end date.
+**When a disable is due.** Days follow `district.timezone`, and each run works the dates out again from the saved students and the current settings. A changed delay therefore counts from the next run, and a disable that came due while Enrollwright was off is in the next plan.
+
+- **Inactive:** `lifecycle.inactive_disable_after` counts from the exit date. If there is none, it counts from the first import that showed the student as inactive. A student who goes missing after that stays inactive.
+- **Exit reason `graduated`:** `lifecycle.graduate_disable_after` counts from the exit date. Without one, the student is listed as waiting, unless the delay is `0d`.
+- **Exit date of an active student:** it has no effect.
+- **Missing:** a student counts as inactive after `lifecycle.missing_imports_before_inactive` imports without them, from the day of the last of these. At most one import a day counts, and never the same file twice, so trying an export several times in an afternoon doesn’t use up the wait. An export that never changes adds nothing to the count. Rejected exports don’t count. If the student appears again, the count starts over.
+- **Missing seniors:** until the grade 12 rule above is built, a student last seen in grade 12 who goes missing between May 1 and the end of the rollover window is only reported.
+- **Active again:** the pending disable is gone.
+
+**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run turns the account on, because it was never in use. If staff turned it on and off again in between, Enrollwright can’t tell. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
+
+**Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
+
+| Command | What it does |
+| --- | --- |
+| `hold add STUDENT_NUMBER --until DATE --reason TEXT` | Keeps the student’s accounts from being disabled through that day, at most a year from now |
+| `hold list` | Lists the holds that have not ended |
+| `hold remove STUDENT_NUMBER --reason TEXT` | Ends a hold now |
+
+All three take `--config`, `--db` and `--secrets`. A student has one hold at a time. A hold only stops a disable and never turns an account on. The [audit log](#audit-log) records who added or removed it, and why.
+
+**Not built yet.** Accounts are disabled where they are. The holding OU comes with turning on the accounts of returning students. Until then, a returning student whose account is off is a review item, and a person turns it on.
 
 ## Year rollover
 
