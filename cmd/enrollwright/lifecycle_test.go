@@ -34,7 +34,8 @@ func newSchool(t *testing.T, lifecycle string) *school {
 	s := &school{district: newDistrict(t, "empty.csv"), rows: map[string]string{}}
 	// Usernames without a graduation year, so that no run needs to be told the
 	// school year.
-	for line := range strings.Lines(readFile(t, s.settings)) {
+	text := strings.ReplaceAll(readFile(t, s.settings), "\r\n", "\n") // git may check it out with these
+	for line := range strings.Lines(text) {
 		if !strings.Contains(line, ".GradYear") {
 			s.base += line
 		}

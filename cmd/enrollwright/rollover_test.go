@@ -43,6 +43,15 @@ func (d *district) rollover(wantCode int, texts ...string) {
 	d.wantOutput(texts...)
 }
 
+// change edits the settings. SetLifecycle writes them.
+func (s *school) change(old, new string) {
+	s.t.Helper()
+	if strings.Count(s.base, old) != 1 {
+		s.t.Fatalf("the settings don't have %q once", old)
+	}
+	s.base = strings.Replace(s.base, old, new, 1)
+}
+
 // moveUp puts everyone in the next grade and school.
 func (s *school) moveUp() {
 	for number, row := range s.rows {
@@ -72,10 +81,10 @@ func (s *school) row(number string) string {
 func TestRolloverHoldsGradeChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
-		s.base = strings.Replace(s.base, "groups:\n", `fields: {department: 'Grade {{ .Grade }}', title: '{{ .Last }}'}
+		s.change("groups:\n", `fields: {department: 'Grade {{ .Grade }}', title: '{{ .Last }}'}
 groups:
   - name: 'family-{{ .Last }}'
-`, 1)
+`)
 		s.setLifecycle("")
 		s.start()
 		s.rollover(0, "Rollover of 2026: closed", "There is nothing to do.")
@@ -217,7 +226,7 @@ func TestRolloverSchoolYear(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
 		s.schoolYear = ""
-		s.base = strings.Replace(s.base, "s{{ .StudentNumber }}", "{{ .GradYear }}{{ .StudentNumber }}", 1)
+		s.change("s{{ .StudentNumber }}", "{{ .GradYear }}{{ .StudentNumber }}")
 		s.setLifecycle("")
 		s.start()
 		s.moveUp()
@@ -248,8 +257,8 @@ func TestRolloverCohort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
 		s.schoolYear = ""
-		s.base = strings.Replace(s.base, "mode: grade", "mode: cohort", 1)
-		s.base = strings.Replace(s.base, "/Students/{{ .School }}/Grade {{ .Grade }}", "/Students/Class of {{ .GradYear }}", 1)
+		s.change("mode: grade", "mode: cohort")
+		s.change("/Students/{{ .School }}/Grade {{ .Grade }}", "/Students/Class of {{ .GradYear }}")
 		s.setLifecycle("")
 		s.start()
 		sleepUntil(2027, time.July, 6)
