@@ -14,7 +14,7 @@ COMMIT  := $(shell git rev-parse HEAD 2>/dev/null)
 DATE    := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses
+.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses ad-up ad-down test-ad
 
 check: fmt-check license-lines vet lint test vuln
 
@@ -64,3 +64,17 @@ licenses:
 	GOBIN="$(CURDIR)/bin" go install github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
 	GOOS=linux GOARCH=amd64 bin/go-licenses check --include_tests --allowed_licenses=$(ALLOWED_LICENSES) ./...
 	GOOS=windows GOARCH=amd64 bin/go-licenses check --include_tests --allowed_licenses=$(ALLOWED_LICENSES) ./...
+
+# A throwaway Active Directory domain in a container. ad-up replaces any earlier
+# one. test-ad fails, instead of skipping, if there isn't one.
+ad-up:
+	scripts/ad-up.sh
+
+ad-down:
+	scripts/ad-down.sh
+
+# Set ENROLLWRIGHT_AD_TEST to the full path of a settings file to test another
+# domain, such as the one in docs/dev/windows-ad.md.
+test-ad: export ENROLLWRIGHT_AD_TEST ?= $(CURDIR)/.ad-test/settings.json
+test-ad:
+	go test -count=1 -v ./internal/connector/ad/...

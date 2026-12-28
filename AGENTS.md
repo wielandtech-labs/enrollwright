@@ -24,7 +24,9 @@ Enrollwright creates, updates and disables student accounts from a school distri
 ```sh
 make check      # format, vet, lint, test, vulnerability scan
 go test ./...   # tests only; use this on Windows
-make test-ad    # needs containers; available after issue #25
+make ad-up      # start a throwaway Active Directory domain; needs Docker
+make test-ad    # tests against that domain
+make ad-down    # remove it
 ```
 
 ## Testing
