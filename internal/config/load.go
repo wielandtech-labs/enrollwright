@@ -50,7 +50,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "entra")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -147,6 +147,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 		})
 
 	c.dashboard(root, out)
+	c.entra(root, out) // after targets, placement and groups
 }
 
 // template reports every mistake in a template that has been read. An empty one

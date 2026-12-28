@@ -456,7 +456,7 @@ func TestReadersCannotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -348,6 +348,10 @@ func (b *builder) enable(s core.Student, username AssignedUsername) *draft {
 			d.held = true
 			continue
 		}
+		if target == config.TargetEntra {
+			// These names come from the settings or were checked above.
+			want.Placement, _ = Placement(target, b.settings.EntraPlacement(shared.ous))
+		}
 		if !b.canUseNames(d, want, exists, account.Email) {
 			d.held = true
 			continue

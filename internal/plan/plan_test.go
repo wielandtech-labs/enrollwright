@@ -304,6 +304,9 @@ func TestSyncedEntraAccount(t *testing.T) {
 	none.Accounts = nil
 	in.Existing[config.TargetAD] = none
 	expect(t, mustMake(t, in), nil, []string{"1:protected_account"})
+	if detail := mustMake(t, in).Review[0].Detail; !strings.Contains(detail, "synced from Active Directory") || !strings.Contains(detail, "active_directory target") {
+		t.Errorf("detail = %q", detail)
+	}
 
 	// AD does not sync to Google.
 	in.Existing[config.TargetAD] = Existing{Accounts: []core.Account{matching("1")}, OUs: []string{}, Capabilities: all}

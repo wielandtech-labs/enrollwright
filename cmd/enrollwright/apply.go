@@ -17,6 +17,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/entra"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
@@ -142,7 +143,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	if err != nil {
 		return nil, nil, err
 	}
-	connectors, closeAll, err := openConnectors(settings, enabled)
+	connectors, closeAll, err := openConnectors(settings, enabled, opts.secrets)
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return nil, nil, err
@@ -163,7 +164,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 
 // openConnectors opens the targets that are turned on, for writing. CloseAll must
 // be called even if there is an error.
-func openConnectors(settings *config.Settings, enabled []store.EnabledTarget) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
+func openConnectors(settings *config.Settings, enabled []store.EnabledTarget, secretsFolder string) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
 	connectors = map[config.Target]core.Connector{}
 	var open []io.Closer
 	closeAll = func() error {
@@ -173,7 +174,7 @@ func openConnectors(settings *config.Settings, enabled []store.EnabledTarget) (c
 		}
 		return err
 	}
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, secretsFolder)
 	if err != nil {
 		return nil, closeAll, err
 	}
@@ -186,7 +187,18 @@ func openConnectors(settings *config.Settings, enabled []store.EnabledTarget) (c
 		if !on[target] {
 			continue
 		}
-		dir, err := file.Open(string(target), settings.FileTargets[target]) // openReaders refuses the others
+		path, isFile := settings.FileTargets[target]
+		if !isFile { // openReaders refuses every other target but Entra
+			opts, err := entraOptions(settings, secretsFolder)
+			if err != nil {
+				return nil, closeAll, err
+			}
+			if connectors[target], err = entra.Open(opts); err != nil {
+				return nil, closeAll, err
+			}
+			continue
+		}
+		dir, err := file.Open(string(target), path)
 		if err != nil {
 			return nil, closeAll, err
 		}

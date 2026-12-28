@@ -28,6 +28,9 @@ type Settings struct {
 	Rollover  Rollover
 	Limits    Limits
 	Dashboard *Dashboard // nil if the settings have none
+	// Entra is nil if the settings have no such section. Leaving it out of the
+	// JSON then keeps the hash as it was before there was one.
+	Entra *Entra `json:",omitempty"`
 
 	// AllowADAndEntra permits writing to both AD and Entra, for a district
 	// where some students exist only in the cloud.

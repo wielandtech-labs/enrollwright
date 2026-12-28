@@ -42,6 +42,7 @@ PowerSchool comes first. Any SIS that exports OneRoster files, or a CSV with a c
 The proposed schedule aims for a read-only rehearsal of a real rollover on July 1, 2027, and version 1.0 that October.
 
 - [Quickstart: preview a made-up district](docs/quickstart.md)
+- [Set up Microsoft Entra ID](docs/setup/entra.md)
 - [Spec and roadmap](docs/SPEC.md)
 - [Milestones](https://github.com/wielandtech-labs/enrollwright/milestones)
 - [Issues ready to pick up](https://github.com/wielandtech-labs/enrollwright/issues?q=is%3Aopen+label%3Aagent-ready)

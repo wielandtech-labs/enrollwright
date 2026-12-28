@@ -25,6 +25,8 @@ Commands:
   list          Show which targets may be changed
   enable NAME   Let "apply" change a target. Look at some previews first
   disable NAME  Stop "apply" from changing a target
+  check NAME    Sign in to a real directory and list missing permissions and
+                roles. It changes nothing, and it doesn't need the database
 
 Every target starts turned off. A target that was a CSV file when it was turned on
 must be turned on again once it is a real directory. The audit log records who
@@ -32,10 +34,11 @@ turned a target on or off.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH  The folder with the audit key (default "` + defaultSecrets + `" in the
-                  current folder)
+  --secrets PATH  The folder with the audit key and the credentials of the
+                  directories (default "` + defaultSecrets + `" in the current folder)
 
-Exit codes: 0 done, 2 the settings or arguments were rejected, 1 any other error.
+Exit codes: 0 done, 2 the settings or arguments were rejected, 1 any other error,
+such as a problem that "check" found.
 `
 
 // The events in the audit log for turning a target on or off.
@@ -56,7 +59,7 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		_, _ = fmt.Fprint(stderr, targetUsage)
 		return 2
 	}
-	if len(args) == 0 || !slices.Contains([]string{"list", "enable", "disable"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"list", "enable", "disable", "check"}, args[0]) {
 		return wrongUsage("")
 	}
 	command := args[0]
@@ -90,13 +93,17 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return failed(err)
 	}
 	if command == "list" {
-		err = targetList(ctx, settings, *database, stdout)
+		err = targetList(ctx, settings, *database, *folder, stdout)
 	} else {
 		target := config.Target(others[0])
 		if !slices.Contains(settings.Targets, target) {
 			return wrongUsage(fmt.Sprintf("%q is not one of the targets in the settings", others[0]))
 		}
-		err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
+		if command == "check" {
+			err = targetCheck(ctx, settings, *folder, target, stdout)
+		} else {
+			err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
+		}
 	}
 	if err != nil {
 		return failed(err)
@@ -104,7 +111,50 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 0
 }
 
-func targetList(ctx context.Context, settings *config.Settings, database string, stdout io.Writer) (err error) {
+// errCheckFailed means that "target check" printed at least one problem.
+var errCheckFailed = errors.New("the check found problems")
+
+// accessChecker is a connection to a directory that can say what it may do there.
+type accessChecker interface {
+	// CheckAccess changes nothing. Problems must be fixed before a run, and notes
+	// are for a person to consider.
+	CheckAccess(ctx context.Context) (notes, problems []string, err error)
+}
+
+func targetCheck(ctx context.Context, settings *config.Settings, folder string, target config.Target, stdout io.Writer) error {
+	reader, err := openReader(settings, target, folder)
+	if err != nil {
+		return err
+	}
+	checker, ok := reader.(accessChecker)
+	if !ok {
+		_, err := fmt.Fprintf(stdout, "%s has no permissions to check.\n", reader.Name())
+		return err
+	}
+	notes, problems, err := checker.CheckAccess(ctx)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", reader.Name(), err)
+	}
+	text := reader.Name() + "\n"
+	for _, note := range notes {
+		text += "  " + note + "\n"
+	}
+	if len(problems) == 0 {
+		text += "No problems found. Nothing was changed.\n"
+	}
+	for _, problem := range problems {
+		text += "  Problem: " + problem + "\n"
+	}
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return errCheckFailed
+	}
+	return nil
+}
+
+func targetList(ctx context.Context, settings *config.Settings, database, folder string, stdout io.Writer) (err error) {
 	view, err := store.OpenReadOnly(ctx, database)
 	if err != nil {
 		return err
@@ -114,7 +164,7 @@ func targetList(ctx context.Context, settings *config.Settings, database string,
 	if err != nil {
 		return err
 	}
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, folder)
 	if err != nil {
 		return err
 	}
@@ -154,7 +204,7 @@ func targetSwitch(ctx context.Context, settings *config.Settings, database, fold
 	save := func() error { return db.DisableTarget(ctx, string(target)) }
 	done := fmt.Sprintf("Turned off %s. \"enrollwright apply\" no longer changes it.", target)
 	if on {
-		readers, err := openReaders(settings)
+		readers, err := openReaders(settings, folder)
 		if err != nil {
 			return err
 		}

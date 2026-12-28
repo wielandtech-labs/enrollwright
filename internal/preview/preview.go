@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
@@ -20,6 +23,20 @@ import (
 
 // ErrNoStudents means nothing has ever been imported.
 var ErrNoStudents = errors.New("no students have been imported into this database yet")
+
+// ErrGroups means that the settings name a group that must not or can't be
+// changed. It is the same for every student, so there is no preview until a
+// person changes the settings or the group.
+var ErrGroups = errors.New("the settings use groups that Enrollwright can't change")
+
+// GroupChecker is implemented by a Reader whose target has groups that only
+// something else may change, such as a rule in the directory.
+type GroupChecker interface {
+	// CheckGroups returns why students can't be put in these groups, by name. It
+	// may add groups that the target itself needs. It leaves out a group that
+	// doesn't exist, because a plan reports that.
+	CheckGroups(ctx context.Context, names []string) (map[string]string, error)
+}
 
 // Input is what a preview is made from.
 type Input struct {
@@ -136,6 +153,9 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		return nil, err
 	}
 	p.Usernames = desired.Usernames
+	if err := checkGroups(ctx, in, desired.Accounts); err != nil {
+		return nil, err
+	}
 	groups, err := rules.GroupNames(in.Settings, everyone, usernames, want.Today, want.SchoolYearEnd)
 	if err != nil {
 		return nil, err
@@ -206,6 +226,45 @@ func (p *Preview) read(ctx context.Context, in Input) (map[config.Target]plan.Ex
 		existing[target], accounts[target] = e, e.Accounts
 	}
 	return existing, accounts, nil
+}
+
+// checkGroups fails with ErrGroups if students should be in a group that a target
+// can't change.
+func checkGroups(ctx context.Context, in Input, accounts []core.DesiredAccount) error {
+	shown, err := shownKeys(in.Settings, false)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, target := range in.Settings.Targets {
+		checker, ok := in.Readers[target].(GroupChecker)
+		if !ok {
+			continue
+		}
+		var names []string
+		for _, a := range accounts {
+			if a.Target == string(target) {
+				names = append(names, a.Groups...)
+			}
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		found, err := checker.CheckGroups(ctx, names)
+		if err != nil {
+			return err
+		}
+		for _, name := range slices.Sorted(maps.Keys(found)) {
+			label := strconv.Quote(name)
+			if slices.Contains(names, name) && !shown(core.KeyGroup) {
+				label = "a group whose name can contain a student's name"
+			}
+			problems = append(problems, fmt.Sprintf("%s in %s: %s", label, in.Readers[target].Name(), found[name]))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w:\n  %s", ErrGroups, strings.Join(slices.Compact(problems), "\n  "))
 }
 
 // ReadTarget lists what a target holds now.
