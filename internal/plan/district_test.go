@@ -414,7 +414,13 @@ func TestSameInputSamePlan(t *testing.T) {
 		}
 		in.Existing[target] = existing
 	}
-	first, err := json.Marshal(mustMake(t, in))
+	// One target has some of the groups, and one of them in two spellings.
+	setGroups(in, config.TargetGoogle, []string{"grade-1", "Grade-1", "GRADE-2", "students-100", "chess", "staff"})
+	made := mustMake(t, in)
+	if !slices.ContainsFunc(made.Review, func(r rules.ReviewItem) bool { return r.Kind == ReviewMissingGroup }) {
+		t.Fatal("no group is missing, so the test shows less")
+	}
+	first, err := json.Marshal(made)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +432,7 @@ func TestSameInputSamePlan(t *testing.T) {
 		for _, existing := range in.Existing {
 			shuffle(rng, existing.Accounts)
 			shuffle(rng, existing.OUs)
+			shuffle(rng, existing.Groups)
 			for _, a := range existing.Accounts {
 				shuffle(rng, a.Groups)
 			}

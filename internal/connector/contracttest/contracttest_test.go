@@ -100,6 +100,21 @@ func (b brokenOUs) ListOUs(ctx context.Context) ([]string, error) {
 	return b.list(ous, accounts), err
 }
 
+// brokenGroups is a broken connector that can list groups.
+type brokenGroups struct {
+	broken
+	list func(groups []string, accounts []core.Account) []string
+}
+
+func (b brokenGroups) ListGroups(ctx context.Context) ([]string, error) {
+	groups, err := b.Connector.(core.GroupLister).ListGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := b.Connector.List(ctx)
+	return b.list(groups, accounts), err
+}
+
 func sameOUs(ous []string, _ []core.Account) []string { return ous }
 
 // pretend reports success for one kind of change without making it.
@@ -205,6 +220,33 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 			return a, err
 		}}, sameOUs, "OUs"},
 	}
+	groupTests := []struct {
+		name string
+		list func([]string, []core.Account) []string
+	}{
+		{"leaves out groups with no members", func(groups []string, accounts []core.Account) []string {
+			return slices.DeleteFunc(groups, func(name string) bool {
+				return !slices.ContainsFunc(accounts, func(a core.Account) bool { return slices.Contains(a.Groups, name) })
+			})
+		}},
+		{"leaves out groups with members", func(groups []string, accounts []core.Account) []string {
+			return slices.DeleteFunc(groups, func(name string) bool {
+				return slices.ContainsFunc(accounts, func(a core.Account) bool { return slices.Contains(a.Groups, name) })
+			})
+		}},
+		{"lists only the first page of groups", func(groups []string, _ []core.Account) []string {
+			return groups[:3]
+		}},
+		{"lists a group twice", func(groups []string, _ []core.Account) []string {
+			return append(groups, groups[len(groups)-1])
+		}},
+		{"names groups in another form", func(groups []string, _ []core.Account) []string {
+			for i := range groups {
+				groups[i] += "@example.org"
+			}
+			return groups
+		}},
+	}
 	covered := map[string]bool{}
 	expectCaught := func(t *testing.T, tg Target, caughtBy string) {
 		t.Helper()
@@ -237,6 +279,14 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 				tg.Connector = brokenOUs{tt.broken, tt.list}
 			}
 			expectCaught(t, tg, tt.caughtBy)
+		})
+	}
+	for _, tt := range groupTests {
+		covered["group list"] = true
+		t.Run(tt.name, func(t *testing.T) {
+			tg := openMemory(t)
+			tg.Connector = brokenGroups{broken{Connector: tg.Connector}, tt.list}
+			expectCaught(t, tg, "group list")
 		})
 	}
 	for _, tc := range cases {
@@ -332,6 +382,53 @@ func TestFileHasNoOUs(t *testing.T) {
 	}
 	if err := testOUs(t.Context(), tg); !errors.Is(err, errSkipped) {
 		t.Errorf("got %v, want a skip", err)
+	}
+}
+
+// Its file has nowhere to keep a group with no members.
+func TestFileCannotListGroups(t *testing.T) {
+	tg := openFile(t)
+	if _, ok := tg.Connector.(core.GroupLister); ok {
+		t.Error("the file lists groups")
+	}
+	if err := testGroupList(t.Context(), tg); !errors.Is(err, errSkipped) {
+		t.Errorf("got %v, want a skip", err)
+	}
+}
+
+// Each wrapper offers exactly the lists of the connector inside.
+func TestFaultyListsWhatTheConnectorDoes(t *testing.T) {
+	memory := openMemory(t).Connector
+	plain := broken{Connector: memory}
+	keep := func(list []string, _ []core.Account) []string { return list }
+	tests := []struct {
+		name        string
+		conn        core.Connector
+		ous, groups bool
+	}{
+		{"neither", plain, false, false},
+		{"OUs", brokenOUs{plain, keep}, true, false},
+		{"groups", brokenGroups{plain, keep}, false, true},
+		{"both", memory, true, true},
+	}
+	for _, tt := range tests {
+		conn := NewFaulty(tt.conn)
+		ous, hasOUs := conn.(core.OULister)
+		groups, hasGroups := conn.(core.GroupLister)
+		if hasOUs != tt.ous || hasGroups != tt.groups {
+			t.Errorf("%s: lists OUs %t and groups %t", tt.name, hasOUs, hasGroups)
+			continue
+		}
+		if hasOUs {
+			if list, err := ous.ListOUs(t.Context()); err != nil || !slices.Contains(list, "/Students/A") {
+				t.Errorf("%s: got OUs %q, %v", tt.name, list, err)
+			}
+		}
+		if hasGroups {
+			if list, err := groups.ListGroups(t.Context()); err != nil || !slices.Contains(list, "group-a") {
+				t.Errorf("%s: got groups %q, %v", tt.name, list, err)
+			}
+		}
 	}
 }
 
