@@ -113,7 +113,7 @@ These review items come from comparing with the directory. Those under [Username
 
 ### Preview command
 
-`enrollwright preview --config PATH [--db PATH]` shows what a run would change now. It imports the export, applies the rules, makes a plan and checks it. The code that does this can’t write to a directory, so no account changes. A preview doesn’t save the usernames it proposes either.
+`enrollwright preview --config PATH [--db PATH] [--secrets PATH]` shows what a run would change now. It imports the export, applies the rules, makes a plan and checks it. The code that does this can’t write to a directory, so no account changes. A preview doesn’t save the usernames it proposes either.
 
 - **Import:** the export is imported as `enrollwright import` does it, so the students are saved and the file is deleted or archived. If there is no new export, the preview uses the last import and says when that was. A rejected export stops the preview. `--create-db` is for the first import.
 - **Summary:** the number of changes of each kind for each target and school, the review items, the limits that the plan is over, how many students have accounts due to be disabled later, and how many active students are missing from the last import. `--details` lists each of them.
@@ -122,7 +122,8 @@ These review items come from comparing with the directory. Those under [Username
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
 - **Who is disabled:** an inactive student once `lifecycle.inactive_disable_after` has passed since the exit date, and one with the exit reason `graduated` once `lifecycle.graduate_disable_after` has. Without an exit date, a student is due at once if the delay is `0d`, and otherwise is listed as waiting. An active student who is missing from the last import is only reported. One who was last seen as inactive stays inactive.
 - **Not covered yet:** counting missing imports, holds, the grade 12 rule for graduates, turning returning students’ accounts on again, and holding back grade moves during the rollover window. Later releases add these.
-- **Targets:** for now, every target needs a CSV file under [`file_targets`](#testing-with-flat-files). A real directory is refused before anything is imported.
+- **Targets:** Active Directory, once it is [set up](setup/active-directory.md), and CSV files under [`file_targets`](#testing-with-flat-files). Entra and Google can’t be connected yet, and are refused before anything is imported. `--secrets` is needed only for a real directory.
+- **Domain controller:** a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -175,7 +176,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 
 `enrollwright apply PLAN_ID --config PATH [--db PATH] [--secrets PATH]` carries out a plan that is `ready` or `approved`. For one that is `applying` or `partial`, it goes on with what is left.
 
-**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. All three take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory.
+**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. `target check NAME` connects to a target and reads it, without changing anything, to test the settings. All four take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory.
 
 1. The plan must still be [usable](#saved-plans). If every target with changes left is off, nothing happens.
 2. The [limits and refusals](#limits-on-every-run) are checked again, with the accounts as they are now. If the changes need approval and the plan has none, nothing is changed and the plan stays as it was. Make a new plan and approve that one.
@@ -187,7 +188,9 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
 - **Many failures:** the run stops after `limits.stop_after_failures` failed changes in a row, whatever the reason. Changes that are only left out don’t count.
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
+- **Active Directory:** a plan is applied on the domain controller that it was read from, because the others get changes only after a delay. The plan saves the controller’s name and the ID of its database. If the settings name another controller, or the database was restored from a backup, the plan no longer fits. If the controller can’t be reached, that is a temporary error, and no other one is used. `plan create` also stays with the controller of the last plan, and stops if it can’t be reached.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
+- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
 - **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
 - **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. If a person had already turned the account off, it isn’t one of them.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
@@ -278,6 +281,9 @@ source:
   after_import: archive        # or delete
   archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
+active_directory:
+  domain: ad.example.org
+  user: enrollwright@ad.example.org
 username:
   templates:                   # tried in order until one is free
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
@@ -326,6 +332,9 @@ limits:
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
+| `active_directory.domain`, `active_directory.user` | Needed to connect to AD | The domain’s DNS name, and the service account as `name@domain`. See [Set up Active Directory](setup/active-directory.md) |
+| `active_directory.controller` | Found through DNS | The full name of one domain controller, without a port. The connection is always LDAPS, on port 636 |
+| `active_directory.ca_file` | The certificates that the operating system trusts | A PEM file with the certificate of the authority that issued the domain controllers’ certificates |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
 | `username.templates` | Required | One or more templates |
 | `username.on_collision` | `append_number` | `append_number` |
@@ -630,7 +639,7 @@ This imports that one export. The ID no longer works once the file, the settings
 
 ### Credentials
 
-- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP. Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
+- **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](setup/active-directory.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
 - **Google:** a service account with a custom admin role limited to student OUs where possible.
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
@@ -789,7 +798,7 @@ For larger districts, `enrollwright devdata` writes made-up students as `mapped`
 
 ### Testing with Active Directory
 
-`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
+`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs, student groups and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
 
 ### Hosted options
 

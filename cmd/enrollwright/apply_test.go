@@ -235,10 +235,15 @@ func TestTargetCommands(t *testing.T) {
 				return applyCommand(ctx, args, stdout, stderr)
 			}, 2, append(args, "--show-names")...)
 		}
+		d.target(0, "check", "google")
+		d.wantOutput("Connected to google (file).", "Accounts: ", "Nothing was changed.")
+		d.target(2, "check")
+
 		// A real directory can't be reached yet.
 		text := strings.ReplaceAll(readFile(t, d.settings), "\r\n", "\n")
 		write(t, d.settings, strings.Replace(text, "file_targets:\n  google:", "#", 1))
 		d.target(2, "enable", "google")
+		d.target(2, "check", "google")
 		d.applyPlan(2, "1")
 	})
 }

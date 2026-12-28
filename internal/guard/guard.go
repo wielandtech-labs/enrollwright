@@ -42,6 +42,11 @@ type Input struct {
 	Existing map[config.Target]plan.Existing // every target in the plan
 	Students []string                        // the number of every student ever imported
 
+	// Started holds the students whose create an earlier run of this plan sent
+	// without a clear answer. The account may then be there but still turned off,
+	// because a connector turns it on last.
+	Started map[config.Target][]string
+
 	ManagedOUs        [][]string // config.Placement.ManagedOUs
 	MaxDisablePercent float64    // config.Limits.MaxDisablePercent
 }
@@ -118,6 +123,7 @@ type checker struct {
 	accounts map[key]core.Account   // by target ID
 	linked   map[key][]core.Account // by student number
 	created  map[key]bool           // student numbers that the plan creates an account for
+	started  map[key]bool           // the same, if an earlier run may have made it
 	students map[string]bool
 	managed  map[config.Target][]string // folded OU paths
 	active   map[config.Target]int
@@ -131,7 +137,7 @@ type checker struct {
 
 func newChecker(in Input) (*checker, error) {
 	c := &checker{
-		accounts: map[key]core.Account{}, linked: map[key][]core.Account{}, created: map[key]bool{}, students: map[string]bool{},
+		accounts: map[key]core.Account{}, linked: map[key][]core.Account{}, created: map[key]bool{}, started: map[key]bool{}, students: map[string]bool{},
 		managed: map[config.Target][]string{}, active: map[config.Target]int{},
 		refused: map[key]bool{}, refusedOUs: map[key]bool{},
 	}
@@ -144,6 +150,11 @@ func newChecker(in Input) (*checker, error) {
 	}
 	for _, number := range in.Students {
 		c.students[number] = true
+	}
+	for target, numbers := range in.Started {
+		for _, number := range numbers {
+			c.started[key{target, number}] = true
+		}
 	}
 	if len(in.ManagedOUs) == 0 {
 		return nil, errors.New("there are no managed OUs")
@@ -347,7 +358,8 @@ func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 	change := step.Change
 	linked := c.linked[key{step.Target, change.StudentNumber}]
 	// The create was made, but its result was lost. Repeating it finds the account.
-	made := change.Kind == core.ChangeCreate && len(linked) == 1 && alreadyCreated(change, linked[0])
+	made := change.Kind == core.ChangeCreate && len(linked) == 1 &&
+		alreadyCreated(change, linked[0], c.started[key{step.Target, change.StudentNumber}])
 	switch {
 	case !c.students[change.StudentNumber]:
 		return ReviewNotLinked, "the student was never imported"
@@ -390,8 +402,9 @@ func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 }
 
 // alreadyCreated reports whether an account has every value that a create would
-// set. The student number is the same already.
-func alreadyCreated(change core.Change, a core.Account) bool {
+// set. The student number is the same already. If the create may have been cut off
+// halfway, the account can also still be off.
+func alreadyCreated(change core.Change, a core.Account, started bool) bool {
 	for key, want := range change.After {
 		var same bool
 		switch key {
@@ -404,7 +417,7 @@ func alreadyCreated(change core.Change, a core.Account) bool {
 		case core.KeyEmail:
 			same = a.Email == want
 		case core.KeyEnabled:
-			same = strconv.FormatBool(a.Enabled) == want
+			same = strconv.FormatBool(a.Enabled) == want || started && !a.Enabled
 		case core.KeyPlacement:
 			same = core.FoldCase(a.Placement) == core.FoldCase(want)
 		default:

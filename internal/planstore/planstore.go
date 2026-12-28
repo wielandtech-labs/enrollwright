@@ -60,6 +60,7 @@ type NewPlan struct {
 	Usernames   []rules.AssignedUsername
 	TargetNames map[config.Target]string
 	Groups      []string // see preview.Preview
+	Servers     map[config.Target]string
 }
 
 // Created is what Create did.
@@ -112,6 +113,10 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		CreatedAt: store.FormatTime(now), CreatedBy: in.Person, State: string(state), ImportID: in.ImportID,
 		SettingsHash: s.settings, TargetNames: toJSON(in.TargetNames), ChangeCount: int64(len(changes)), Limits: toJSON(limits),
 		Review: toJSON(in.Checked.Review()), GroupNames: toJSON(in.Groups), KeyID: s.seal.keyID,
+		Servers: noServers,
+	}
+	if len(in.Servers) > 0 {
+		row.Servers = toJSON(in.Servers)
 	}
 
 	open, same, err := s.openPlans(ctx, latest, row, changes)
@@ -175,7 +180,7 @@ func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.Pla
 			return nil, 0, err
 		}
 		// The review items can differ, such as after a username was saved.
-		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames {
+		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames || old.Servers != row.Servers {
 			continue
 		}
 		oldChanges, err := s.view.PlanChanges(ctx, old.ID)

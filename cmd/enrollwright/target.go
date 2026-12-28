@@ -23,6 +23,7 @@ const targetUsage = `Usage: enrollwright target <command> --config PATH [--db PA
 
 Commands:
   list          Show which targets may be changed
+  check NAME    Connect to a target and read it, without changing anything
   enable NAME   Let "apply" change a target. Look at some previews first
   disable NAME  Stop "apply" from changing a target
 
@@ -32,8 +33,8 @@ turned a target on or off.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH  The folder with the audit key (default "` + defaultSecrets + `" in the
-                  current folder)
+  --secrets PATH  The folder with the audit key and the directories' passwords
+                  (default "` + defaultSecrets + `" in the current folder)
 
 Exit codes: 0 done, 2 the settings or arguments were rejected, 1 any other error.
 `
@@ -56,7 +57,7 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		_, _ = fmt.Fprint(stderr, targetUsage)
 		return 2
 	}
-	if len(args) == 0 || !slices.Contains([]string{"list", "enable", "disable"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"list", "check", "enable", "disable"}, args[0]) {
 		return wrongUsage("")
 	}
 	command := args[0]
@@ -90,11 +91,17 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return failed(err)
 	}
 	if command == "list" {
-		err = targetList(ctx, settings, *database, stdout)
+		err = targetList(ctx, settings, *database, *folder, stdout)
 	} else {
 		target := config.Target(others[0])
 		if !slices.Contains(settings.Targets, target) {
 			return wrongUsage(fmt.Sprintf("%q is not one of the targets in the settings", others[0]))
+		}
+		if command == "check" {
+			if err := checkTarget(ctx, settings, *folder, target, stdout); err != nil {
+				return failed(err)
+			}
+			return 0
 		}
 		err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
 	}
@@ -104,7 +111,7 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 0
 }
 
-func targetList(ctx context.Context, settings *config.Settings, database string, stdout io.Writer) (err error) {
+func targetList(ctx context.Context, settings *config.Settings, database, folder string, stdout io.Writer) (err error) {
 	view, err := store.OpenReadOnly(ctx, database)
 	if err != nil {
 		return err
@@ -114,7 +121,7 @@ func targetList(ctx context.Context, settings *config.Settings, database string,
 	if err != nil {
 		return err
 	}
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, folder)
 	if err != nil {
 		return err
 	}
@@ -154,7 +161,7 @@ func targetSwitch(ctx context.Context, settings *config.Settings, database, fold
 	save := func() error { return db.DisableTarget(ctx, string(target)) }
 	done := fmt.Sprintf("Turned off %s. \"enrollwright apply\" no longer changes it.", target)
 	if on {
-		readers, err := openReaders(settings)
+		readers, err := openReaders(settings, folder)
 		if err != nil {
 			return err
 		}

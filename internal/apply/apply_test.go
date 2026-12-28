@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,6 +110,16 @@ func (d *district) read(target config.Target) string {
 	text, err := os.ReadFile(d.path(target))
 	d.must(err)
 	return string(text)
+}
+
+// edited replaces a part of a target's file, which must be there once.
+func (d *district) edited(target config.Target, old, new string) {
+	d.t.Helper()
+	text := d.read(target)
+	if strings.Count(text, old) != 1 {
+		d.t.Fatalf("%q is not there once:\n%s", old, text)
+	}
+	d.write(target, strings.Replace(text, old, new, 1))
 }
 
 func (d *district) must(err error) {
@@ -369,6 +380,70 @@ func TestLostResponseMakesNoSecondAccount(t *testing.T) {
 			t.Errorf("turned off: %+v", d.turnedOff())
 		}
 	})
+}
+
+// A create that is cut off halfway leaves an account that is off. Applying the same
+// plan again finishes it, but only because the audit log shows that it began it.
+func TestHalfMadeAccount(t *testing.T) {
+	clean := newDistrict(t)
+	clean.wantDone(clean.plan(ad, google))
+
+	halfway := func(target config.Target, c core.Change) bool {
+		return target == google && c.StudentNumber == "4" && c.Kind == core.ChangeCreate
+	}
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.wrap = func(target config.Target, conn core.Connector) core.Connector {
+		return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+			if !halfway(target, c) {
+				return conn.Apply(ctx, c)
+			}
+			c.After = maps.Clone(c.After)
+			c.After[core.KeyEnabled] = "false"
+			if _, err := conn.Apply(ctx, c); err != nil {
+				return core.Result{}, err
+			}
+			return core.Result{}, errors.New("cut off")
+		}}
+	}
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || !strings.Contains(d.read(google), "s4@example.org,false") {
+		t.Fatalf("report %+v", r)
+	}
+	// The real connectors find what they began and turn it on. The file connector
+	// makes an account in one step, so do it here.
+	d.wrap = func(target config.Target, conn core.Connector) core.Connector {
+		return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+			if halfway(target, c) {
+				d.edited(google, "s4@example.org,false", "s4@example.org,true")
+			}
+			return conn.Apply(ctx, c)
+		}}
+	}
+	d.wantDone(id)
+	if d.read(google) != clean.read(google) {
+		t.Errorf("got\n%s\nwant\n%s", d.read(google), clean.read(google))
+	}
+
+	// Someone else's account with the same values is left alone.
+	d = newDistrict(t)
+	id = d.plan(google)
+	d.write(google, d.read(google)+"g-4,4,s4,s4@example.org,false,/Students/300,,false,\n")
+	d.wrap = func(target config.Target, conn core.Connector) core.Connector {
+		return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+			if halfway(target, c) {
+				t.Error("the create was sent")
+			}
+			return conn.Apply(ctx, c)
+		}}
+	}
+	if _, err := d.apply(t.Context(), id); err != nil {
+		t.Log(err)
+	}
+	if !strings.Contains(d.read(google), "g-4,4,s4,s4@example.org,false") {
+		t.Error("the account was changed")
+	}
 }
 
 func TestTargetThatIsOff(t *testing.T) {

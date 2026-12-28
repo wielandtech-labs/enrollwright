@@ -60,8 +60,14 @@ func (s *sealer) plan(p store.PlanRow) []byte {
 	} {
 		writePart(mac, part)
 	}
+	if p.Servers != noServers { // plans from before this column have none
+		writePart(mac, p.Servers)
+	}
 	return mac.Sum(nil)
 }
+
+// noServers is what a plan has if none of its targets needs a certain server.
+const noServers = "{}"
 
 // progress returns the code for every column of a row of progress but MAC.
 func (s *sealer) progress(p store.ProgressRow) []byte {

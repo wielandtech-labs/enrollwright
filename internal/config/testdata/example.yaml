@@ -8,6 +8,9 @@ source:
   after_import: archive        # or delete
   archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
+active_directory:
+  domain: ad.example.org
+  user: enrollwright@ad.example.org
 username:
   templates:                   # tried in order until one is free
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'

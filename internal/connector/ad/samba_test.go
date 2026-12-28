@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package ad
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/go-ldap/ldap/v3"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/ad/adtest"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/contracttest"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+)
+
+// The tests in this file need a domain. See adtest.Open.
+
+const grade9, grade10 = "OU=Grade 9,OU=Students", "OU=Grade 10,OU=Students"
+
+// openDomain connects to the test domain, with pages so small that every list
+// needs several.
+func openDomain(t *testing.T) (Connector, *adtest.Domain) {
+	t.Helper()
+	d := adtest.Open(t)
+	c, err := Open(Options{Domain: d.Name, User: d.ServiceUser, Password: d.ServicePassword, Controller: d.ServerName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dial = func(ctx context.Context, host string) (conn, error) {
+		return dialLDAPS(ctx, d.Address, host, d.Roots())
+	}
+	c.page = 3
+	t.Cleanup(func() { _ = c.Close() })
+	return c, d
+}
+
+func TestContract(t *testing.T) {
+	contracttest.Run(t, func(t *testing.T) contracttest.Target {
+		c, _ := openDomain(t)
+		prefix := newPrefix()
+		target := contracttest.Target{
+			Connector:   c,
+			Prefix:      prefix,
+			EmailDomain: "students.example.org",
+			Placements:  [2]string{grade9, grade10},
+			Groups:      [2]string{adtest.GroupPrefix + "1", adtest.GroupPrefix + "2"},
+			Field:       core.FieldOffice,
+			NewOUs: [2]string{
+				placement(t, "Students", "A/B, "+prefix),
+				placement(t, "Students", "A/B, "+prefix, `#1 "x" + <y>; z=\ *(ü)`),
+			},
+			ManyAccounts: 10,
+			CheckPassword: func(ctx context.Context, id string, password core.Secret) (bool, error) {
+				var right bool
+				err := c.call(ctx, func() error {
+					f, err := c.get(ctx, id)
+					if err == nil {
+						right, err = c.hasPassword(ctx, f, password)
+					}
+					return err
+				})
+				return right, err
+			},
+			CheckMustChange: func(ctx context.Context, id string) (bool, error) {
+				var must bool
+				err := c.call(ctx, func() error {
+					f, err := c.get(ctx, id)
+					must = f.mustChange()
+					return err
+				})
+				return must, err
+			},
+		}
+		for n := 3; n <= adtest.Groups; n++ {
+			target.MoreGroups = append(target.MoreGroups, fmt.Sprintf("%s%d", adtest.GroupPrefix, n))
+		}
+		accounts, err := c.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range accounts {
+			if slices.Contains(adtest.AdminAccounts(), a.Username) {
+				target.Protected = append(target.Protected, a.TargetID)
+			}
+		}
+		if len(target.Protected) != len(adtest.AdminAccounts()) {
+			t.Fatalf("%d of the admin accounts are there: set up the domain again", len(target.Protected))
+		}
+		return target
+	})
+}
+
+// newPrefix returns a start for usernames that no other test has used.
+func newPrefix() string { return "t" + strings.ToLower(rand.Text()[:9]) }
+
+func placement(t *testing.T, names ...string) string {
+	t.Helper()
+	p, err := rules.Placement(config.TargetAD, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newAccount(id string, enabled bool) core.Change {
+	return core.Change{
+		ID: "create-" + id, Kind: core.ChangeCreate, StudentNumber: id,
+		After: map[string]string{
+			core.KeyStudentNumber: id, core.KeyUsername: id, core.KeyEmail: id + "@students.example.org",
+			core.KeyEnabled: fmt.Sprint(enabled), core.KeyPlacement: grade9,
+			core.FieldKey(core.FieldFirstName): "Ada",
+		},
+		Password: core.NewSecret("Quiet-Maple-Lantern-41"),
+	}
+}
+
+func mustApply(t *testing.T, c Connector, change core.Change) core.Account {
+	t.Helper()
+	result, err := c.Apply(t.Context(), change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := c.Get(t.Context(), result.TargetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// cutOff is a connection that breaks after some writes. The last one is made, but
+// its answer is lost.
+type cutOff struct {
+	conn
+	left *int
+}
+
+var errCutOff = errors.New("the program was stopped")
+
+func (c cutOff) write(err error) error {
+	if *c.left--; *c.left == 0 && err == nil {
+		return errCutOff
+	}
+	return err
+}
+
+func (c cutOff) Add(r *ldap.AddRequest) error       { return c.write(c.conn.Add(r)) }
+func (c cutOff) Modify(r *ldap.ModifyRequest) error { return c.write(c.conn.Modify(r)) }
+
+func TestHalfMadeAccountIsFinished(t *testing.T) {
+	for steps, enabled := range []bool{false, false, true} { // after adding, the password, turning it on
+		c, d := openDomain(t)
+		dial := c.dial
+		left := steps + 1
+		c.dial = func(ctx context.Context, host string) (conn, error) {
+			inner, err := dial(ctx, host)
+			return cutOff{inner, &left}, err
+		}
+		change := newAccount(newPrefix()+"x", true)
+		if _, err := c.Apply(t.Context(), change); !errors.Is(err, errCutOff) {
+			t.Fatalf("got error %v, want the cut-off", err)
+		}
+
+		next, _ := openDomain(t)
+		accounts, err := next.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(accounts, func(a core.Account) bool { return a.StudentNumber == change.StudentNumber })
+		if i < 0 || accounts[i].Enabled != enabled {
+			t.Fatalf("after step %d: found = %v, want an account with enabled = %v", steps+1, i >= 0, enabled)
+		}
+		if a := mustApply(t, next, change); !a.Enabled || a.TargetID != accounts[i].TargetID {
+			t.Errorf("after step %d the account was not finished", steps+1)
+		}
+		student, err := d.SignIn(change.After[core.KeyEmail], change.Password)
+		if err != nil {
+			t.Fatalf("after step %d: the student can't sign in with the email: %v", steps+1, err)
+		}
+		_ = student.Close()
+	}
+}
+
+func TestCreateRefusesADifferentAccount(t *testing.T) {
+	c, _ := openDomain(t)
+	change := newAccount(newPrefix()+"x", false)
+	mustApply(t, c, change)
+	change.After[core.FieldKey(core.FieldFirstName)] = "Grace"
+	if _, err := c.Apply(t.Context(), change); !errors.Is(err, core.ErrStaleVersion) {
+		t.Errorf("got error %v, want ErrStaleVersion", err)
+	}
+	for what, key := range map[string]string{"username": core.KeyUsername, "email": core.KeyEmail} {
+		other := newAccount(newPrefix()+"y", false)
+		other.After[key] = strings.ToUpper(change.After[key])
+		if _, err := c.Apply(t.Context(), other); !errors.Is(err, core.ErrStaleVersion) {
+			t.Errorf("%s of someone else: got error %v, want ErrStaleVersion", what, err)
+		}
+	}
+}
+
+// TestSignInKeepsTheVersion is why the version is not uSNChanged.
+func TestSignInKeepsTheVersion(t *testing.T) {
+	c, d := openDomain(t)
+	change := newAccount(newPrefix()+"x", true)
+	before := mustApply(t, c, change)
+	student, err := d.SignIn(change.After[core.KeyEmail], change.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = student.Close()
+	after, err := c.Get(t.Context(), before.TargetID)
+	if err != nil || after.Version != before.Version {
+		t.Errorf("the version changed when the student signed in (%v)", err)
+	}
+}
+
+func TestAdminGroupIsRefused(t *testing.T) {
+	c, _ := openDomain(t)
+	a := mustApply(t, c, newAccount(newPrefix()+"x", false))
+	for _, name := range []string{adtest.AdminGroup, "Domain Admins", "Administrators"} {
+		_, err := c.Apply(t.Context(), core.Change{
+			ID: "add", Kind: core.ChangeAddGroup, StudentNumber: a.StudentNumber, TargetID: a.TargetID,
+			BaseVersion: a.Version, After: map[string]string{core.KeyGroup: name},
+		})
+		if !errors.Is(err, core.ErrRefused) {
+			t.Errorf("%s: got error %v, want ErrRefused", name, err)
+		}
+	}
+}
+
+func TestOnlyTheEnabledBitChanges(t *testing.T) {
+	c, d := openDomain(t)
+	a := mustApply(t, c, newAccount(newPrefix()+"x", true))
+	const neverExpires = 0x10000
+	name, _ := guidName(a.TargetID)
+	admin, err := d.SignIn(d.ServiceUser, d.ServicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close() }()
+	request := ldap.NewModifyRequest(name, nil)
+	request.Replace(attrControl, []string{fmt.Sprint(normalAccount | neverExpires)})
+	if err := admin.Modify(request); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []core.ChangeKind{core.ChangeDisable, core.ChangeEnable} {
+		if a, err = c.Get(t.Context(), a.TargetID); err != nil {
+			t.Fatal(err)
+		}
+		mustApply(t, c, core.Change{
+			ID: "1", Kind: kind, StudentNumber: a.StudentNumber, TargetID: a.TargetID, BaseVersion: a.Version,
+			After: map[string]string{core.KeyEnabled: fmt.Sprint(kind == core.ChangeEnable)},
+		})
+		e, err := base(admin, name, attrControl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := normalAccount | neverExpires
+		if kind == core.ChangeDisable {
+			want |= uacDisabled
+		}
+		if got := e.GetAttributeValue(attrControl); got != fmt.Sprint(want) {
+			t.Errorf("%s: userAccountControl is %s, want %d", kind, got, want)
+		}
+	}
+}
+
+// Names that would change a filter or a path if they were not escaped.
+func TestSpecialCharacters(t *testing.T) {
+	c, _ := openDomain(t)
+	const odd = `,+"\<>;=*()#`
+	prefix := newPrefix()
+	ou := placement(t, "Students", odd+prefix)
+	mustOU := core.Change{ID: "ou", Kind: core.ChangeCreateOU, After: map[string]string{core.KeyPlacement: ou}}
+	if _, err := c.Apply(t.Context(), mustOU); err != nil {
+		t.Fatal(err)
+	}
+
+	first := newAccount(prefix+"a", false)
+	mustApply(t, c, first)
+	// As a filter, prefix* would find the first account.
+	star := newAccount(prefix+"*", false)
+	star.After[core.KeyUsername] = prefix + "b"
+	star.After[core.KeyEmail] = prefix + "*@students.example.org"
+	star.After[core.KeyPlacement] = ou
+	star.After[core.FieldKey(core.FieldLastName)] = odd
+	a := mustApply(t, c, star)
+	if a.StudentNumber != prefix+"*" || a.Placement != ou || a.Fields[core.FieldLastName] != odd {
+		t.Errorf("got %+v", a)
+	}
+
+	// An object's name can have them too, if someone else made the account.
+	name := odd + prefix[:5]
+	d := adtest.Open(t)
+	admin, err := d.SignIn(d.ServiceUser, d.ServicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close() }()
+	id, _ := guidName(a.TargetID)
+	if err := admin.ModifyDN(ldap.NewModifyDNRequest(id, "CN="+escape(name), true, ou+","+c.domain.base)); err != nil {
+		t.Fatal(err)
+	}
+	if a, err = c.Get(t.Context(), a.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []core.Change{
+		{Kind: core.ChangeAddGroup, After: map[string]string{core.KeyGroup: adtest.GroupPrefix + "3"}},
+		{Kind: core.ChangeMove, After: map[string]string{core.KeyPlacement: grade10}},
+		{Kind: core.ChangeRemoveGroup, Before: map[string]string{core.KeyGroup: adtest.GroupPrefix + "3"}},
+	} {
+		change.ID, change.StudentNumber, change.TargetID, change.BaseVersion = "1", a.StudentNumber, a.TargetID, a.Version
+		a = mustApply(t, c, change)
+	}
+	if a.Placement != grade10 || len(a.Groups) != 0 {
+		t.Errorf("got %+v", a)
+	}
+
+	// A username with them is not possible in AD, but must not do harm either.
+	bad := newAccount(prefix+"c", false)
+	bad.After[core.KeyUsername] = "x,OU=Staff"
+	if result, err := c.Apply(t.Context(), bad); err == nil {
+		if a, err := c.Get(t.Context(), result.TargetID); err != nil || a.Placement != grade9 {
+			t.Errorf("the account went to %q (%v)", a.Placement, err)
+		}
+	}
+	for _, path := range []string{"CN=Users", "OU=Grade 9+CN=x,OU=Students", "", "OU=", "OU=Students,DC=other"} {
+		if _, err := c.domain.ouName(path); err == nil {
+			t.Errorf("%q was accepted as an OU", path)
+		}
+	}
+}
+
+func TestEmailChangesTheSignInName(t *testing.T) {
+	c, d := openDomain(t)
+	change := newAccount(newPrefix()+"x", true)
+	a := mustApply(t, c, change)
+	email := "new-" + change.After[core.KeyEmail]
+	a = mustApply(t, c, core.Change{
+		ID: "1", Kind: core.ChangeUpdate, StudentNumber: a.StudentNumber, TargetID: a.TargetID, BaseVersion: a.Version,
+		After: map[string]string{core.KeyEmail: email, core.FieldKey(core.FieldFirstName): ""},
+	})
+	if a.Email != email || len(a.Aliases) != 0 || a.Fields[core.FieldFirstName] != "" {
+		t.Errorf("got %+v", a)
+	}
+	student, err := d.SignIn(email, change.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = student.Close()
+}

@@ -17,16 +17,15 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
-	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
-	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
-const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--create-db] [--details]
-           [--show-names] [--school-year YEAR] [--format json|csv --out FILE]
+const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--secrets PATH]
+           [--create-db] [--details] [--show-names] [--school-year YEAR]
+           [--format json|csv --out FILE]
 
 Shows what a run would change in each directory. No account is changed, and no
 username is saved. The SIS export is imported first, just as "import" does it. If
@@ -34,6 +33,8 @@ there is no new export, the preview uses the last import.
 
   --config PATH       The settings file
   --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
+  --secrets PATH      The folder with the directories' passwords (default "` + defaultSecrets + `"
+                      in the current folder). Not needed for CSV files
   --create-db         Create the database if it does not exist. Use it only for
                       the first import, so that a mistyped path is noticed later
   --details           List every change, not only how many there are
@@ -56,14 +57,12 @@ var previewCodes = map[preview.Status]int{
 
 type previewOptions struct {
 	settings, database string
+	secrets            string
 	create             bool
 	details, showNames bool
 	schoolYear         int
 	format, out        string
 }
-
-// errNoConnector means the settings name a real directory.
-var errNoConnector = errors.New("this version can't connect to real directories")
 
 // errWrongSchoolYear means a plan was not saved because of --school-year.
 var errWrongSchoolYear = errors.New("no plan was saved")
@@ -84,6 +83,7 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	var opts previewOptions
 	flags.StringVar(&opts.settings, "config", "", "")
 	flags.StringVar(&opts.database, "db", defaultDatabase, "")
+	flags.StringVar(&opts.secrets, "secrets", defaultSecrets, "")
 	flags.BoolVar(&opts.create, "create-db", false, "")
 	flags.BoolVar(&opts.details, "details", false, "")
 	flags.BoolVar(&opts.showNames, "show-names", false, "")
@@ -158,7 +158,7 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	made, yearProblem, err := previewIn(ctx, db, settings, opts.schoolYear, stdout, stderr)
+	made, yearProblem, err := previewIn(ctx, db, settings, opts, true, stdout, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -171,11 +171,16 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 }
 
 // previewIn does the work of makePreview in an open database. YearProblem is not
-// empty if the school year does not match the date of the import.
-func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, schoolYear int, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
+// empty if the school year does not match the date of the import. If anyServer is
+// true, a target may be read from another server than the last plan used.
+func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, opts previewOptions, anyServer bool, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
 	// Before the import, because that can delete the export.
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, opts.secrets)
 	if err != nil {
+		return nil, "", err
+	}
+	defer func() { err = errors.Join(err, closeReaders(readers)) }()
+	if err := preferLastServers(ctx, &db.View, settings, opts.secrets, readers, anyServer); err != nil {
 		return nil, "", err
 	}
 	report, err := readExport(ctx, db, settings, nil, stderr)
@@ -199,34 +204,22 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 		return nil, "", err
 	}
 	made, err = preview.Make(ctx, preview.Input{
-		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: schoolYear,
+		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
 	})
 	if err != nil {
 		return nil, "", err
 	}
+	for _, reader := range readers {
+		if p, ok := reader.(pinned); ok && p.Notice() != "" {
+			_, _ = fmt.Fprintf(stderr, "Warning: %s: %s\n", reader.Name(), p.Notice())
+		}
+	}
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
-	if schoolYear != 0 && certain && year != schoolYear {
+	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
 		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
-			schoolYear, year, schoolYear)
+			opts.schoolYear, year, opts.schoolYear)
 	}
 	return made, yearProblem, nil
-}
-
-// openReaders connects to every target in a way that can't write.
-func openReaders(settings *config.Settings) (map[config.Target]core.Reader, error) {
-	readers := map[config.Target]core.Reader{}
-	for _, target := range settings.Targets {
-		path, isFile := settings.FileTargets[target]
-		if !isFile {
-			return nil, fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
-		}
-		reader, err := file.OpenReader(string(target), path)
-		if err != nil {
-			return nil, err
-		}
-		readers[target] = reader
-	}
-	return readers, nil
 }
 
 func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.Writer) error {

@@ -8,7 +8,7 @@ RUN apt-get update \
 		krb5-user ldap-utils openssl samba-ad-dc samba-ad-provision winbind \
 	&& rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf
 
-COPY entrypoint.sh ready.sh /usr/local/bin/
+COPY entrypoint.sh ready.sh set-admin-count.sh /usr/local/bin/
 
 EXPOSE 636
 ENTRYPOINT ["entrypoint.sh"]

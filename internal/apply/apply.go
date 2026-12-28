@@ -179,8 +179,12 @@ func (r *run) check(ctx context.Context) (guard.Checked, error) {
 	for i, s := range students {
 		numbers[i] = s.StudentNumber
 	}
+	started, err := r.startedCreates(ctx, left)
+	if err != nil {
+		return guard.Checked{}, err
+	}
 	checked, err := guard.Check(guard.Input{
-		Plan: plan.Plan{Steps: left}, Existing: existing, Students: numbers,
+		Plan: plan.Plan{Steps: left}, Existing: existing, Students: numbers, Started: started,
 		ManagedOUs: r.Settings.Placement.ManagedOUs, MaxDisablePercent: r.Settings.Limits.MaxDisablePercent,
 	})
 	if err != nil {
@@ -195,6 +199,25 @@ func (r *run) check(ctx context.Context) (guard.Checked, error) {
 	}
 	r.reportRefused(left, checked)
 	return checked, nil
+}
+
+// startedCreates returns the students whose account an earlier run of the plan may
+// have made, or made in part.
+func (r *run) startedCreates(ctx context.Context, steps []plan.Step) (map[config.Target][]string, error) {
+	started := map[config.Target][]string{}
+	for _, step := range steps {
+		if step.Change.Kind != core.ChangeCreate {
+			continue
+		}
+		sent, err := r.DB.MayHaveMade(ctx, r.report.Plan.ID, step.Change.StudentNumber, step.Change.ID)
+		if err != nil {
+			return nil, err
+		}
+		if sent {
+			started[step.Target] = append(started[step.Target], step.Change.StudentNumber)
+		}
+	}
+	return started, nil
 }
 
 // withResult gives a change the ID and version that the change before it, to the

@@ -17,7 +17,6 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
-	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
@@ -36,8 +35,8 @@ on, until the plan expires.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH  The folder with the audit key (default "` + defaultSecrets + `" in the
-                  current folder)
+  --secrets PATH  The folder with the audit key and the directories' passwords
+                  (default "` + defaultSecrets + `" in the current folder)
   --show-names    Add the directory's own error messages, which can contain names
 
 Exit codes: 0 every change is made, 11 the plan needs approval, 12 some changes
@@ -142,7 +141,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	if err != nil {
 		return nil, nil, err
 	}
-	connectors, closeAll, err := openConnectors(settings, enabled)
+	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, p.Servers)
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return nil, nil, err
@@ -159,41 +158,6 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright plan create\", then approve that one", err)
 	}
 	return report, settings, err
-}
-
-// openConnectors opens the targets that are turned on, for writing. CloseAll must
-// be called even if there is an error.
-func openConnectors(settings *config.Settings, enabled []store.EnabledTarget) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
-	connectors = map[config.Target]core.Connector{}
-	var open []io.Closer
-	closeAll = func() error {
-		var err error
-		for _, c := range open {
-			err = errors.Join(err, c.Close())
-		}
-		return err
-	}
-	readers, err := openReaders(settings)
-	if err != nil {
-		return nil, closeAll, err
-	}
-	names := map[config.Target]string{}
-	for target, reader := range readers {
-		names[target] = reader.Name()
-	}
-	on := apply.TargetsOn(enabled, names)
-	for _, target := range settings.Targets {
-		if !on[target] {
-			continue
-		}
-		dir, err := file.Open(string(target), settings.FileTargets[target]) // openReaders refuses the others
-		if err != nil {
-			return nil, closeAll, err
-		}
-		open = append(open, dir)
-		connectors[target] = dir
-	}
-	return connectors, closeAll, nil
 }
 
 func printApplied(r *apply.Report, settings *config.Settings, opts applyOptions, stdout, stderr io.Writer) error {
