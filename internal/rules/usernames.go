@@ -32,6 +32,9 @@ type Username struct {
 // UsernameInput is what usernames are worked out from.
 type UsernameInput struct {
 	Settings config.Username
+	// Extra lists the names templates may use after .Extra. It comes from
+	// config.Source.ExtraNames.
+	Extra []string
 	// Targets are the targets in the settings. Accounts must have an entry for
 	// each, even an empty one.
 	Targets []config.Target
@@ -148,7 +151,7 @@ func newAssigner(in UsernameInput) (*assigner, error) {
 		return nil, errors.New("there are no username templates")
 	}
 	for i, text := range in.Settings.Templates {
-		t, err := tmpl.Parse(text, tmpl.Scope{})
+		t, err := tmpl.Parse(text, tmpl.Scope{Extra: in.Extra})
 		if err != nil {
 			return nil, fmt.Errorf("username template %d: %w", i+1, err)
 		}

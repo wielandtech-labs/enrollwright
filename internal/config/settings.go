@@ -4,6 +4,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -49,6 +51,14 @@ type Source struct {
 	// These two are set only for SourceMapped.
 	File    string // a file name, which may contain * and ?
 	Mapping *Mapping
+}
+
+// ExtraNames returns the names that templates may use after .Extra, sorted.
+func (s Source) ExtraNames() []string {
+	if s.Mapping == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.Mapping.Extra))
 }
 
 // AfterImport is what to do with a file once it has been imported.
