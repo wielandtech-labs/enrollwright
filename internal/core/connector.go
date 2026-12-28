@@ -61,6 +61,10 @@ var (
 	ErrStaleVersion = errors.New("account changed after the plan was made")
 	// ErrRefused means Enrollwright must not touch the account.
 	ErrRefused = errors.New("refused to change this account")
+	// ErrNewPlan means that the directory can't be compared with the plan any
+	// more, so none of the plan's changes may be made. Return it only for a
+	// change that was not made.
+	ErrNewPlan = errors.New("the plan no longer fits the directory, so make a new one")
 )
 
 // RetryableError wraps a temporary failure, such as a rate limit. Check for it
