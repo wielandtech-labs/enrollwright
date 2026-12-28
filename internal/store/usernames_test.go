@@ -7,10 +7,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
 func reservation(username, number string) Reservation {
-	return Reservation{Username: username, StudentNumber: number, ReservedAt: testTime}
+	return Reservation{Username: username, StudentNumber: number, First: "Alex", Last: "Smith", ReservedAt: testTime}
 }
 
 func TestUsernameHasOneOwner(t *testing.T) {
@@ -33,7 +35,7 @@ func TestUsernameHasOneOwner(t *testing.T) {
 			t.Errorf("the error contains the username: %v", err)
 		}
 	}
-	for _, r := range []Reservation{reservation("", "1"), reservation("a", "")} {
+	for _, r := range []Reservation{reservation("", "1"), reservation("a", ""), {Username: "a", StudentNumber: "1", ReservedAt: testTime}} {
 		if err := reserve(r); err == nil {
 			t.Errorf("reserving %+v succeeded", r)
 		}
@@ -43,6 +45,26 @@ func TestUsernameHasOneOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []Reservation{first, accented}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestReservationKeepsTheFirstName(t *testing.T) {
+	s, _ := newStore(t)
+	first := reservation("30asmith", "1")
+	again, second := first, reservation("asmith", "1")
+	again.Last, second.Last = "Jones", "Jones"
+	for _, r := range []Reservation{first, again, second} {
+		if err := s.ReserveUsernames(t.Context(), []Reservation{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ReservedUsernames(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Last = "Smith"
+	if want := []Reservation{first, second}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -59,8 +81,8 @@ func TestDatabaseProtectsRows(t *testing.T) {
 	const insert = "INTO reserved_usernames (username, username_key, student_number, reserved_at) VALUES "
 	for _, query := range []string{
 		"INSERT " + insert + "('ASMITH', 'other key', '2', '')", // the NOCASE index
-		"INSERT " + insert + "('É', '" + foldCase("é") + "', '2', '')",
-		"INSERT OR REPLACE " + insert + "('asmith', '" + foldCase("asmith") + "', '2', '')",
+		"INSERT " + insert + "('É', '" + core.FoldCase("é") + "', '2', '')",
+		"INSERT OR REPLACE " + insert + "('asmith', '" + core.FoldCase("asmith") + "', '2', '')",
 		"UPDATE reserved_usernames SET student_number = '2'",
 		"DELETE FROM reserved_usernames",
 		"UPDATE audit_events SET result = 'changed'",
@@ -73,16 +95,5 @@ func TestDatabaseProtectsRows(t *testing.T) {
 	}
 	if u, a := count(t, s.db, "reserved_usernames"), count(t, s.db, "audit_events"); u != 2 || a != 1 {
 		t.Errorf("usernames = %d and events = %d, want 2 and 1", u, a)
-	}
-}
-
-func TestFoldCaseMatchesEqualFold(t *testing.T) {
-	words := []string{"asmith", "ASmith", "bsmith", "é", "É", "e", "ß", "ẞ", "k", "K", "\u212a", "σ", "ς", "Σ", "7"}
-	for _, a := range words {
-		for _, b := range words {
-			if got, want := foldCase(a) == foldCase(b), strings.EqualFold(a, b); got != want {
-				t.Errorf("%q and %q: same key = %v, want %v", a, b, got, want)
-			}
-		}
 	}
 }

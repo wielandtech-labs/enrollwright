@@ -22,10 +22,12 @@ type value struct {
 	text    string
 	field   string // for the error message
 	missing bool
+	used    map[string]string // where to note the field once its text is used
 }
 
-// fields builds the data that text/template sees.
-func (t *Template) fields(d Data) map[string]any {
+// fields builds the data that text/template sees. If used is not nil, the name
+// fields that end up in the result are noted there with their text.
+func (t *Template) fields(d Data, used map[string]string) map[string]any {
 	s := d.Student
 	gradYear := ""
 	if s.GradYear > 0 {
@@ -38,11 +40,15 @@ func (t *Template) fields(d Data) map[string]any {
 		v.missing = !ok
 		extra[name] = v
 	}
+	name := func(v value) value {
+		v.used = used
+		return v
+	}
 	return map[string]any{
-		"First":         required("First", s.First),
+		"First":         name(required("First", s.First)),
 		"Middle":        optional("Middle", s.Middle),
-		"Last":          required("Last", s.Last),
-		"Preferred":     optional("Preferred", s.Preferred),
+		"Last":          name(required("Last", s.Last)),
+		"Preferred":     name(optional("Preferred", s.Preferred)),
 		"Grade":         required("Grade", s.Grade.String()),
 		"GradYear":      required("GradYear", gradYear),
 		"School":        required("School", s.School),
