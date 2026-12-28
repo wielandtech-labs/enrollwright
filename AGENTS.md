@@ -136,6 +136,14 @@ type OULister interface {
 	ListOUs(ctx context.Context) ([]string, error)
 }
 
+// GroupLister is implemented by a Reader that can list the target's groups.
+type GroupLister interface {
+	// ListGroups returns the name of every group, including empty ones, in
+	// the same form as Account.Groups. If there are none, the list is empty,
+	// not nil.
+	ListGroups(ctx context.Context) ([]string, error)
+}
+
 type Connector interface {
 	Reader
 	// Apply must be safe to call twice with the same Change.
@@ -145,9 +153,11 @@ type Connector interface {
 
 Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused` and `RetryableError`.
 
-Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister`, which only reads.
+Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister` or a `GroupLister`, which only read.
 
 A connector that supports `create_ou` must implement `OULister`. One `create_ou` makes one OU, and fails if the parent OU is missing.
+
+Enrollwright never creates groups. A connector whose target can list them should implement `GroupLister`, so that a missing group is reported before a run.
 
 ## Finishing an issue
 

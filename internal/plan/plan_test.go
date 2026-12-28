@@ -385,6 +385,129 @@ func TestChangeID(t *testing.T) {
 	}
 }
 
+// setGroups says which groups a target has.
+func setGroups(in Input, target config.Target, names []string) {
+	existing := in.Existing[target]
+	existing.Groups = names
+	in.Existing[target] = existing
+}
+
+func TestMissingGroup(t *testing.T) {
+	const students = 30
+	entra := config.TargetEntra
+	var want []core.DesiredAccount
+	var have []core.Account
+	for i := range students {
+		number := fmt.Sprintf("%02d", i)
+		d := desired(number)
+		d.Groups = []string{"students-300", "grade-9"}
+		inEntra := d
+		inEntra.Target = string(entra)
+		want = append(want, d, inEntra)
+		if i%2 == 0 { // the others are created
+			a := matching(number)
+			a.Placement = "/Students"
+			have = append(have, a)
+		}
+	}
+	in := input(want, have...)
+	in.Targets = append(in.Targets, entra)
+	in.Existing[entra] = in.Existing[google]
+	count := func(p Plan) map[string]int {
+		n := map[string]int{}
+		for _, s := range p.Steps {
+			n[fmt.Sprintf("%s %s %s", s.Target, s.Change.Kind, s.Change.After[core.KeyGroup])]++
+		}
+		return n
+	}
+
+	// A target that can't list groups plans every one.
+	unchecked := mustMake(t, in)
+	all := count(unchecked)
+	if all["google add_group grade-9"] != students || len(unchecked.Review) > 0 {
+		t.Fatalf("unchecked: %v, review %+v", all, unchecked.Review)
+	}
+
+	setGroups(in, google, []string{"students-300"})
+	setGroups(in, entra, []string{})
+	p := mustMake(t, in)
+	expected := maps.Clone(all)
+	delete(expected, "google add_group grade-9")
+	delete(expected, "entra add_group grade-9")
+	delete(expected, "entra add_group students-300")
+	if got := count(p); !maps.Equal(got, expected) {
+		t.Errorf("steps = %v, want %v", got, expected)
+	}
+	// Half of the students are in students-300 already.
+	details := []string{
+		`group "grade-9" does not exist in entra, and Enrollwright never creates groups; students waiting to be added: 30`,
+		`group "grade-9" does not exist in google, and Enrollwright never creates groups; students waiting to be added: 30`,
+		`group "students-300" does not exist in entra, and Enrollwright never creates groups; students waiting to be added: 15`,
+	}
+	var got []string
+	for _, r := range p.Review {
+		if r.Kind != ReviewMissingGroup || r.StudentNumber != "" {
+			t.Errorf("review item %+v", r)
+		}
+		got = append(got, r.Detail)
+	}
+	if !slices.Equal(got, details) {
+		t.Errorf("review:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(details, "\n"))
+	}
+
+	// Once someone creates the groups, the plan is the one without the check.
+	for _, target := range in.Targets {
+		setGroups(in, target, []string{"students-300", "grade-9"})
+	}
+	if p := mustMake(t, in); !slices.EqualFunc(p.Steps, unchecked.Steps, func(x, y Step) bool { return x.Change.ID == y.Change.ID }) || len(p.Review) > 0 {
+		t.Errorf("after creating the groups: %v, review %+v", count(p), p.Review)
+	}
+}
+
+func TestMissingGroupLetterCase(t *testing.T) {
+	one, two := desired("1"), desired("2")
+	one.Groups, two.Groups = []string{"Grade-9", "CHESS"}, []string{"grade-9", "Chess"}
+	in := input([]core.DesiredAccount{two, one}, matching("1")) // already in chess
+	setGroups(in, google, []string{"chess"})
+	p := mustMake(t, in)
+	expect(t, p, []string{
+		"google create 2 >email=u2@students.example.org enabled=true field.first_name=Alex placement=/Students/300 student_number=2 username=u2",
+		"google add_group 2 >group=chess",
+	}, []string{":missing_group"})
+	if d := p.Review[0].Detail; !strings.HasPrefix(d, `group "Grade-9" `) || !strings.HasSuffix(d, ": 2") {
+		t.Errorf("detail = %q", d)
+	}
+}
+
+// If a target has a group in two spellings, the one in the settings wins.
+func TestGroupInTwoSpellings(t *testing.T) {
+	for want, group := range map[string]string{"Grade-1": "Grade-1", "grade-1": "grade-1", "GRADE-1": "Grade-1"} {
+		d := desired("1")
+		d.Groups = []string{"students-300", want}
+		in := input([]core.DesiredAccount{d}, matching("1"))
+		setGroups(in, google, []string{"grade-1", "students-300", "Grade-1"})
+		expect(t, mustMake(t, in), []string{"google add_group 1 >group=" + group}, nil)
+	}
+}
+
+// Accounts that the plan leaves alone keep their own review item, and don't
+// count as waiting for the group.
+func TestMissingGroupOnUntouchedAccounts(t *testing.T) {
+	var want []core.DesiredAccount
+	for _, number := range []string{"1", "2", "3"} {
+		d := desired(number)
+		d.Groups = []string{"students-300", "grade-9"}
+		want = append(want, d)
+	}
+	want[2].Enabled = false
+	admin, off, leaving := matching("1"), matching("2"), matching("3")
+	admin.Privileged, off.Enabled = true, false
+	in := input(want, admin, off, leaving)
+	setGroups(in, google, []string{"students-300"})
+	expect(t, mustMake(t, in), []string{"google disable 3 enabled=true>enabled=false"},
+		[]string{"1:protected_account", "2:account_disabled"})
+}
+
 func TestWrongInput(t *testing.T) {
 	tests := map[string]func(*Input){
 		"no targets":        func(in *Input) { in.Targets = nil },

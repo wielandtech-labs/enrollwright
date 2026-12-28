@@ -92,11 +92,12 @@ Changes run in this order, so that each one finds what it needs:
 7. Enable accounts
 8. Disable accounts
 
-- Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t.
+- Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t, except that `missing_group` repeats a group’s name, which contains a student’s name if its template uses one.
 - Plans hold no passwords. A password is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
 - Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
+- Enrollwright never creates groups. If a target can list its groups and a wanted one is missing, the plan leaves out adding students to it and reports it once. Everything else for those students goes ahead. The next plan after someone creates the group adds them.
 - OU, group and user names that differ only in letter case count as the same.
 
 These review items come from comparing with the directory. Those under [Usernames](#usernames) and [Account contents](#account-contents) are repeated in the plan.
@@ -106,6 +107,7 @@ These review items come from comparing with the directory. Those under [Username
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
 | `account_disabled` | The student should have an active account, but someone else turned it off |
 | `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported |
+| `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
 | `unlinked_accounts` | How many accounts in a target have no student number, such as those of staff. One item for each target |
 

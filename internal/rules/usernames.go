@@ -90,7 +90,8 @@ const (
 )
 
 // ReviewItem is something a person has to look at. Detail has no names or
-// usernames in it, so it is safe to log.
+// usernames in it, so it is safe to log. The one exception is a missing_group
+// item from package plan, whose group name can contain a student's name.
 type ReviewItem struct {
 	StudentNumber string
 	Kind          ReviewKind
