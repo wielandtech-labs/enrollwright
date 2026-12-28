@@ -68,17 +68,9 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	} else {
 		flags.BoolVar(&opts.create, "create-db", false, "")
 	}
-	// Flags work on either side of the ID.
-	var ids []string
-	for rest := args; ; {
-		if err := flags.Parse(rest); err != nil {
-			return 2
-		}
-		if flags.NArg() == 0 {
-			break
-		}
-		ids = append(ids, flags.Arg(0))
-		rest = flags.Args()[1:]
+	ids, err := parseAnywhere(flags, args)
+	if err != nil {
+		return 2
 	}
 	wrong := opts.settings == "" || len(ids) > 0
 	if accepting {
@@ -107,6 +99,22 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 	return 0
+}
+
+// parseAnywhere is flags.Parse, but flags work on either side of the other
+// arguments, which it returns.
+func parseAnywhere(flags *flag.FlagSet, args []string) ([]string, error) {
+	var others []string
+	for {
+		if err := flags.Parse(args); err != nil {
+			return nil, err
+		}
+		if flags.NArg() == 0 {
+			return others, nil
+		}
+		others = append(others, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
 }
 
 // printImport says what an import did. It fails only if stdout does.

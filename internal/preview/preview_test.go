@@ -278,3 +278,49 @@ func TestMakeErrors(t *testing.T) {
 		t.Error("a missing target was accepted")
 	}
 }
+
+// Nothing in the last import gives school 500's group any more.
+func TestGroupsOfEarlierRuns(t *testing.T) {
+	settings := strings.Replace(settingsText, "groups: [", "groups: [{name: 'class-{{ .Username }}'}, ", 1)
+	dir := &directory{ous: []string{"OU=300,OU=Students"}, groups: []string{"students-300", "students-500", "chess"}}
+	dir.accounts = []core.Account{{TargetID: "id1", StudentNumber: "1", Username: "s1", Enabled: true, Placement: "OU=300,OU=Students",
+		Groups: []string{"students-300", "students-500", "chess"}, Version: "1"}}
+	parsed, err := config.Parse("test.yaml", []byte(settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "e.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.SaveImport(t.Context(), store.Import{ImportedAt: today}, []core.Student{student(t, "1", "Li", "300"), student(t, "2", "Li", "300")}); err != nil {
+		t.Fatal(err)
+	}
+	in := Input{Settings: parsed, Students: &db.View, Readers: map[config.Target]core.Reader{config.TargetAD: dir}, Today: today}
+	removed := func() (names []string) {
+		p, err := Make(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The names of proposed usernames count too.
+		if want := []string{"class-s1", "class-s2", "students-300"}; !slices.Equal(p.Groups, want) {
+			t.Errorf("the settings give %q, want %q", p.Groups, want)
+		}
+		for _, step := range p.Checked.Steps() {
+			if step.Change.Kind == core.ChangeRemoveGroup {
+				names = append(names, step.Change.Before[core.KeyGroup])
+			}
+		}
+		return names
+	}
+	if got := removed(); got != nil {
+		t.Errorf("removed from %q before any run", got)
+	}
+	if err := db.UpdatePlans(t.Context(), nil, []string{"students-500"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := removed(); !slices.Equal(got, []string{"students-500"}) {
+		t.Errorf("removed from %q", got)
+	}
+}

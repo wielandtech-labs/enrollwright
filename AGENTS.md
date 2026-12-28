@@ -45,6 +45,7 @@ internal/importer/       SIS files to core.Student
 internal/rules/          templates, usernames, desired accounts
 internal/lifecycle/      delays, graduates, rollover state
 internal/plan/           compare and order changes
+internal/planstore/      saved plans, their states and approvals
 internal/guard/          limits and refusals
 internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans

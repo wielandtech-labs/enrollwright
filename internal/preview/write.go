@@ -113,6 +113,19 @@ func (w WaitReport) when() string {
 // WriteText writes the summary for a person at a terminal. Details adds a line
 // for each change, review item, and waiting or missing student.
 func (r Report) WriteText(w io.Writer, details bool) error {
+	closing := "There is nothing to change."
+	switch r.Status {
+	case StatusNoChanges:
+	case StatusReady:
+		closing = fmt.Sprintf("%d changes are ready. This was only a preview, so no account was changed.", len(r.Changes))
+	case StatusNeedsApproval:
+		closing = fmt.Sprintf("%d changes would need a person's approval. This was only a preview, so no account was changed.", len(r.Changes))
+	}
+	return r.WriteSummary(w, details, closing)
+}
+
+// WriteSummary is like WriteText, but ends with another text.
+func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 	var b strings.Builder
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
 
@@ -151,14 +164,7 @@ func (r Report) WriteText(w io.Writer, details bool) error {
 	for _, l := range r.Limits {
 		line("Over a limit: %s.", l.Detail)
 	}
-	switch r.Status {
-	case StatusNoChanges:
-		line("There is nothing to change.")
-	case StatusReady:
-		line("%d changes are ready. This was only a preview, so no account was changed.", len(r.Changes))
-	case StatusNeedsApproval:
-		line("%d changes would need a person's approval. This was only a preview, so no account was changed.", len(r.Changes))
-	}
+	line("%s", closing)
 	_, err := io.WriteString(w, strings.TrimPrefix(b.String(), "\n"))
 	return err
 }

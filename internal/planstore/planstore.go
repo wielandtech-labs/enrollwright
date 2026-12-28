@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package planstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/secrets"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
+)
+
+// The events in the audit log for a person's decision about a plan.
+const (
+	KindApprove audit.Kind = "approve_plan"
+	KindReject  audit.Kind = "reject_plan"
+)
+
+// Store saves plans and changes their state.
+type Store struct {
+	Reader
+	db  *store.Store
+	log *audit.Log
+}
+
+// Open gets the plans ready for writing. It creates the audit key if the audit
+// log is still empty, and fails if that key was lost.
+func Open(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, now func() time.Time) (*Store, error) {
+	log, err := audit.Open(ctx, db, keys, now)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := NewReader(&db.View, keys, settings, now)
+	if err != nil {
+		return nil, err
+	}
+	if reader.keyErr != nil {
+		return nil, reader.keyErr
+	}
+	return &Store{Reader: *reader, db: db, log: log}, nil
+}
+
+// NewPlan is what Create saves.
+type NewPlan struct {
+	Checked  guard.Checked
+	ImportID int64  // the last import, which the plan is based on
+	Person   string // who made it
+	// Usernames holds those of all students. Only the ones of accounts that the
+	// plan creates are saved.
+	Usernames   []rules.AssignedUsername
+	TargetNames map[config.Target]string
+	Groups      []string // see preview.Preview
+}
+
+// Created is what Create did.
+type Created struct {
+	ID       int64 // zero if there was nothing to change, so nothing was saved
+	Kept     bool  // the plan with this ID was there already, and is the same
+	Replaced []int64
+}
+
+// Create saves a plan and reserves the usernames of its new accounts for good. It
+// replaces every open plan, because those are based on an older look at the
+// directory. A plan with the same changes that has not started is kept instead,
+// with any approval it has.
+func (s *Store) Create(ctx context.Context, in NewPlan) (Created, error) {
+	out, err := s.create(ctx, in)
+	if err != nil {
+		return Created{}, fmt.Errorf("save the plan: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
+	if strings.TrimSpace(in.Person) == "" {
+		return Created{}, errors.New("a person is required")
+	}
+	latest, err := s.latestImport(ctx)
+	if err != nil {
+		return Created{}, err
+	}
+	if in.ImportID == 0 || in.ImportID != latest {
+		return Created{}, errors.New("it is not based on the last import")
+	}
+	steps := in.Checked.Steps()
+	changes, err := changeRows(steps)
+	if err != nil {
+		return Created{}, err
+	}
+	now := s.now()
+	usernames, err := reservations(in, now)
+	if err != nil {
+		return Created{}, err
+	}
+	limits := []Limit{}
+	state := StateReady
+	for _, t := range in.Checked.Trips() {
+		state = StateNeedsApproval
+		limits = append(limits, Limit{t.Target, t.Kind, t.Count, t.Active, t.String()})
+	}
+	row := store.PlanRow{
+		CreatedAt: store.FormatTime(now), CreatedBy: in.Person, State: string(state), ImportID: in.ImportID,
+		SettingsHash: s.settings, TargetNames: toJSON(in.TargetNames), ChangeCount: int64(len(changes)), Limits: toJSON(limits),
+		Review: toJSON(in.Checked.Review()), GroupNames: toJSON(in.Groups), KeyID: s.seal.keyID,
+	}
+
+	open, same, err := s.openPlans(ctx, latest, row, changes)
+	if err != nil {
+		return Created{}, err
+	}
+	if same != 0 {
+		return Created{ID: same, Kept: true}, nil
+	}
+	var out Created
+	for _, p := range open {
+		out.Replaced = append(out.Replaced, p.ID)
+	}
+	replace := func(why string) ([]store.PlanRow, error) {
+		replaced := slices.Clone(open)
+		for i := range replaced {
+			if err := s.move(&replaced[i], StateExpired, func(p *store.PlanRow) { p.ClosedReason = why }); err != nil {
+				return nil, err
+			}
+		}
+		return replaced, nil
+	}
+	if len(steps) == 0 {
+		replaced, err := replace("a newer plan had nothing to change")
+		if err != nil {
+			return Created{}, err
+		}
+		// There will be no run to save the groups.
+		return out, s.db.UpdatePlans(ctx, replaced, in.Groups)
+	}
+	err = s.db.SavePlan(ctx, usernames, changes, func(id int64) (store.PlanRow, []store.PlanRow, error) {
+		replaced, err := replace(fmt.Sprintf("plan %d replaced it", id))
+		if err != nil {
+			return store.PlanRow{}, nil, err
+		}
+		out.ID, row.ID = id, id
+		row.ChangesMAC = s.seal.changes(id, changes)
+		row.MAC = s.seal.plan(row)
+		return row, replaced, nil
+	})
+	if err != nil {
+		return Created{}, err
+	}
+	return out, nil
+}
+
+// openPlans returns the plans that a new one replaces, or the ID of the one that
+// is the same. An edited plan is neither: it can't be used anyway.
+func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.PlanRow, changes []store.PlanChangeRow) (open []store.PlanRow, same int64, err error) {
+	rows, err := s.view.Plans(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, old := range rows {
+		if !State(old.State).Open() || s.check(old) != nil {
+			continue
+		}
+		open = append(open, old)
+		p, err := s.describe(old, latestImport)
+		if err != nil {
+			return nil, 0, err
+		}
+		// The review items can differ, such as after a username was saved.
+		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames {
+			continue
+		}
+		oldChanges, err := s.view.PlanChanges(ctx, old.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if slices.Equal(oldChanges, changes) && string(old.ChangesMAC) == string(s.seal.changes(old.ID, oldChanges)) {
+			return nil, old.ID, nil
+		}
+	}
+	return open, 0, nil
+}
+
+// reservations returns the username of each account that the plan creates.
+func reservations(in NewPlan, now time.Time) ([]store.Reservation, error) {
+	names := map[string]rules.AssignedUsername{}
+	for _, u := range in.Usernames {
+		names[u.StudentNumber] = u
+	}
+	var out []store.Reservation
+	seen := map[string]bool{} // a student can get an account in several targets
+	for _, step := range in.Checked.Steps() {
+		c := step.Change
+		if c.Kind != core.ChangeCreate {
+			continue
+		}
+		u, ok := names[c.StudentNumber]
+		if !ok || u.Username.Username != c.After[core.KeyUsername] {
+			return nil, fmt.Errorf("student number %q: the new account's username is not the assigned one", c.StudentNumber)
+		}
+		if !seen[c.StudentNumber] && u.Unsaved {
+			out = append(out, store.Reservation{
+				Username: u.Username.Username, StudentNumber: u.StudentNumber, First: u.First, Last: u.Last, ReservedAt: now,
+			})
+		}
+		seen[c.StudentNumber] = true
+	}
+	return out, nil
+}
+
+// Approve lets a plan that is over a limit be applied. The person and the reason
+// go in the audit log too.
+func (s *Store) Approve(ctx context.Context, id int64, person, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("a reason is required")
+	}
+	return s.decide(ctx, id, KindApprove, StateApproved, person, reason, func(p *store.PlanRow) {
+		p.ApprovedBy, p.ApprovedAt, p.ApprovalReason = person, store.FormatTime(s.now()), reason
+	})
+}
+
+// Reject closes a plan that has not started. The reason can be empty.
+func (s *Store) Reject(ctx context.Context, id int64, person, reason string) error {
+	return s.decide(ctx, id, KindReject, StateRejected, person, reason, func(p *store.PlanRow) {
+		p.ClosedBy, p.ClosedReason = person, reason
+	})
+}
+
+func (s *Store) decide(ctx context.Context, id int64, kind audit.Kind, to State, person, reason string, edit func(*store.PlanRow)) error {
+	if strings.TrimSpace(person) == "" {
+		return errors.New("a person is required")
+	}
+	row, _, err := s.current(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.move(&row, to, edit); err != nil {
+		return err
+	}
+	event := audit.Event{Kind: kind, PlanID: id, Person: person, Reason: reason, Result: audit.ResultStarted}
+	if err := s.log.Record(ctx, event); err != nil {
+		return err
+	}
+	event.Result = audit.ResultOK
+	err = s.db.UpdatePlans(ctx, []store.PlanRow{row}, nil)
+	if err != nil {
+		event.Result = audit.ResultFailed
+	}
+	// Stopping the program must not lose the result.
+	if logErr := s.log.Record(context.WithoutCancel(ctx), event); logErr != nil {
+		if err == nil {
+			logErr = fmt.Errorf("plan %d is now %s, but the result could not be saved in the audit log: %w", id, to, logErr)
+		}
+		err = errors.Join(err, logErr)
+	}
+	return err
+}
+
+// Start returns a plan that may be applied now, and marks it as being applied.
+// It works for a plan that is ready or approved, and for one that stopped before
+// it was done. The error matches ErrEdited, ErrOtherKey, ErrExpired,
+// ErrWrongState or store.ErrNoPlan if the plan must not be applied.
+//
+// The plan may be applied only while the store's lock is held. Call Finish at the
+// end. A run may go on after the plan's 24 hours are over.
+func (s *Store) Start(ctx context.Context, id int64) (*FullPlan, error) {
+	row, full, err := s.current(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.move(&row, StateApplying, func(p *store.PlanRow) {
+		if p.StartedAt == "" {
+			p.StartedAt = store.FormatTime(s.now())
+		}
+	}); err != nil {
+		return nil, err
+	}
+	groups, err := groupNames(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.db.UpdatePlans(ctx, []store.PlanRow{row}, groups); err != nil {
+		return nil, err
+	}
+	full.State = StateApplying
+	return full, nil
+}
+
+// Finish records how a run ended. If not all of the plan is done, it can be
+// started again until it expires.
+func (s *Store) Finish(ctx context.Context, id int64, all bool) error {
+	row, _, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	to := StatePartial
+	if all {
+		to = StateApplied
+	}
+	if err := s.move(&row, to, nil); err != nil {
+		return err
+	}
+	return s.db.UpdatePlans(ctx, []store.PlanRow{row}, nil)
+}
+
+// current returns a plan that has not expired. If it has, that becomes final.
+func (s *Store) current(ctx context.Context, id int64) (store.PlanRow, *FullPlan, error) {
+	row, full, err := s.load(ctx, id)
+	if err != nil {
+		return store.PlanRow{}, nil, err
+	}
+	if full.State != StateExpired {
+		return row, full, nil
+	}
+	err = fmt.Errorf("plan %d: %w: %s. Make a new one with \"enrollwright plan create\"", id, ErrExpired, full.ClosedReason)
+	if State(row.State).Open() {
+		moveErr := s.move(&row, StateExpired, func(p *store.PlanRow) { p.ClosedReason = full.ClosedReason })
+		if moveErr == nil {
+			moveErr = s.db.UpdatePlans(ctx, []store.PlanRow{row}, nil)
+		}
+		err = errors.Join(err, moveErr)
+	}
+	return store.PlanRow{}, nil, err
+}
+
+// move is the only way to change the state of a plan. It does not save it.
+func (s *Store) move(p *store.PlanRow, to State, edit func(*store.PlanRow)) error {
+	from := State(p.State)
+	if !from.canBecome(to) {
+		return fmt.Errorf("plan %d: %w: it is %s, so it can't become %s", p.ID, ErrWrongState, from, to)
+	}
+	p.State = string(to)
+	if edit != nil {
+		edit(p)
+	}
+	p.MAC = s.seal.plan(*p)
+	return nil
+}
+
+func groupNames(p store.PlanRow) ([]string, error) {
+	var names []string
+	if err := json.Unmarshal([]byte(p.GroupNames), &names); err != nil {
+		return nil, fmt.Errorf("plan %d: %w", p.ID, err)
+	}
+	return names, nil
+}

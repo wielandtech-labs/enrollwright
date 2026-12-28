@@ -46,8 +46,13 @@ type Preview struct {
 	// last import. Nothing changes for them.
 	Missing []string
 
+	// TargetNames holds the name that each connector gives its target.
+	TargetNames map[config.Target]string
+	// Groups holds the group names that the settings give now. Once the run has
+	// happened, later ones need them. See plan.Input.
+	Groups []string
+
 	settings *config.Settings
-	names    map[config.Target]string // as the connectors give them
 	students map[string]core.Student
 }
 
@@ -78,7 +83,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	p := &Preview{
 		Import: latest, settings: in.Settings,
-		names: map[config.Target]string{}, students: map[string]core.Student{},
+		TargetNames: map[config.Target]string{}, students: map[string]core.Student{},
 	}
 	existing, accounts, err := p.read(ctx, in)
 	if err != nil {
@@ -135,6 +140,18 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Those of proposed usernames are not among the names yet.
+	p.Groups = slices.Clone(groups)
+	for _, a := range desired.Accounts {
+		p.Groups = append(p.Groups, a.Groups...)
+	}
+	slices.Sort(p.Groups)
+	p.Groups = slices.Compact(p.Groups)
+	earlier, err := in.Students.EarlierGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groups = append(groups, earlier...)
 	check := func(result rules.AccountResult) (guard.Checked, error) {
 		// Enable and SetPassword stay empty: nothing records yet which accounts
 		// Enrollwright turned off, so an account that is off is only reported.
@@ -181,7 +198,7 @@ func (p *Preview) read(ctx context.Context, in Input) (map[config.Target]plan.Ex
 		if reader == nil {
 			return nil, nil, fmt.Errorf("there is no connection to %s", target)
 		}
-		p.names[target] = reader.Name()
+		p.TargetNames[target] = reader.Name()
 		e := plan.Existing{Capabilities: reader.Capabilities()}
 		var err error
 		if e.Accounts, err = reader.List(ctx); err != nil {
