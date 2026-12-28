@@ -236,7 +236,7 @@ func TestSampleDistrict(t *testing.T) {
 	// This one is well formed, but only 4 of the 10 active students are left.
 	sample("90-bad-most-students-missing.csv")
 	_, err = Run(t.Context(), db, src, time.UTC, fivePercent)
-	if r := rejection(t, err); !strings.Contains(r.Error(), "from 10 to 4. 6 count toward the limit, which is 5% of 10") {
+	if r := rejection(t, err); !strings.Contains(r.Error(), "from 10 to 4. 6 count toward the limit on the total, which is 5% of 10") {
 		t.Errorf("rejected with %v", r)
 	}
 	if !reflect.DeepEqual(snapshotOf(t, db), before) {

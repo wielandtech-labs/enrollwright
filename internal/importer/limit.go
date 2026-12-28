@@ -19,12 +19,14 @@ import (
 )
 
 // KindAcceptImport is the audit event for an export that a person accepted
-// although it has too few active students.
+// although too many active students are gone from it.
 const KindAcceptImport audit.Kind = "accept_import"
 
-// Limit is how far the number of active students may drop.
+// Limit is how many active students may be gone from an export.
 type Limit struct {
-	MaxDropPercent float64 // config.Limits.MaxImportDropPercent
+	// MaxDropPercent is config.Limits.MaxImportDropPercent. It is for the drop in
+	// the total and for the students who left, whether or not others joined.
+	MaxDropPercent float64
 	// GraduatesUntil is config.Rollover.Closes. Graduates don't count toward the
 	// limit from May 1 to this day.
 	GraduatesUntil config.MonthDay
@@ -33,7 +35,7 @@ type Limit struct {
 }
 
 // Acceptance is a person's decision to import one export that was rejected for
-// having too few active students.
+// being over a limit.
 type Acceptance struct {
 	ID     string // from the rejection
 	Person string
@@ -55,7 +57,7 @@ func exportID(imp, latest store.Import) (string, error) {
 	return hex.EncodeToString(sum[:6]), nil
 }
 
-// saveWithin saves the import if it is within the limit, or was accepted.
+// saveWithin saves the import if it is within the limits, or was accepted.
 func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, students []core.Student, today time.Time, limit Limit) (store.Import, error) {
 	drop, err := checkDrop(ctx, db, latest, students, today, limit)
 	if err != nil {
@@ -68,7 +70,7 @@ func saveWithin(ctx context.Context, db *store.Store, imp, latest store.Import, 
 	accept := limit.Accept
 	switch {
 	case !drop.TooMany && accept != nil:
-		return store.Import{}, reject(`this export is within the limit, so there is nothing to accept. Run "enrollwright import" instead`)
+		return store.Import{}, reject(`this export is within the limits, so there is nothing to accept. Run "enrollwright import" instead`)
 	case !drop.TooMany:
 		return db.SaveImport(ctx, imp, students)
 	case accept == nil:

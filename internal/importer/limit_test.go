@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +247,75 @@ func TestTimeOfGraduation(t *testing.T) {
 		if d, err := checkDrop(t.Context(), db, saved, students, today, limit); err != nil || d.TooMany != tooMany {
 			t.Errorf("%s: %+v, %v; want TooMany %v", day, d, err, tooMany)
 		}
+	}
+}
+
+// An export with other students in place of many is rejected although the total
+// stays the same. A person can still accept it.
+func TestSwappedStudents(t *testing.T) {
+	students := actives(generated(t, 200))[:100]
+	for name, every := range map[string]int{"half": 2, "all": 1} {
+		t.Run(name, func(t *testing.T) {
+			src, db := newSource(t, mappedColumns()), newDB(t)
+			put(t, src.Path, "students.csv", export(t, students, devdata.FormatMapped, devdata.FaultNone))
+			mustRun(t, db, src)
+			before := snapshotOf(t, db)
+
+			swapped := slices.Clone(students)
+			for i := 0; i < len(swapped); i += every {
+				swapped[i].StudentNumber = "9" + swapped[i].StudentNumber
+			}
+			put(t, src.Path, "students.csv", export(t, swapped, devdata.FormatMapped, devdata.FaultNone))
+			_, err := Run(t.Context(), db, src, time.UTC, fivePercent)
+			r := rejection(t, err).Error()
+			if !strings.Contains(r, "from 100 to 100. ") || !strings.Contains(r, "limit on students who left") || strings.Contains(r, "limit on the total") {
+				t.Errorf("rejected with %s", r)
+			}
+			if !reflect.DeepEqual(snapshotOf(t, db), before) {
+				t.Error("the snapshot changed")
+			}
+			if left := files(t, src.Path); len(left) != 1 {
+				t.Errorf("the rejected file is gone: %v", left)
+			}
+
+			l := openLog(t, db)
+			accept := &Acceptance{ID: offeredID(t, err), Person: "tech", Reason: "new numbers", OpenLog: func() (*audit.Log, error) { return l, nil }}
+			report, err := Run(t.Context(), db, src, time.UTC, Limit{MaxDropPercent: 5, Accept: accept})
+			if err != nil || report.Import.ActiveCount != 100 {
+				t.Errorf("report = %+v, err = %v", report, err)
+			}
+			if e := events(t, db); len(e) != 2 || !strings.Contains(e[0].Reason, "limit on students who left") {
+				t.Errorf("events = %+v", e)
+			}
+		})
+	}
+}
+
+// Every day of a school year is imported, with the rollover on its own day.
+func TestYearIsImported(t *testing.T) {
+	db := newDB(t)
+	timeline, err := devdata.Timeline(devdata.MinStudents, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := Limit{MaxDropPercent: 5, GraduatesUntil: config.MonthDay{Month: time.August, Day: 31}}
+	days, saved := 0, 0
+	for day, students := range timeline {
+		data := export(t, students, devdata.FormatMapped, devdata.FaultNone)
+		in := contents{name: "students.csv", fileHash: hash(data), mappingHash: "x", parse: func() (parsed, error) {
+			list, _, err := Parse(data, mappedColumns())
+			return parsed{students: list}, err
+		}}
+		var report Report
+		if err := save(t.Context(), db, in, day, limit, &report); err != nil {
+			t.Fatalf("%s: %v", day.Format(time.DateOnly), err)
+		}
+		days++
+		if !report.Skipped {
+			saved++
+		}
+	}
+	if days != 365 || saved < 10 {
+		t.Errorf("%d days, of which %d brought changes", days, saved)
 	}
 }
