@@ -15,6 +15,7 @@ const usage = `Usage: enrollwright <command>
 Commands:
   config check --config PATH   Check a settings file and print every problem
   db backup BACKUP             Copy the database, even while it is in use
+  devdata --out DIR            Write made-up student exports for development and tests
   version                      Print the version, commit and build date
 `
 
@@ -35,6 +36,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "devdata" {
+		return runDevdata(args[1:], stdout, stderr)
 	}
 	// Nothing useful can be done if writing to stderr fails.
 	_, _ = fmt.Fprint(stderr, usage)

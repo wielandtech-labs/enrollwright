@@ -48,6 +48,7 @@ internal/apply/          carry out plans
 internal/audit/          append-only log
 internal/connector/      ad, entra, google, file, contracttest
 internal/web/            dashboard
+internal/devdata/        made-up students, exports and school years
 ```
 
 `rules`, `lifecycle`, `plan` and `guard` are pure: no network, no database, no clock. Pass the time in.
