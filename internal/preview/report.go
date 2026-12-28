@@ -272,9 +272,10 @@ func shownKeys(settings *config.Settings, showNames bool) (func(key string) bool
 		return slices.ContainsFunc([]string{"First", "Middle", "Last", "Preferred", "Username", "Extra"}, uses)
 	}
 	shown := map[string]bool{
-		core.KeyEnabled:   true,
-		core.KeyPlacement: !named(templates.OU.Uses),
-		core.KeyGroup:     !slices.ContainsFunc(templates.Groups, func(t *tmpl.Template) bool { return named(t.Uses) }),
+		core.KeyEnabled:            true,
+		core.KeyMustChangePassword: true,
+		core.KeyPlacement:          !named(templates.OU.Uses),
+		core.KeyGroup:              !slices.ContainsFunc(templates.Groups, func(t *tmpl.Template) bool { return named(t.Uses) }),
 	}
 	return func(key string) bool { return shown[key] }, nil
 }

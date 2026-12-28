@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>First passwords, school {{ .School }}</title>
+<style>
+body { font: 11pt/1.4 system-ui, sans-serif; margin: 1.5rem; color: #000; background: #fff; }
+.note { border: 2px solid #000; padding: .5rem .75rem; max-width: 45rem; }
+section { break-after: page; }
+section:last-of-type { break-after: auto; }
+h1 { font-size: 14pt; }
+h2 { font-size: 12pt; break-after: avoid; }
+.slips { display: grid; grid-template-columns: 1fr 1fr; }
+.slip { border: 1px dashed #555; padding: .75rem; break-inside: avoid; overflow-wrap: anywhere; }
+.name { font-weight: bold; }
+dl { margin: .25rem 0 0; }
+dt { font-size: 9pt; }
+dd { margin: 0 0 .25rem; }
+.password { font: bold 14pt/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+@page { margin: 12mm; }
+@media print { body { margin: 0; } .note { display: none; } }
+</style>
+</head>
+<body>
+<h1>First passwords, school {{ .School }}</h1>
+<p class="note">Anyone who has this file can sign in as these students. Print it, delete the file, then cut out one slip for each student. This note is not printed.</p>
+{{- range .Groups }}
+<section>
+<h2>{{ .Title }}</h2>
+<div class="slips">
+{{- range .Slips }}
+<div class="slip">
+<div class="name">{{ .Name }}</div>
+<div>Grade {{ .Grade }}</div>
+<dl>
+{{- range .Accounts }}
+<dt>Username</dt><dd>{{ .Username }}</dd>
+{{- if .Email }}
+<dt>Email</dt><dd>{{ .Email }}</dd>
+{{- end }}
+<dt>Works for</dt><dd>{{ range $i, $target := .Works }}{{ if $i }}, {{ end }}{{ $target }}{{ end }}</dd>
+{{- end }}
+<dt>Password</dt><dd class="password">{{ .Password.Reveal }}</dd>
+</dl>
+</div>
+{{- end }}
+</div>
+</section>
+{{- end }}
+</body>
+</html>

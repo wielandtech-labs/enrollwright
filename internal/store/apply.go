@@ -52,14 +52,20 @@ type Switch struct {
 }
 
 // SaveProgress records that a change was made. If the change turned an account on
-// or off, turned says so, and otherwise it is nil.
-func (s *Store) SaveProgress(ctx context.Context, p ProgressRow, turned *Switch) error {
+// or off, turned says so. If it gave the account a password, password says which.
+// Otherwise they are nil.
+func (s *Store) SaveProgress(ctx context.Context, p ProgressRow, turned *Switch, password *PasswordUse) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO plan_progress (plan_id, position, change_id, target_id, version, made_at, mac)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			p.PlanID, p.Position, p.ChangeID, p.TargetID, p.Version, p.MadeAt, p.MAC); err != nil {
 			return err
+		}
+		if password != nil {
+			if err := savePasswordUse(ctx, tx, *password); err != nil {
+				return err
+			}
 		}
 		switch {
 		case turned == nil:

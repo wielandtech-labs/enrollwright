@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -56,12 +57,15 @@ func (d *district) addAD() string {
 	return path
 }
 
+// passwordHashes finds what the file connector saves. Every hash has its own salt.
+var passwordHashes = regexp.MustCompile(`pbkdf2-sha256\$[^,\n]+`)
+
 // wantFile compares a CSV file with one in testdata/expected.
 func wantFile(t *testing.T, path, expected string) {
 	t.Helper()
 	lines := func(path string) string { return strings.ReplaceAll(readFile(t, path), "\r\n", "\n") }
 	want := lines(filepath.Join(sampleData, "expected", expected))
-	if got := lines(path); got != want {
+	if got := passwordHashes.ReplaceAllString(lines(path), "HASH"); got != want {
 		t.Errorf("%s: got\n%s\nwant\n%s", expected, got, want)
 	}
 }

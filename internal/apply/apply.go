@@ -15,6 +15,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/passwords"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
@@ -36,6 +37,8 @@ type Input struct {
 	DB       *store.Store
 	Plans    *planstore.Store
 	Log      *audit.Log
+	// Passwords gives new accounts their first password.
+	Passwords *passwords.Keeper
 	// Connectors holds the targets that are turned on. See TargetsOn.
 	Connectors map[config.Target]core.Connector
 	Person     string // who started the run
@@ -134,6 +137,13 @@ type run struct {
 	skipped   map[account]int // where each is in report.Skipped
 	failedOUs map[config.Target][]string
 	failures  int // in a row
+
+	students map[string]core.Student         // with graduation years, by student number
+	existing map[config.Target]plan.Existing // of the targets with changes left
+	// By student number: who has an account in one of these targets, and who gets a
+	// new password for one.
+	hasAccount, resets map[string]bool
+	allListed          bool // existing has every target
 }
 
 // check looks at the changes that are left, with the directory as it is now.
@@ -171,13 +181,21 @@ func (r *run) check(ctx context.Context) (guard.Checked, error) {
 			return guard.Checked{}, err
 		}
 	}
-	students, err := r.DB.Students(ctx)
+	r.existing, r.allListed = existing, len(existing) == len(r.Settings.Targets)
+	r.hasAccount, r.resets = map[string]bool{}, map[string]bool{}
+	for _, e := range existing {
+		for _, a := range e.Accounts {
+			r.hasAccount[a.StudentNumber] = true
+		}
+	}
+	for _, step := range r.report.Plan.Steps {
+		if step.Change.Kind == core.ChangeSetPassword {
+			r.resets[step.Change.StudentNumber] = true
+		}
+	}
+	numbers, err := r.readStudents(ctx)
 	if err != nil {
 		return guard.Checked{}, err
-	}
-	numbers := make([]string, len(students))
-	for i, s := range students {
-		numbers[i] = s.StudentNumber
 	}
 	checked, err := guard.Check(guard.Input{
 		Plan: plan.Plan{Steps: left}, Existing: existing, Students: numbers,
@@ -197,6 +215,58 @@ func (r *run) check(ctx context.Context) (guard.Checked, error) {
 	return checked, nil
 }
 
+// readStudents returns the numbers of all students.
+func (r *run) readStudents(ctx context.Context) ([]string, error) {
+	students, err := r.DB.Students(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// As when the plan was made: the grades are as old as the import.
+	year := r.report.Plan.SchoolYear
+	if year == 0 {
+		imported, err := r.DB.Import(ctx, r.report.Plan.ImportID)
+		if err != nil {
+			return nil, err
+		}
+		year, _ = rules.SchoolYearEnd(imported.ImportedAt, r.Settings)
+	}
+	numbers := make([]string, len(students))
+	r.students = make(map[string]core.Student, len(students))
+	for i, s := range students {
+		numbers[i] = s.StudentNumber
+		// Without a year, only a password template that needs it fails.
+		s.GradYear, _ = rules.GraduationYear(s.Student, year)
+		r.students[s.StudentNumber] = s.Student
+	}
+	return numbers, nil
+}
+
+// withPassword fills in the password of a change that needs one, and says who has
+// to know about it once the change is made. Use is nil for other changes.
+func (r *run) withPassword(ctx context.Context, step plan.Step) (_ plan.Step, use *store.PasswordUse, err error) {
+	c := &step.Change
+	if c.Kind != core.ChangeCreate && c.Kind != core.ChangeSetPassword {
+		return step, nil, nil
+	}
+	use = &store.PasswordUse{
+		Connector: r.Connectors[step.Target].Name(), Username: c.After[core.KeyUsername], Email: c.After[core.KeyEmail],
+	}
+	if c.Kind == core.ChangeSetPassword {
+		accounts := r.existing[step.Target].Accounts
+		if i := slices.IndexFunc(accounts, func(a core.Account) bool { return a.StudentNumber == c.StudentNumber }); i >= 0 {
+			use.Username, use.Email = accounts[i].Username, accounts[i].Email
+		}
+	}
+	request := passwords.Request{
+		PlanID: r.report.Plan.ID, Student: r.students[c.StudentNumber], Username: use.Username,
+		New: r.resets[c.StudentNumber], NoAccount: r.allListed && !r.hasAccount[c.StudentNumber],
+	}
+	// Ctrl+C lets the change finish, and this is a part of it.
+	ctx = context.WithoutCancel(ctx)
+	c.Password, use.PasswordID, err = r.Passwords.For(ctx, request)
+	return step, use, err
+}
+
 // withResult gives a change the ID and version that the change before it, to the
 // same account, returned.
 func (r *run) withResult(step plan.Step) plan.Step {
@@ -207,8 +277,8 @@ func (r *run) withResult(step plan.Step) plan.Step {
 }
 
 // withoutNewAccounts leaves out the students who would get an account in a real
-// directory. Nothing makes first passwords yet, and nothing has looked for
-// accounts that they already have there but that aren't linked to them.
+// directory. Nothing has looked for accounts that they already have there but that
+// aren't linked to them.
 func (r *run) withoutNewAccounts(steps []plan.Step) []plan.Step {
 	refused := map[account]bool{}
 	return slices.DeleteFunc(steps, func(step plan.Step) bool {
@@ -287,14 +357,21 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 			r.report.Stopped = "it was interrupted"
 			return nil
 		}
-		step = r.withResult(step)
+		step, password, err := r.withPassword(ctx, r.withResult(step))
+		if problem, ok := errors.AsType[passwords.Problem](err); ok {
+			r.skip(step, problem.Error(), nil)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("the change was not made, because the student's first password could not be saved or read: %w", err)
+		}
 		result, turned, err := r.change(ctx, step)
 		switch {
 		case errors.Is(err, audit.ErrNotSent), errors.Is(err, audit.ErrResultNotSaved), errors.Is(err, errNotRead):
 			return hideDetail(err)
 		case err == nil:
 			// The change is made, so save that even if someone presses Ctrl+C now.
-			if err := r.Plans.Made(context.WithoutCancel(ctx), r.report.Plan.ID, step.Change.ID, positions[step.Change.ID], result, turned); err != nil {
+			if err := r.Plans.Made(context.WithoutCancel(ctx), r.report.Plan.ID, step.Change.ID, positions[step.Change.ID], result, turned, password); err != nil {
 				return err
 			}
 			r.latest[accountOf(step)] = result

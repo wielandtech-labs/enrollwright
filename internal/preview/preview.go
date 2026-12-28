@@ -112,6 +112,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	var numbers, later []string
 	var waiting []Waiting
 	reasons := map[string]string{}
+	mustChange := map[config.Target][]string{}
 	for _, s := range saved {
 		everyone, numbers = append(everyone, s.Student), append(numbers, s.StudentNumber)
 		p.students[s.StudentNumber] = s.Student
@@ -119,6 +120,11 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		switch d.State {
 		case lifecycle.StateOn:
 			want.Enable = append(want.Enable, s.Student)
+			for _, target := range in.Settings.Targets {
+				if rules.MustChangePassword(in.Settings, target, s.Grade) {
+					mustChange[target] = append(mustChange[target], s.StudentNumber)
+				}
+			}
 		case lifecycle.StateOff:
 			want.Disable = append(want.Disable, s.StudentNumber)
 			reasons[s.StudentNumber] = d.Reason
@@ -157,7 +163,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		// password, so an account that is off is only reported.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
-			Students: numbers, Groups: groups, Reasons: reasons,
+			Students: numbers, Groups: groups, Reasons: reasons, MustChange: mustChange,
 		})
 		if err != nil {
 			return guard.Checked{}, err

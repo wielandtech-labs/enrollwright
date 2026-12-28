@@ -150,6 +150,13 @@ func TestEachChange(t *testing.T) {
 			"google set_password 1 >",
 			"google enable 1 enabled=false>enabled=true",
 		}, nil},
+		{"a password that must be changed", func(e edit) {
+			e.in.SetPassword = []string{"1"}
+			e.in.MustChange = map[config.Target][]string{google: {"1"}}
+		}, []string{"google set_password 1 >must_change_password=true"}, nil},
+		{"must change, but gets no password", func(e edit) {
+			e.in.MustChange = map[config.Target][]string{google: {"1"}}
+		}, nil, nil},
 		{"turned off by someone else", func(e edit) { e.have.Enabled, e.want.Placement = false, "/Students/400" },
 			nil, []string{"1:account_disabled"}},
 		{"no password for an account that goes off", func(e edit) {
@@ -186,6 +193,29 @@ func TestEachChange(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCreateWithMustChange(t *testing.T) {
+	const ad = config.TargetAD
+	forAD := desired("1")
+	forAD.Target, forAD.Placement = string(ad), "OU=300,OU=Students"
+	in := input([]core.DesiredAccount{desired("1"), forAD})
+	in.Targets = append(in.Targets, ad)
+	in.Existing[ad] = Existing{OUs: []string{"OU=Students", "OU=300,OU=Students"}, Capabilities: core.Capabilities{Changes: allKinds}}
+	in.MustChange = map[config.Target][]string{ad: {"1"}}
+	found := 0
+	for _, s := range mustMake(t, in).Steps {
+		if s.Change.Kind != core.ChangeCreate {
+			continue
+		}
+		found++
+		if value, ok := s.Change.After[core.KeyMustChangePassword]; ok != (s.Target == ad) || ok && value != "true" {
+			t.Errorf("%s: must change = %q, %v", s.Target, value, ok)
+		}
+	}
+	if found != 2 {
+		t.Errorf("%d creates, want 2", found)
 	}
 }
 
