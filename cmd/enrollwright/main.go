@@ -25,6 +25,8 @@ Commands:
   import accept ID --reason TEXT --config PATH
                                Import an export that was rejected for having too
                                few active students
+  preview --config PATH        Show what a run would change, without changing any
+                               account
   rules test --config PATH --student-number N
                                Show what the templates give for one student
   secrets set NAME             Store a credential for a directory
@@ -62,6 +64,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "preview" {
+		return runPreview(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "rules" {
 		return runRules(args[1:], stdout, stderr)

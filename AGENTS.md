@@ -46,6 +46,7 @@ internal/rules/          templates, usernames, desired accounts
 internal/lifecycle/      delays, graduates, rollover state
 internal/plan/           compare and order changes
 internal/guard/          limits and refusals
+internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans
 internal/audit/          append-only log
 internal/connector/      ad, entra, google, file, contracttest

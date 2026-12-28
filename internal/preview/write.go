@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package preview
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"unicode"
+
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+)
+
+// WriteJSON writes the whole report.
+func (r Report) WriteJSON(w io.Writer) error {
+	out := json.NewEncoder(w)
+	out.SetIndent("", "  ")
+	out.SetEscapeHTML(false)
+	return out.Encode(r)
+}
+
+// WriteCSV writes a line for each change, limit, review item and waiting student,
+// for a spreadsheet. The first column says which of these it is.
+func (r Report) WriteCSV(w io.Writer) error {
+	out := csv.NewWriter(w)
+	write := func(record, target string, s Student, kind, details, reason string) error {
+		cells := []string{record, target, s.School, s.Number, s.Name, kind, details, reason}
+		if r.NamesHidden {
+			cells = slices.Delete(cells, 4, 5)
+		}
+		for i, cell := range cells {
+			// A spreadsheet would run these as formulas.
+			if cell != "" && strings.ContainsRune("=+-@\t\r\n", rune(cell[0])) {
+				cells[i] = "'" + cell
+			}
+		}
+		return out.Write(cells)
+	}
+	if err := write("record", "target", Student{Number: "student_number", Name: "student_name", School: "school"}, "type", "details", "reason"); err != nil {
+		return err
+	}
+	for _, c := range r.Changes {
+		if err := write("change", c.Target, c.Student, string(c.Kind), c.details(), c.Reason); err != nil {
+			return err
+		}
+	}
+	for _, l := range r.Limits {
+		if err := write("limit", l.Target, Student{}, string(l.Kind), "", l.Detail); err != nil {
+			return err
+		}
+	}
+	for _, v := range r.Review {
+		if err := write("review", "", v.Student, string(v.Kind), "", v.Detail); err != nil {
+			return err
+		}
+	}
+	for _, v := range r.Waiting {
+		if err := write("waiting", "", v.Student, string(core.ChangeDisable), v.when(), v.Reason); err != nil {
+			return err
+		}
+	}
+	out.Flush()
+	return out.Error()
+}
+
+// details says what a change sets, such as "enabled: true -> false". A hidden
+// value leaves only the name of what is set.
+func (c ChangeReport) details() string {
+	parts := make([]string, len(c.Fields))
+	for i, key := range c.Fields {
+		before, hadBefore := c.Before[key]
+		after, hasAfter := c.After[key]
+		part := strings.TrimPrefix(key, core.FieldKey(""))
+		switch {
+		case hadBefore && hasAfter:
+			part += ": " + orBlank(before) + " -> " + orBlank(after)
+		case hadBefore:
+			part += ": was " + orBlank(before)
+		case hasAfter:
+			part += ": " + orBlank(after)
+		}
+		parts[i] = part
+	}
+	return strings.Join(parts, "; ")
+}
+
+func orBlank(value string) string {
+	if value == "" {
+		return "(blank)"
+	}
+	return value
+}
+
+func (w WaitReport) when() string {
+	if w.Due == "" {
+		return "no exit date to count from"
+	}
+	return "due " + w.Due
+}
+
+// WriteText writes the summary for a person at a terminal. Details adds a line
+// for each change, review item and waiting student.
+func (r Report) WriteText(w io.Writer, details bool) error {
+	var b strings.Builder
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
+
+	if len(r.Changes) > 0 {
+		line("Changes by target and school:")
+		b.WriteString(r.summaryTable())
+	}
+	if len(r.Review) > 0 {
+		line("\nFor a person to look at (nothing is done about these):")
+		var order []string
+		counts := map[string]int{}
+		for _, v := range r.Review {
+			if counts[string(v.Kind)]++; counts[string(v.Kind)] == 1 {
+				order = append(order, string(v.Kind))
+			}
+		}
+		slices.Sort(order)
+		t := newTable(&b)
+		for _, kind := range order {
+			t.row("  "+kind, strconv.Itoa(counts[kind]))
+		}
+		t.flush()
+	}
+	if n := len(r.Waiting); n > 0 {
+		line("\nStudents whose accounts are due to be disabled later: %d", n)
+	}
+	if r.Missing > 0 {
+		line("\nActive students who are not in the last import: %d. Their accounts stay as they are.", r.Missing)
+	}
+
+	if details {
+		r.writeDetails(&b)
+	}
+
+	line("")
+	for _, l := range r.Limits {
+		line("Over a limit: %s.", l.Detail)
+	}
+	switch r.Status {
+	case StatusNoChanges:
+		line("There is nothing to change.")
+	case StatusReady:
+		line("%d changes are ready. This was only a preview, so no account was changed.", len(r.Changes))
+	case StatusNeedsApproval:
+		line("%d changes would need a person's approval. This was only a preview, so no account was changed.", len(r.Changes))
+	}
+	_, err := io.WriteString(w, strings.TrimPrefix(b.String(), "\n"))
+	return err
+}
+
+func (r Report) summaryTable() string {
+	var used []core.ChangeKind
+	for _, kind := range kinds {
+		if slices.ContainsFunc(r.Summary, func(c Count) bool { return c.Kind == kind }) {
+			used = append(used, kind)
+		}
+	}
+	var b strings.Builder
+	t := newTable(&b)
+	header := []string{"TARGET", "SCHOOL"}
+	for _, kind := range used {
+		header = append(header, strings.ToUpper(string(kind)))
+	}
+	t.row(header...)
+	// The summary is sorted, so the lines of one target and school are together.
+	for i := 0; i < len(r.Summary); {
+		first := r.Summary[i]
+		cells := make([]string, 2+len(used))
+		cells[0], cells[1] = first.Target, first.School
+		for ; i < len(r.Summary) && r.Summary[i].Target == first.Target && r.Summary[i].School == first.School; i++ {
+			cells[2+slices.Index(used, r.Summary[i].Kind)] = strconv.Itoa(r.Summary[i].Count)
+		}
+		t.row(cells...)
+	}
+	t.flush()
+	return b.String()
+}
+
+func (r Report) writeDetails(b *strings.Builder) {
+	// Without names, the column is left out.
+	who := func(number, name string) []string {
+		if r.NamesHidden {
+			return []string{number}
+		}
+		return []string{number, name}
+	}
+	section := func(title string, header []string) table {
+		b.WriteString("\n" + title + ":\n")
+		t := newTable(b)
+		t.row(header...)
+		return t
+	}
+	if len(r.Changes) > 0 {
+		t := section("Changes, in order", append(who("STUDENT", "NAME"), "TARGET", "CHANGE", "DETAILS", "REASON"))
+		for _, c := range r.Changes {
+			t.row(append(who(c.Number, c.Name), c.Target, string(c.Kind), c.details(), c.Reason)...)
+		}
+		t.flush()
+	}
+	if len(r.Review) > 0 {
+		t := section("For a person to look at", append(who("STUDENT", "NAME"), "KIND", "DETAILS"))
+		for _, v := range r.Review {
+			t.row(append(who(v.Number, v.Name), string(v.Kind), v.Detail)...)
+		}
+		t.flush()
+	}
+	if len(r.Waiting) > 0 {
+		t := section("To be disabled later", append(who("STUDENT", "NAME"), "WHEN", "REASON"))
+		for _, v := range r.Waiting {
+			t.row(append(who(v.Number, v.Name), v.when(), v.Reason)...)
+		}
+		t.flush()
+	}
+}
+
+type table struct{ tab *tabwriter.Writer }
+
+func newTable(b *strings.Builder) table { return table{tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)} }
+
+// row and flush can't fail, because a table writes to a strings.Builder.
+func (t table) row(cells ...string) {
+	for i, cell := range cells {
+		if cell == "" {
+			cell = "-"
+		}
+		// Control characters could move the cursor and hide other rows.
+		cells[i] = strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, cell)
+	}
+	_, _ = fmt.Fprintln(t.tab, strings.Join(cells, "\t"))
+}
+
+func (t table) flush() { _ = t.tab.Flush() }

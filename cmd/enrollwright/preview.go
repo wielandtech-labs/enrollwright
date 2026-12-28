@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+)
+
+const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--create-db] [--details]
+           [--show-names] [--school-year YEAR] [--format json|csv --out FILE]
+
+Shows what a run would change in each directory. No account is changed, and no
+username is saved. The SIS export is imported first, just as "import" does it. If
+there is no new export, the preview uses the last import.
+
+  --config PATH       The settings file
+  --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
+  --create-db         Create the database if it does not exist. Use it only for
+                      the first import, so that a mistyped path is noticed later
+  --details           List every change, not only how many there are
+  --show-names        Add names, usernames and email addresses
+  --school-year YEAR  The year in which the export's school year ends, such as
+                      2027. Needed only if the date of the import does not show it
+  --format FORMAT     Also write every change to a file, as json or csv
+  --out FILE          The file to write. It must not exist yet
+
+Exit codes: 0 nothing to change, 10 changes are ready, 11 the changes need
+approval, 2 the export, settings or arguments were rejected, 1 any other error.
+`
+
+// The exit codes of a preview, besides 1 and 2.
+var previewCodes = map[preview.Status]int{
+	preview.StatusNoChanges:     0,
+	preview.StatusReady:         10,
+	preview.StatusNeedsApproval: 11,
+}
+
+type previewOptions struct {
+	settings, database string
+	create             bool
+	details, showNames bool
+	schoolYear         int
+	format, out        string
+}
+
+// errNoConnector means the settings name a real directory.
+var errNoConnector = errors.New("this version can't connect to real directories")
+
+// runPreview is previewCommand, but stops cleanly on Ctrl+C.
+func runPreview(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return previewCommand(ctx, args, stdout, stderr)
+}
+
+func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("preview", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() { _, _ = fmt.Fprint(stderr, previewUsage) }
+	var opts previewOptions
+	flags.StringVar(&opts.settings, "config", "", "")
+	flags.StringVar(&opts.database, "db", defaultDatabase, "")
+	flags.BoolVar(&opts.create, "create-db", false, "")
+	flags.BoolVar(&opts.details, "details", false, "")
+	flags.BoolVar(&opts.showNames, "show-names", false, "")
+	flags.IntVar(&opts.schoolYear, "school-year", 0, "")
+	flags.StringVar(&opts.format, "format", "", "")
+	flags.StringVar(&opts.out, "out", "", "")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if opts.settings == "" || flags.NArg() > 0 {
+		flags.Usage()
+		return 2
+	}
+	if !schoolYearOK(flags, opts.schoolYear, stderr) {
+		return 2
+	}
+	wrong := func(problem string) int {
+		_, _ = fmt.Fprintln(stderr, "enrollwright:", problem)
+		return 2
+	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	switch {
+	case given["format"] && opts.format != "json" && opts.format != "csv":
+		return wrong("--format must be json or csv")
+	case given["format"] != given["out"] || given["out"] && strings.TrimSpace(opts.out) == "":
+		return wrong("--format and --out FILE are used together")
+	}
+	if given["out"] {
+		// The import can take a while, so notice this first.
+		if _, err := os.Lstat(opts.out); err == nil {
+			return wrong(opts.out + " already exists. Choose another file for --out")
+		}
+	}
+
+	made, err := makePreview(ctx, opts, stdout, stderr)
+	if err != nil {
+		if errors.Is(err, rules.ErrSchoolYearUnknown) {
+			err = fmt.Errorf("%w. To say which, add --school-year", err)
+		}
+		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
+		_, invalid := errors.AsType[config.Problems](err)
+		_, rejected := errors.AsType[*importer.Rejection](err)
+		if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) {
+			return 2
+		}
+		return 1
+	}
+	if err := writePreview(made, opts, stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
+		return 1
+	}
+	return previewCodes[made.Status()]
+}
+
+// makePreview imports the export and works out the preview.
+func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Writer) (_ *preview.Preview, err error) {
+	settings, err := config.Load(opts.settings)
+	if err != nil {
+		return nil, err
+	}
+	// Before the import, because that can delete the export.
+	readers, err := openReaders(settings)
+	if err != nil {
+		return nil, err
+	}
+	db, err := openForImport(ctx, opts.database, opts.create)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+
+	report, err := readExport(ctx, db, settings, nil, stderr)
+	if rejection, ok := errors.AsType[*importer.Rejection](err); ok && rejection.NoExport {
+		latest, found, latestErr := db.LatestImport(ctx)
+		if latestErr != nil {
+			return nil, latestErr
+		}
+		if !found {
+			return nil, err
+		}
+		_, err = fmt.Fprintf(stdout, "There is no new export (%s).\nThis preview uses the last import: %s from %s, with %d students, %d active.\n",
+			rejection.Problems[0], latest.Source, latest.ImportedAt.In(settings.District.Timezone).Format("January 2, 2006 at 15:04"),
+			latest.StudentCount, latest.ActiveCount)
+	} else if err == nil {
+		// If the export can't be cleared away, the students are saved all the
+		// same, so the preview is right.
+		err = printImport(report, stdout, stderr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return preview.Make(ctx, preview.Input{
+		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
+	})
+}
+
+// openReaders connects to every target in a way that can't write.
+func openReaders(settings *config.Settings) (map[config.Target]core.Reader, error) {
+	readers := map[config.Target]core.Reader{}
+	for _, target := range settings.Targets {
+		path, isFile := settings.FileTargets[target]
+		if !isFile {
+			return nil, fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
+		}
+		reader, err := file.OpenReader(string(target), path)
+		if err != nil {
+			return nil, err
+		}
+		readers[target] = reader
+	}
+	return readers, nil
+}
+
+func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.Writer) error {
+	report, err := made.Report(opts.showNames)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(stdout); err != nil {
+		return err
+	}
+	if err := report.WriteText(stdout, opts.details); err != nil {
+		return err
+	}
+	if opts.format != "" {
+		write := report.WriteJSON
+		if opts.format == "csv" {
+			write = report.WriteCSV
+		}
+		var text bytes.Buffer
+		if err := write(&text); err != nil {
+			return err
+		}
+		if err := writeNew(opts.out, text.Bytes()); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				err = fmt.Errorf("%s already exists, and was not changed", opts.out)
+			}
+			return err
+		}
+		if _, err := fmt.Fprintf(stdout, "Wrote %s.\n", opts.out); err != nil {
+			return err
+		}
+	}
+	if opts.showNames {
+		_, _ = fmt.Fprintln(stderr, "Privacy reminder: this preview has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done.")
+	}
+	return nil
+}

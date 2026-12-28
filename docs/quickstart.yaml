@@ -1,0 +1,25 @@
+# Settings for docs/quickstart.md. Paths are relative to the repository's folder.
+district:
+  timezone: America/Detroit
+source:
+  type: mapped-csv
+  preset: powerschool
+  path: demo/in
+  file: 'students*.csv'
+  settle_for: 10s
+  after_import: archive
+  archive_path: demo/archive
+targets: [google]
+file_targets:
+  google: demo/google.csv      # a CSV file that stands in for Google
+username:
+  templates:
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
+    - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Middle | initial }}{{ .Last | slug | max 10 }}'
+email: '{{ .Username }}@students.example.org'
+placement:
+  mode: grade
+  ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
+  managed_ous: ['/Students']
+groups:
+  - name: 'students-{{ .School }}'

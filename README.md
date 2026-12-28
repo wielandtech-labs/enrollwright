@@ -6,7 +6,7 @@
 ![Status: in early development](https://img.shields.io/badge/status-early%20development-orange.svg)
 
 > [!IMPORTANT]
-> Enrollwright is being designed in the open. There is nothing to install yet. This page describes the plan.
+> Enrollwright is being designed in the open. It can't change any account yet, but you can [preview a made-up district](docs/quickstart.md). This page describes the plan.
 
 Enrollwright will keep K-12 student accounts in step with a school district's student information system (SIS). When a student enrolls, it creates their accounts using the district's own rules. When they change schools or grades, it updates them. When they leave or graduate, it disables them on the district's schedule.
 
@@ -41,6 +41,7 @@ PowerSchool comes first. Any SIS that exports OneRoster files, or a CSV with a c
 
 The proposed schedule aims for a read-only rehearsal of a real rollover on July 1, 2027, and version 1.0 that October.
 
+- [Quickstart: preview a made-up district](docs/quickstart.md)
 - [Spec and roadmap](docs/SPEC.md)
 - [Milestones](https://github.com/wielandtech-labs/enrollwright/milestones)
 - [Issues ready to pick up](https://github.com/wielandtech-labs/enrollwright/issues?q=is%3Aopen+label%3Aagent-ready)

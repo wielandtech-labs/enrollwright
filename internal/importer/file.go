@@ -61,7 +61,7 @@ func find(src config.Source) (string, error) {
 	}
 	switch len(names) {
 	case 0:
-		return "", reject("no file named %s in %s", src.File, src.Path)
+		return "", noExport("no file named %s in %s", src.File, src.Path)
 	case 1:
 		return filepath.Join(src.Path, names[0]), nil
 	default:
