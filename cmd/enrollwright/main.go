@@ -13,6 +13,8 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
+  config init --sis powerschool --config PATH
+                               Write a commented settings file to fill in (experimental)
   config check --config PATH   Check a settings file and print every problem
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
@@ -37,6 +39,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
+	}
+	if len(args) >= 2 && args[0] == "config" && args[1] == "init" {
+		return configInit(args[2:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(args[1:], stdout, stderr)

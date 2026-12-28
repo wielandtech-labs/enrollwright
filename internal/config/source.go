@@ -3,6 +3,7 @@
 package config
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 // source checks where exports come from. The column keys are only for
 // mapped-csv, because OneRoster fixes its own column names.
 func (c *checker) source(root *section, out *Source) {
-	mappedOnly := []string{"file", "date_format", "columns", "extra"}
+	mappedOnly := []string{"file", "preset", "allow_no_inactive", "date_format", "columns", "extra"}
 	s := root.section("source", append([]string{"type", "path", "settle_for", "after_import", "archive_path", "student_key", "values"}, mappedOnly...)...)
 	required(s, "type", "oneroster-csv or mapped-csv", &out.Type, oneOf(SourceOneRoster, SourceMapped))
 	required(s, "path", "the folder where the SIS puts its exports, in 'single quotes'", &out.Path, parseText)
@@ -74,6 +75,16 @@ func (c *checker) afterImport(s *section, out *Source) {
 
 func (c *checker) mapping(s *section) *Mapping {
 	m := &Mapping{Columns: map[Field]string{}, DateLayout: time.DateOnly}
+	var preset PresetName
+	presetOK := optional(s, "preset", string(PresetPowerSchool), &preset, oneOf(PresetPowerSchool))
+	if preset == PresetPowerSchool {
+		m = powerSchool()
+	}
+	if m.Preset != nil {
+		optional(s, "allow_no_inactive", "true or false", &m.Preset.AllowNoInactive, parseBool)
+	} else if node := s.fields["allow_no_inactive"]; node != nil && presetOK {
+		c.add(node.Line, s.join("allow_no_inactive"), "only used with source.preset; remove it")
+	}
 	optional(s, "date_format", "YYYY-MM-DD, MM/DD/YYYY or DD/MM/YYYY", &m.DateLayout, parseDateFormat)
 
 	const header = "the column's name in the file, in quotes"
@@ -92,7 +103,9 @@ func (c *checker) mapping(s *section) *Mapping {
 	columns := s.section("columns", names...)
 	for _, f := range fields {
 		var column string
-		if f.required {
+		// A preset has every column already. A wrong preset is one mistake, not
+		// one for each column.
+		if f.required && m.Preset == nil && presetOK {
 			required(columns, string(f.name), header, &column, parseTrimmed)
 		} else {
 			optional(columns, string(f.name), header, &column, parseTrimmed)
@@ -102,10 +115,13 @@ func (c *checker) mapping(s *section) *Mapping {
 		}
 	}
 
+	if m.Preset != nil || !presetOK {
+		columns = nil // every field that has values has a column
+	}
 	values := s.section("values", string(FieldStatus), string(FieldGrade), string(FieldSchoolCode), string(FieldExitReason))
-	m.Statuses = translation(values, columns, FieldStatus, "active, inactive or pre_enrolled",
-		oneOf(core.StatusActive, core.StatusInactive, core.StatusPreEnrolled))
-	m.Grades = translation(values, columns, FieldGrade, "PK, K or 1 to 12", parseGrade)
+	m.Statuses = merge(m.Statuses, translation(values, columns, FieldStatus, "active, inactive or pre_enrolled",
+		oneOf(core.StatusActive, core.StatusInactive, core.StatusPreEnrolled)))
+	m.Grades = merge(m.Grades, translation(values, columns, FieldGrade, "PK, K or 1 to 12", parseGrade))
 	m.SchoolCodes = translation(values, columns, FieldSchoolCode, "a school code", parseTrimmed)
 	m.ExitReasons = translation(values, columns, FieldExitReason, "an exit reason, such as graduated", parseTrimmed)
 
@@ -121,8 +137,18 @@ func (c *checker) mapping(s *section) *Mapping {
 	return m
 }
 
+// merge returns the preset's meanings with the district's own in place of any for
+// the same value.
+func merge[T any](preset, own map[string]T) map[string]T {
+	if preset == nil {
+		return own
+	}
+	maps.Copy(preset, own)
+	return preset
+}
+
 // translation reads what each value of a column means. Columns is nil if the
-// settings don't name the columns.
+// settings need not name the columns.
 func translation[T any](values, columns *section, field Field, allowed string, parse func(string) (T, bool)) map[string]T {
 	key := string(field)
 	if node := values.fields[key]; node != nil && columns != nil && columns.fields[key] == nil && !columns.broken {

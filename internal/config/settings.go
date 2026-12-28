@@ -64,6 +64,14 @@ func (s Source) ExtraNames() []string {
 	return slices.Sorted(maps.Keys(s.Mapping.Extra))
 }
 
+// Preset returns the name of the built-in mapping in use, or nothing.
+func (s Source) Preset() PresetName {
+	if s.Mapping == nil || s.Mapping.Preset == nil {
+		return ""
+	}
+	return s.Mapping.Preset.Name
+}
+
 // AfterImport is what to do with a file once it has been imported.
 type AfterImport string
 
@@ -105,6 +113,29 @@ type Mapping struct {
 	Grades      map[string]core.Grade
 	SchoolCodes map[string]string
 	ExitReasons map[string]string
+
+	Preset *Preset // nil if the settings give the whole mapping
+}
+
+// Preset is what a built-in mapping does beyond Mapping's other fields, which it
+// has already filled in.
+type Preset struct {
+	Name PresetName
+
+	// Columns match a header in any letter case, with or without this prefix.
+	HeaderPrefix string
+
+	SkipStatus string // leave out rows with this status; empty for none
+
+	// An inactive student with GraduateStatus has graduated, unless
+	// Mapping.ExitReasons lists the row's exit code. For that status,
+	// GraduateGrade means grade 12, unless Mapping.Grades lists it.
+	GraduateStatus string
+	GraduateGrade  string
+
+	// AllowNoInactive accepts an export without any inactive student. Usually
+	// that means the export leaves them out, and nobody would be disabled on time.
+	AllowNoInactive bool
 }
 
 // OneRoster holds the choices that the OneRoster standard leaves open. Like

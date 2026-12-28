@@ -65,6 +65,9 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 
 	message := fmt.Sprintf("Imported %s: %d students, %d active.", report.File, report.Import.StudentCount, report.Import.ActiveCount)
+	if report.LeftOut > 0 {
+		message += fmt.Sprintf(" Left out %d historical (Enroll_Status 4).", report.LeftOut)
+	}
 	if report.Skipped {
 		message = fmt.Sprintf("Skipped %s: it is the same as the last import.", report.File)
 	}
@@ -98,6 +101,9 @@ func importExport(ctx context.Context, settingsPath, database string, create boo
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	if settings.Source.Preset() != "" {
+		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
+	}
 	_, _ = fmt.Fprintf(stderr, "Waiting until the export has not changed for %s...\n", settings.Source.SettleFor)
 	return importer.Run(ctx, db, settings.Source, settings.District.Timezone)
 }
