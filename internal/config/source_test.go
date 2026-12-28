@@ -100,7 +100,7 @@ func TestMappingProblems(t *testing.T) {
 }
 
 func TestSourceProblems(t *testing.T) {
-	const oneRoster = "source:\n  type: oneroster-csv\n  path: in\n"
+	const oneRoster = "source:\n  type: oneroster-csv\n  path: in\n  student_key: identifier\n"
 	tests := []struct {
 		name string
 		text string
@@ -109,10 +109,17 @@ func TestSourceProblems(t *testing.T) {
 		want string
 	}{
 		{"no choice of what happens to files", oneRoster, 2, "source.after_import", "delete or archive"},
-		{"keep files", oneRoster + "  after_import: keep", 4, "source.after_import", "delete or archive"},
+		{"keep files", oneRoster + "  after_import: keep", 5, "source.after_import", "delete or archive"},
 		{"no archive", oneRoster + "  after_import: archive", 2, "source.archive_path", "required"},
-		{"archive in the same folder", oneRoster + "  after_import: archive\n  archive_path: ./in/", 5, "source.archive_path", "same folder"},
-		{"mapping for OneRoster", oneRoster + "  after_import: delete\n  extra: {a: b}", 5, "source.extra", "only for source type mapped-csv"},
+		{"archive in the same folder", oneRoster + "  after_import: archive\n  archive_path: ./in/", 6, "source.archive_path", "same folder"},
+		{"mapping for OneRoster", oneRoster + "  after_import: delete\n  extra: {a: b}", 6, "source.extra", "only for source type mapped-csv"},
+		{"no student key", strings.Replace(oneRoster, "  student_key: identifier\n", "", 1) + "  after_import: delete", 2, "source.student_key", "required"},
+		{"unknown student key", oneRosterKey("email"), 2, "source.student_key", "userIds:SIS"},
+		{"ID without a type", oneRosterKey("userIds"), 2, "source.student_key", "userIds:SIS"},
+		{"ID with a blank type", oneRosterKey("'userIds:'"), 2, "source.student_key", "userIds:SIS"},
+		{"ID with an impossible type", oneRosterKey("'userIds:{SIS}'"), 2, "source.student_key", "userIds:SIS"},
+		{"OneRoster status", oneRoster + "  after_import: delete\n  values:\n    status: {a: active}", 7, "source.values.status", "allowed here: grade, school_code"},
+		{"student key for a mapping", mapped + "  student_key: identifier", 13, "source.student_key", "source.columns.student_number"},
 		{"no file", strings.Replace(mapped, "  file: students.csv\n", "", 1), 2, "source.file", "required"},
 		{"file in a folder", strings.Replace(mapped, "students.csv", "old/students.csv", 1), 5, "source.file", "without a folder"},
 		{"file with a range", strings.Replace(mapped, "students.csv", "'[a-z].csv'", 1), 5, "source.file", "without a folder"},
@@ -122,6 +129,29 @@ func TestSourceProblems(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			checkOne(t, tt.text, tt.line, tt.key, tt.want)
 		})
+	}
+}
+
+func oneRosterKey(key string) string {
+	return "source:\n  student_key: " + key + "\n  type: oneroster-csv\n  path: in\n  after_import: delete"
+}
+
+func TestOneRosterSettings(t *testing.T) {
+	tk, _ := core.ParseGrade("PK")
+	for key, want := range map[string]StudentKey{
+		"identifier": {Column: KeyIdentifier}, "sourcedId": {Column: KeySourcedID},
+		"userIds:SIS": {Column: KeyUserIDs, Type: "SIS"}, "'userIds:State ID'": {Column: KeyUserIDs, Type: "State ID"},
+	} {
+		text := oneRosterKey(key) + "\n  values:\n    grade: {TK: PK}\n    school_code: {'260000100001': high}"
+		settings, err := Parse(file, []byte(replaceSections(text)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := settings.Source.OneRoster; !reflect.DeepEqual(got, &OneRoster{
+			StudentKey: want, Grades: map[string]core.Grade{"TK": tk}, SchoolCodes: map[string]string{"260000100001": "high"},
+		}) {
+			t.Errorf("%s: got %+v", key, got)
+		}
 	}
 }
 

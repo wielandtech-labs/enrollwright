@@ -21,34 +21,13 @@ import (
 
 // Parse reads a mapped CSV file. Any error is a *Rejection.
 func Parse(data []byte, m *config.Mapping) ([]core.Student, error) {
-	text, err := decode(data)
-	if err != nil {
-		return nil, err
-	}
-	rows, columns, err := readHeader(text, m)
-	if err != nil {
-		return nil, err
-	}
+	wanted := slices.Collect(maps.Values(m.Columns))
+	wanted = slices.AppendSeq(wanted, maps.Values(m.Extra))
 
-	p := &parser{mapping: m, columns: columns, seen: map[string]int{}}
+	p := &parser{mapping: m, seen: map[string]int{}}
 	var students []core.Student
-	for {
-		cells, err := rows.next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			// What follows a misplaced quote can't be split into cells.
-			p.add("", quoteProblem)
-			p.problems[len(p.problems)-1].Row = rows.row
-			break
-		}
-		p.row, p.cells = rows.row, cells
-		if len(cells) != rows.width {
-			p.add("", fmt.Sprintf("has %d columns, but the header has %d; the file may be cut off", len(cells), rows.width))
-			continue
-		}
-		students = append(students, p.student())
+	if err := p.read(data, wanted, func() { students = append(students, p.student()) }); err != nil {
+		return nil, err
 	}
 	if len(p.problems) > 0 {
 		return nil, &Rejection{Problems: p.problems}
@@ -57,6 +36,90 @@ func Parse(data []byte, m *config.Mapping) ([]core.Student, error) {
 		return nil, reject("the file has a header but no students")
 	}
 	return students, nil
+}
+
+// sheet reads one CSV file and collects what is wrong with it.
+type sheet struct {
+	file     string         // named in problems; empty if it is the only one
+	columns  map[string]int // header to position
+	problems []Problem
+
+	row   int
+	cells []string
+}
+
+// read calls each for every row after the header that has the right number of
+// cells. It returns an error if the header can't be used. Problems in the rows
+// are added to s.problems.
+func (s *sheet) read(data []byte, wanted []string, each func()) error {
+	text, err := decode(data)
+	if err != nil {
+		return inFile(s.file, err)
+	}
+	rows, columns, err := readHeader(text, wanted)
+	if err != nil {
+		return inFile(s.file, err)
+	}
+	s.columns = columns
+	for {
+		cells, err := rows.next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		s.row, s.cells = rows.row, cells
+		if err != nil {
+			// What follows a misplaced quote can't be split into cells.
+			s.add("", quoteProblem)
+			return nil
+		}
+		if len(cells) != rows.width {
+			s.add("", fmt.Sprintf("has %d columns, but the header has %d; the file may be cut off", len(cells), rows.width))
+			continue
+		}
+		each()
+	}
+}
+
+func (s *sheet) add(column, message string) {
+	s.problems = append(s.problems, Problem{s.file, s.row, column, message})
+}
+
+// cell returns a cell without the spaces around it. A line break or tab inside
+// it becomes a space, because one in a name would end up in a directory.
+func (s *sheet) cell(column string) string {
+	text := s.cells[s.columns[column]]
+	if !strings.ContainsFunc(text, unicode.IsControl) {
+		return strings.TrimSpace(text)
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if strings.ContainsFunc(text, unicode.IsControl) {
+		s.add(column, "has a control character")
+	}
+	return text
+}
+
+const blankProblem = "is blank, but every student needs a value"
+
+// needed returns a cell that must not be blank.
+func (s *sheet) needed(column string) string {
+	text := s.cell(column)
+	if text == "" {
+		s.add(column, blankProblem)
+	}
+	return text
+}
+
+// checkNumber checks a student number that is not blank. Seen holds the row of
+// each earlier one.
+func (s *sheet) checkNumber(column, number string, seen map[string]int) {
+	if strings.ContainsFunc(number, unicode.IsSpace) {
+		s.add(column, "has a space inside the student number")
+	}
+	if first, found := seen[number]; found {
+		s.add(column, fmt.Sprintf("has the same student number as row %d", first))
+	} else {
+		seen[number] = s.row
+	}
 }
 
 const quoteProblem = `has a " in the wrong place or without its pair; the file may be cut off`
@@ -74,7 +137,7 @@ type rowReader struct {
 func newRowReader(text []byte, separator rune) *rowReader {
 	r := csv.NewReader(bytes.NewReader(text))
 	r.Comma = separator
-	r.FieldsPerRecord = -1 // checked in Parse, which can say more
+	r.FieldsPerRecord = -1 // checked in sheet.read, which can say more
 	return &rowReader{csv: r, text: text, line: 1}
 }
 
@@ -100,14 +163,11 @@ func (r *rowReader) next() ([]string, error) {
 	return cells, err
 }
 
-// readHeader works out the separator, and where each mapped column is. Its
-// errors name only columns from the settings: if the header is missing, the
-// first row holds a student.
-func readHeader(text []byte, m *config.Mapping) (*rowReader, map[string]int, error) {
-	wanted := slices.Collect(maps.Values(m.Columns))
-	wanted = slices.AppendSeq(wanted, maps.Values(m.Extra))
-	slices.Sort(wanted)
-	wanted = slices.Compact(wanted)
+// readHeader works out the separator, and where each wanted column is. Its
+// errors name only wanted columns: if the header is missing, the first row
+// holds a student.
+func readHeader(text []byte, wanted []string) (*rowReader, map[string]int, error) {
+	wanted = slices.Compact(slices.Sorted(slices.Values(wanted)))
 
 	var fewest []Problem
 	for _, separator := range []rune{',', '\t'} {
@@ -132,9 +192,9 @@ func readHeader(text []byte, m *config.Mapping) (*rowReader, map[string]int, err
 		var problems []Problem
 		for _, name := range wanted {
 			if _, found := columns[name]; !found {
-				problems = append(problems, Problem{rows.row, name, "this column is missing from the header"})
+				problems = append(problems, Problem{"", rows.row, name, "this column is missing from the header"})
 			} else if repeated[name] {
-				problems = append(problems, Problem{rows.row, name, "this column is in the header more than once"})
+				problems = append(problems, Problem{"", rows.row, name, "this column is in the header more than once"})
 			}
 		}
 		if len(problems) == 0 {
@@ -148,17 +208,9 @@ func readHeader(text []byte, m *config.Mapping) (*rowReader, map[string]int, err
 }
 
 type parser struct {
-	mapping  *config.Mapping
-	columns  map[string]int // header to position
-	seen     map[string]int // student number to row
-	problems []Problem
-
-	row   int
-	cells []string
-}
-
-func (p *parser) add(column, message string) {
-	p.problems = append(p.problems, Problem{p.row, column, message})
+	sheet
+	mapping *config.Mapping
+	seen    map[string]int // student number to row
 }
 
 func (p *parser) student() core.Student {
@@ -195,46 +247,22 @@ func (p *parser) student() core.Student {
 	return s
 }
 
-// cell returns a cell without the spaces around it. A line break or tab inside
-// it becomes a space, because one in a name would end up in a directory.
-func (p *parser) cell(column string) string {
-	text := p.cells[p.columns[column]]
-	if !strings.ContainsFunc(text, unicode.IsControl) {
-		return strings.TrimSpace(text)
-	}
-	text = strings.Join(strings.Fields(text), " ")
-	if strings.ContainsFunc(text, unicode.IsControl) {
-		p.add(column, "has a control character")
-	}
-	return text
-}
-
 // text returns the cell for a field, or nothing if the field is not mapped.
 func (p *parser) text(field config.Field, required bool) string {
 	column, mapped := p.mapping.Columns[field]
 	if !mapped {
 		return ""
 	}
-	text := p.cell(column)
-	if required && text == "" {
-		p.add(column, "is blank, but every student needs a value")
+	if required {
+		return p.needed(column)
 	}
-	return text
+	return p.cell(column)
 }
 
 func (p *parser) number() string {
-	column := p.mapping.Columns[config.FieldStudentNumber]
 	number := p.text(config.FieldStudentNumber, true)
-	if number == "" {
-		return ""
-	}
-	if strings.ContainsFunc(number, unicode.IsSpace) {
-		p.add(column, "has a space inside the student number")
-	}
-	if first, found := p.seen[number]; found {
-		p.add(column, fmt.Sprintf("has the same student number as row %d", first))
-	} else {
-		p.seen[number] = p.row
+	if number != "" {
+		p.checkNumber(p.mapping.Columns[config.FieldStudentNumber], number, p.seen)
 	}
 	return number
 }

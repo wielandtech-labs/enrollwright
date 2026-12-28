@@ -12,11 +12,11 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
-// source checks where exports come from. The mapping keys are only for
+// source checks where exports come from. The column keys are only for
 // mapped-csv, because OneRoster fixes its own column names.
 func (c *checker) source(root *section, out *Source) {
-	mappedOnly := []string{"file", "date_format", "columns", "values", "extra"}
-	s := root.section("source", append([]string{"type", "path", "settle_for", "after_import", "archive_path"}, mappedOnly...)...)
+	mappedOnly := []string{"file", "date_format", "columns", "extra"}
+	s := root.section("source", append([]string{"type", "path", "settle_for", "after_import", "archive_path", "student_key", "values"}, mappedOnly...)...)
 	required(s, "type", "oneroster-csv or mapped-csv", &out.Type, oneOf(SourceOneRoster, SourceMapped))
 	required(s, "path", "the folder where the SIS puts its exports, in 'single quotes'", &out.Path, parseText)
 	optional(s, "settle_for", "whole seconds from 10s to 3600s, such as 60s", &out.SettleFor, parseSettle)
@@ -26,13 +26,36 @@ func (c *checker) source(root *section, out *Source) {
 	case SourceMapped:
 		required(s, "file", "a file name without a folder, such as 'students.csv' or 'students*.csv'", &out.File, parseFileName)
 		out.Mapping = c.mapping(s)
+		if node := s.fields["student_key"]; node != nil {
+			c.add(node.Line, s.join("student_key"), "only for source type oneroster-csv; use source.columns.student_number")
+		}
 	case SourceOneRoster:
 		for _, key := range mappedOnly {
 			if node := s.fields[key]; node != nil {
 				c.add(node.Line, s.join(key), "only for source type mapped-csv; remove it")
 			}
 		}
+		out.OneRoster = c.oneRoster(s)
 	}
+}
+
+func (c *checker) oneRoster(s *section) *OneRoster {
+	o := &OneRoster{}
+	// There is no default, because the wrong ID could link the wrong students.
+	required(s, "student_key", "identifier, sourcedId, or userIds:TYPE, such as userIds:SIS", &o.StudentKey, parseStudentKey)
+	values := s.section("values", string(FieldGrade), string(FieldSchoolCode))
+	o.Grades = translation(values, nil, FieldGrade, "PK, K or 1 to 12", parseGrade)
+	o.SchoolCodes = translation(values, nil, FieldSchoolCode, "a school code", parseTrimmed)
+	return o
+}
+
+func parseStudentKey(s string) (StudentKey, bool) {
+	if s == KeyIdentifier || s == KeySourcedID {
+		return StudentKey{Column: s}, true
+	}
+	name, found := strings.CutPrefix(s, KeyUserIDs+":")
+	_, ok := parseTrimmed(name)
+	return StudentKey{Column: KeyUserIDs, Type: name}, found && ok && !strings.ContainsAny(name, "{}:,")
 }
 
 func (c *checker) afterImport(s *section, out *Source) {
@@ -98,10 +121,11 @@ func (c *checker) mapping(s *section) *Mapping {
 	return m
 }
 
-// translation reads what each value of a column means.
+// translation reads what each value of a column means. Columns is nil if the
+// settings don't name the columns.
 func translation[T any](values, columns *section, field Field, allowed string, parse func(string) (T, bool)) map[string]T {
 	key := string(field)
-	if node := values.fields[key]; node != nil && columns.fields[key] == nil && !columns.broken {
+	if node := values.fields[key]; node != nil && columns != nil && columns.fields[key] == nil && !columns.broken {
 		values.c.add(node.Line, values.join(key), "there is no "+columns.join(key)+" to translate; add it or remove this")
 		return nil
 	}

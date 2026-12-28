@@ -111,7 +111,7 @@ func generated(t *testing.T, n int) []core.Student {
 
 func mustRun(t *testing.T, db *store.Store, src config.Source) Report {
 	t.Helper()
-	report, err := Run(t.Context(), db, src)
+	report, err := Run(t.Context(), db, src, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestFaultsAreRejectedAndChangeNothing(t *testing.T) {
 				before := snapshotOf(t, db)
 
 				put(t, src.Path, "students.csv", export(t, students, layout.format, fault))
-				_, err := Run(t.Context(), db, src)
+				_, err := Run(t.Context(), db, src, time.UTC)
 				_ = rejection(t, err)
 				for _, s := range students {
 					for _, secret := range []string{s.StudentNumber, s.First, s.Last} {
@@ -228,7 +228,7 @@ func TestSampleDistrict(t *testing.T) {
 
 	before := snapshotOf(t, db)
 	sample("91-bad-cut-off.csv")
-	_, err := Run(t.Context(), db, src)
+	_, err := Run(t.Context(), db, src, time.UTC)
 	_ = rejection(t, err)
 	if !reflect.DeepEqual(snapshotOf(t, db), before) {
 		t.Error("the cut off file changed the snapshot")
@@ -345,15 +345,16 @@ func TestFilesThatStopTheImport(t *testing.T) {
 			put(t, src.Path, "students.csv", good)
 			src.AfterImport, src.ArchivePath = config.AfterImportArchive, src.Path
 		}, "same folder", false},
-		"OneRoster": {func(_ *testing.T, src *config.Source) {
+		"no OneRoster files": {func(t *testing.T, src *config.Source) {
 			src.Type = config.SourceOneRoster
-		}, "not supported yet", false},
+			put(t, src.Path, "students.csv", good)
+		}, "no zip file or OneRoster files", true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			src, db := newSource(t, testMapping()), newDB(t)
 			tt.setup(t, &src)
-			_, err := Run(t.Context(), db, src)
+			_, err := Run(t.Context(), db, src, time.UTC)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
@@ -379,7 +380,7 @@ func TestWaitUntilSettled(t *testing.T) {
 		start := time.Now()
 		done := make(chan time.Duration)
 		go func() {
-			if _, err := waitUntilSettled(t.Context(), path, time.Minute); err != nil {
+			if _, err := waitUntilSettled(t.Context(), justFile(path), time.Minute); err != nil {
 				t.Error(err)
 			}
 			done <- time.Since(start)
@@ -411,7 +412,7 @@ func TestFileThatNeverSettles(t *testing.T) {
 				time.Sleep(30 * time.Second)
 			}
 		}()
-		_, err := waitUntilSettled(t.Context(), path, time.Minute)
+		_, err := waitUntilSettled(t.Context(), justFile(path), time.Minute)
 		if r := rejection(t, err); !strings.Contains(r.Error(), "still changing") {
 			t.Error(err)
 		}
@@ -424,7 +425,7 @@ func TestWaitCanBeCancelled(t *testing.T) {
 	path := put(t, t.TempDir(), "students.csv", nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := waitUntilSettled(ctx, path, time.Hour); !errors.Is(err, context.Canceled) {
+	if _, err := waitUntilSettled(ctx, justFile(path), time.Hour); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -440,7 +441,7 @@ func TestChangedFileIsNotReadOrCleared(t *testing.T) {
 	if _, err := read(path, settled); err == nil || !strings.Contains(err.Error(), "changed while") {
 		t.Errorf("read = %v", err)
 	}
-	if err := clearAway(src, path, settled, []byte("old"), time.Now()); err == nil {
+	if err := clearAway(src, []exportFile{{path, settled, []byte("old")}}, time.Now()); err == nil {
 		t.Error("clearAway accepted a changed file")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "newer" {

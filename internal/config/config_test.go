@@ -16,13 +16,14 @@ import (
 
 const file = "enrollwright.yaml"
 
-// minimal has only the required keys, on lines 1 to 15.
+// minimal has only the required keys, on lines 1 to 16.
 const minimal = `district:
   timezone: America/Detroit
 source:
   type: oneroster-csv
   path: 'D:\incoming'
   after_import: delete
+  student_key: identifier
 targets:
   - google
 username:
@@ -90,6 +91,7 @@ func TestLoadExample(t *testing.T) {
 		Source: Source{
 			Type: SourceOneRoster, Path: `D:\enrollwright\incoming`, SettleFor: time.Minute,
 			AfterImport: AfterImportArchive, ArchivePath: `D:\enrollwright\archive`,
+			OneRoster: &OneRoster{StudentKey: StudentKey{Column: KeyIdentifier}},
 		},
 		Targets: []Target{TargetAD, TargetGoogle},
 		Username: Username{
@@ -224,8 +226,8 @@ func TestProblems(t *testing.T) {
 		{"server time zone", "district:\n  timezone: Local", 2, "district.timezone", "America/Detroit"},
 		{"empty time zone", "district:\n  timezone: ''", 2, "district.timezone", "America/Detroit"},
 		{"unknown source", "source:\n  type: xml\n  path: x\n  after_import: delete", 2, "source.type", "oneroster-csv or mapped-csv"},
-		{"blank path", "source:\n  type: oneroster-csv\n  path: ' '\n  after_import: delete", 3, "source.path", "folder"},
-		{"path changed by double quotes", "source:\n  type: oneroster-csv\n  path: \"D:\\enrollwright\"\n  after_import: delete", 3, "source.path", "single quotes"},
+		{"blank path", "source:\n  type: oneroster-csv\n  path: ' '\n  after_import: delete\n  student_key: identifier", 3, "source.path", "folder"},
+		{"path changed by double quotes", "source:\n  type: oneroster-csv\n  path: \"D:\\enrollwright\"\n  after_import: delete\n  student_key: identifier", 3, "source.path", "single quotes"},
 		{"unknown target", "targets:\n  - google\n  - okta", 3, "targets[1]", "active_directory, entra or google"},
 		{"repeated target", "targets:\n  - google\n  - google", 3, "targets[1]", "already listed on line 2"},
 		{"no targets", "targets: []", 1, "targets", "one or more"},
@@ -296,6 +298,7 @@ source:
   type: oneroster-csv
   path: 'in'
   after_import: delete
+  student_key: identifier
 targets: [google]
 username:
   templates:
@@ -314,12 +317,12 @@ groups:
 		line         int
 		key, message string
 	}{
-		{11, "username.templates[1]", "not known yet"},
-		{12, "email", "unknown field .Frist"},
-		{12, "email", `unknown function "title"`},
-		{14, "password.initial", "must always include a field"},
-		{17, "placement.ou", "loops"},
-		{19, "groups[0].name", "not valid"},
+		{12, "username.templates[1]", "not known yet"},
+		{13, "email", "unknown field .Frist"},
+		{13, "email", `unknown function "title"`},
+		{15, "password.initial", "must always include a field"},
+		{18, "placement.ou", "loops"},
+		{20, "groups[0].name", "not valid"},
 	}
 	got := problemsOf(t, text)
 	if len(got) != len(want) {
@@ -345,9 +348,9 @@ func TestWholeFileProblems(t *testing.T) {
 		{"empty", "", 1, "empty"},
 		{"only comments", "# nothing here\n", 1, "empty"},
 		{"list", "- a\n", 1, "these keys: district"},
-		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 18, "not valid YAML"},
+		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 19, "not valid YAML"},
 		{"Windows path in double quotes", "email: x\nsource:\n  path: \"D:\\sis\"\n", 3, "single quotes"},
-		{"two documents", minimal + "---\nemail: x\n", 16, "only one YAML document"},
+		{"two documents", minimal + "---\nemail: x\n", 17, "only one YAML document"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

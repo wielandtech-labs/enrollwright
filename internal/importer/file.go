@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,27 @@ import (
 
 // maxFileSize is far above any real export. 10,000 students take about 1 MB.
 const maxFileSize = 256 << 20
+
+// exportFile is one file of an export.
+type exportFile struct {
+	path string
+	info os.FileInfo
+	data []byte // nil until it is read
+}
+
+// finder looks for the export. It is called again until nothing changes.
+type finder func() ([]exportFile, error)
+
+// justFile always finds the same file.
+func justFile(path string) finder {
+	return func() ([]exportFile, error) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("check the export: %w", err)
+		}
+		return []exportFile{{path: path, info: info}}, nil
+	}
+}
 
 // find returns the one file that the settings name. Choosing between several
 // would be a guess.
@@ -53,15 +75,20 @@ func same(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// maxWaits is how many settle periods to wait for a file that keeps changing.
+func sameFiles(a, b []exportFile) bool {
+	return slices.EqualFunc(a, b, func(a, b exportFile) bool { return a.path == b.path && same(a.info, b.info) })
+}
+
+// maxWaits is how many settle periods to wait for an export that keeps changing.
 const maxWaits = 10
 
-// waitUntilSettled returns once the file has not changed for the whole period.
-// The modified time alone proves nothing, because a copy can carry an old one.
-func waitUntilSettled(ctx context.Context, name string, period time.Duration) (os.FileInfo, error) {
-	last, err := os.Stat(name)
+// waitUntilSettled returns the export once it has not changed for the whole
+// period. That includes a file being added or removed. The modified time alone
+// proves nothing, because a copy can carry an old one.
+func waitUntilSettled(ctx context.Context, look finder, period time.Duration) ([]exportFile, error) {
+	last, err := look()
 	if err != nil {
-		return nil, fmt.Errorf("check the export: %w", err)
+		return nil, err
 	}
 	started := time.Now()
 	unchangedSince := started
@@ -71,14 +98,14 @@ func waitUntilSettled(ctx context.Context, name string, period time.Duration) (o
 			return nil, ctx.Err()
 		case <-time.After(min(time.Second, period)):
 		}
-		now, err := os.Stat(name)
+		now, err := look()
 		if err != nil {
-			return nil, fmt.Errorf("check the export: %w", err)
+			return nil, err
 		}
-		if !same(last, now) {
+		if !sameFiles(last, now) {
 			last, unchangedSince = now, time.Now()
 			if time.Since(started) >= maxWaits*period {
-				return nil, reject("%s was still changing after %s; try again later", filepath.Base(name), maxWaits*period)
+				return nil, reject("the export was still changing after %s; try again later", maxWaits*period)
 			}
 		}
 	}
@@ -137,28 +164,51 @@ func prepareArchive(src config.Source) error {
 	return nil
 }
 
-// clearAway deletes or archives a file that has been imported. If a newer export has
-// taken its place, that one stays.
-func clearAway(src config.Source, name string, settled os.FileInfo, data []byte, now time.Time) error {
-	current, err := os.Stat(name)
-	if err != nil {
-		return err
-	}
-	if !same(settled, current) {
-		return fmt.Errorf("%s has changed since it was read, so it was left in place", filepath.Base(name))
+// clearAway deletes or archives an export that has been imported. If a newer
+// one has taken its place, that one stays.
+func clearAway(src config.Source, files []exportFile, now time.Time) error {
+	for _, f := range files {
+		current, err := os.Stat(f.path)
+		if err != nil {
+			return err
+		}
+		if !same(f.info, current) {
+			return fmt.Errorf("%s has changed since it was read, so it was left in place", filepath.Base(f.path))
+		}
 	}
 	switch src.AfterImport {
 	case config.AfterImportDelete:
 	case config.AfterImportArchive:
 		// Writing a copy works across disks, never replaces a file, and keeps
 		// other users from reading it.
-		if err := archive(src.ArchivePath, filepath.Base(name), data, now); err != nil {
-			return err
+		for _, f := range files {
+			data := f.data
+			if data == nil {
+				var err error
+				if data, err = read(f.path, f.info); err != nil {
+					return err
+				}
+			}
+			if err := archive(src.ArchivePath, filepath.Base(f.path), data, now); err != nil {
+				return err
+			}
 		}
 	default:
 		return errors.New("source.after_import is not set")
 	}
-	return os.Remove(name)
+	// The files that were read go last. If another can't be removed, the next
+	// run still finds a whole export, skips it and tries again.
+	for _, wasRead := range []bool{false, true} {
+		for _, f := range files {
+			if (f.data != nil) != wasRead {
+				continue
+			}
+			if err := os.Remove(f.path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func archive(folder, name string, data []byte, now time.Time) (err error) {

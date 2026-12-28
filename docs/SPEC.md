@@ -108,17 +108,31 @@ Every importer produces the same record, so the rest of the system never sees a 
 - An export is all or nothing. A missing file, a bad header or a duplicate `student_number` rejects the whole import.
 - A blank or unknown grade also rejects the import, like any other required field. One blank grade holds up every student until the SIS is fixed.
 - Files must stop changing before they are read, so a half-written export is never used.
-- If several files match `source.file`, the import stops and lists them. Picking the newest would be a guess.
+- If several files match `source.file`, the import stops and lists them. Picking the newest would be a guess. The same goes for several OneRoster zip files, or a zip beside loose OneRoster files.
 - Files may be UTF-8 or Windows-1252, separated by commas or tabs. A file that mixes the two encodings is rejected, because its names would be garbled.
 - Errors give the row and column, never what the cell holds. The header is row 1.
-- A file is skipped if both it and the column mapping are the same as in the latest import. A corrected mapping can therefore be used on the same file.
+- A file is skipped if both it and the settings for reading it are the same as in the latest import. A corrected column mapping can therefore be used on the same file.
 - A file that is cut off inside its last column, or exactly between two rows, looks complete. Only the limit on dropped students can catch it.
 - A student who disappears is not the same as one marked inactive. Some OneRoster exports [contain only active students](https://help.schoolday.com/knowledge/supported-data-standards-oneroster), so Enrollwright waits for three good imports in a row before treating a missing student as inactive.
 - Exports are deleted or archived after import, as the district chooses. Enrollwright keeps only the student record above, and the name each student had when their [username](#usernames) was made.
 
+### OneRoster files
+
+With `type: oneroster-csv`, `source.path` holds one export: a zip file, or the loose files. Version [1.1](https://www.imsglobal.org/node/151096) and version [1.2](https://standards.1edtech.org/oneroster/specifications/standards/v1p2/csv) are read. Enrollwright reads `manifest.csv`, `orgs.csv`, `users.csv` and, for 1.2, `roles.csv`. Column names must match the standard exactly.
+
+- **Bulk only:** a delta export has only recent changes, so every other student would seem to be missing. It is rejected if the manifest says `delta`, or if any `status` or `dateLastModified` is filled in. The standard says that both must be blank in a bulk file.
+- **Student number:** `source.student_key` chooses the ID. There is no default, because the wrong one could link the wrong students.
+- **Status:** a student in the file is `active`. Version 1.2 roles can have dates: if no student role is current, one that starts later makes the student `pre_enrolled`, and otherwise the student is `inactive` with the role’s end date as the exit date. The day is the one in `district.timezone`. An export with role dates is read again on another day, even if it has not changed.
+- **`enabledUser`:** ignored. Some SISs fill it from portal logins, so `false` does not mean that the student left.
+- **School:** the code is the `identifier` of the student’s organization of type `school`. A school that has students and no `identifier` rejects the import. Two such schools with the same one give a warning.
+- **Several schools:** the import uses one school and gives a warning. For 1.2 that is `primaryOrgSourcedId`, or else the school of the primary role. If neither decides, and always for 1.1, it is the first one listed. If the SIS changes the order, such a student moves to the other school.
+- **Grade:** codes that Enrollwright doesn’t know, such as `TK` or `13`, need an entry in `source.values.grade`. Two different grades for one student reject the import.
+- **Zip files:** an entry with an absolute path, a parent path or a folder rejects the import, and so does a zip that unpacks to more than 512 MB. Nothing is unpacked to disk.
+- **After the import:** the zip, or every loose file with a name from the standard, is deleted or archived. That includes files Enrollwright doesn’t read, such as `demographics.csv`.
+
 ### Import command
 
-`enrollwright import --config PATH [--db PATH]` reads the export and saves the students. It changes no account. A rejected file stays where it is, and the students from the last good import are kept. If the file can’t be deleted or archived after a good import, the students stay saved, and the next run tries again.
+`enrollwright import --config PATH [--db PATH]` reads the export and saves the students. It changes no account. Warnings give the file and row, and don’t stop the import. A rejected file stays where it is, and the students from the last good import are kept. If the file can’t be deleted or archived after a good import, the students stay saved, and the next run tries again.
 
 The exit code is 0 if the export was imported or skipped, 2 if it was rejected or the settings are not valid, and 1 for anything else.
 
@@ -131,6 +145,7 @@ district:
   timezone: America/Detroit
 source:
   type: oneroster-csv          # or mapped-csv
+  student_key: identifier      # the OneRoster ID to match students by
   path: 'D:\enrollwright\incoming'
   settle_for: 60s
   after_import: archive        # or delete
@@ -174,8 +189,10 @@ limits:
 | `source.settle_for` | `60s` | Whole seconds, `10s` to `3600s`. How long a file must stay unchanged before it is read |
 | `source.after_import` | Required | `delete` or `archive`. There is no default: deleting can’t be undone, and an archive builds up files of student names |
 | `source.archive_path` | Required for `archive` | A folder other than `source.path`. It is created if it does not exist |
+| `source.student_key` | Required for `oneroster-csv` | `identifier`, `sourcedId`, or `userIds:TYPE` for one type of ID in the `userIds` column, such as `userIds:SIS`. See [OneRoster files](#oneroster-files) |
 | `source.file` | Required for `mapped-csv` | A file name without a folder. `*` and `?` stand for other characters, and letter case is ignored |
-| `source.columns`, `source.values`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
+| `source.values` | See [Column mapping](#column-mapping) | For `oneroster-csv`, only `grade` and `school_code` |
+| `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |

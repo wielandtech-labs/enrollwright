@@ -71,8 +71,11 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if _, err := fmt.Fprintln(stdout, message); err != nil {
 		return 1
 	}
+	if len(report.Warnings) > 0 {
+		_, _ = fmt.Fprintf(stderr, "enrollwright: imported, but check these:%s\n", importer.List(report.Warnings))
+	}
 	if report.ClearErr != nil {
-		_, _ = fmt.Fprintf(stderr, "enrollwright: the students are saved, but the file could not be deleted or archived: %v\n", report.ClearErr)
+		_, _ = fmt.Fprintf(stderr, "enrollwright: the students are saved, but the export could not be deleted or archived: %v\n", report.ClearErr)
 		return 1
 	}
 	return 0
@@ -82,9 +85,6 @@ func importExport(ctx context.Context, settingsPath, database string, create boo
 	settings, err := config.Load(settingsPath)
 	if err != nil {
 		return importer.Report{}, err
-	}
-	if settings.Source.Type != config.SourceMapped {
-		return importer.Report{}, importer.ErrNotSupported // before creating a database
 	}
 	open := store.OpenExisting
 	if create {
@@ -99,5 +99,5 @@ func importExport(ctx context.Context, settingsPath, database string, create boo
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	_, _ = fmt.Fprintf(stderr, "Waiting until the export has not changed for %s...\n", settings.Source.SettleFor)
-	return importer.Run(ctx, db, settings.Source)
+	return importer.Run(ctx, db, settings.Source, settings.District.Timezone)
 }
