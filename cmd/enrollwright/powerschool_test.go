@@ -47,7 +47,7 @@ source: {type: mapped-csv, preset: powerschool, path: '`+in+`', file: students.c
 targets: [google]
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: /Students}
+placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
 `)
 		write(t, filepath.Join(in, "students.csv"), `STUDENTS.Student_Number,STUDENTS.Enroll_Status,STUDENTS.First_Name,STUDENTS.Middle_Name,STUDENTS.Last_Name,STUDENTS.Grade_Level,STUDENTS.SchoolID,STUDENTS.ExitDate,STUDENTS.ExitCode
 0012,0,Alex,,Smith,9,300,,

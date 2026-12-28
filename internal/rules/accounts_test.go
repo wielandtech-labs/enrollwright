@@ -38,7 +38,7 @@ targets: [%s]
 allow_ad_and_entra: true
 username:
   templates: ['%s', '%s']
-placement: {mode: %s, ou: '%s'}
+placement: {mode: %s, ou: '%s', managed_ous: [/Students]}
 groups:
   - name: 'students-{{ .School }}'
   - name: '{{ if .Extra.homeroom }}homeroom-{{ .Extra.homeroom }}{{ end }}'

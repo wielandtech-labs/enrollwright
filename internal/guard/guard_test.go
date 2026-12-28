@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package guard
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/plan"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+)
+
+const (
+	google = config.TargetGoogle
+	ad     = config.TargetAD
+)
+
+func number(i int) string { return fmt.Sprintf("%05d", i) }
+
+// input returns n active students, each with an active account in Google, and an
+// empty plan.
+func input(t *testing.T, n int) Input {
+	t.Helper()
+	in := Input{ManagedOUs: [][]string{{"Students"}}, MaxDisablePercent: 2}
+	var accounts []core.Account
+	for i := range n {
+		in.Students = append(in.Students, number(i))
+		accounts = append(accounts, core.Account{
+			TargetID: "id-" + number(i), StudentNumber: number(i), Enabled: true, Placement: "/Students/300", Version: "1",
+		})
+	}
+	in.Existing = map[config.Target]plan.Existing{google: {Accounts: accounts}}
+	return in
+}
+
+func step(target config.Target, kind core.ChangeKind, i int, placement string) plan.Step {
+	c := core.Change{Kind: kind, StudentNumber: number(i), TargetID: "id-" + number(i)}
+	if kind == core.ChangeCreate {
+		c.TargetID = ""
+	}
+	if kind == core.ChangeCreateOU {
+		c.TargetID, c.StudentNumber = "", ""
+	}
+	if placement != "" {
+		if kind == core.ChangeCreate || kind == core.ChangeCreateOU || kind == core.ChangeMove {
+			c.After = map[string]string{core.KeyPlacement: placement}
+		}
+	}
+	return plan.Step{Target: target, Change: c}
+}
+
+// add puts n changes in the plan, for students numbered from first.
+func (in *Input) add(target config.Target, kind core.ChangeKind, first, n int, placement string) {
+	for i := range n {
+		in.Plan.Steps = append(in.Plan.Steps, step(target, kind, first+i, placement))
+		if !slices.Contains(in.Students, number(first+i)) {
+			in.Students = append(in.Students, number(first+i))
+		}
+	}
+}
+
+func check(t *testing.T, in Input) Checked {
+	t.Helper()
+	c, err := Check(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestPlanLimits(t *testing.T) {
+	for _, tt := range []struct {
+		kind          core.ChangeKind
+		active, count int
+		percent       float64
+		trips         bool
+	}{
+		// 2 percent of 1,000 is 20.
+		{core.ChangeDisable, 1000, 19, 2, false},
+		{core.ChangeDisable, 1000, 20, 2, false},
+		{core.ChangeDisable, 1000, 21, 2, true},
+		// In a small district, the minimum of 10 counts instead.
+		{core.ChangeDisable, 100, 9, 2, false},
+		{core.ChangeDisable, 100, 10, 2, false},
+		{core.ChangeDisable, 100, 11, 2, true},
+		{core.ChangeDisable, 10, 10, 2, false},
+		{core.ChangeDisable, 100, 10, 0, false},
+		{core.ChangeDisable, 100, 11, 0, true},
+		// Where the two meet: 2 percent of 500 is 10, and of 550 it is 11.
+		{core.ChangeDisable, 500, 10, 2, false},
+		{core.ChangeDisable, 500, 11, 2, true},
+		{core.ChangeDisable, 550, 11, 2, false},
+		{core.ChangeDisable, 550, 12, 2, true},
+		{core.ChangeDisable, 1000, 250, 25, false},
+		{core.ChangeDisable, 1000, 251, 25, true},
+
+		// 10 percent of 1,000 is 100.
+		{core.ChangeCreate, 1000, 99, 2, false},
+		{core.ChangeCreate, 1000, 100, 2, false},
+		{core.ChangeCreate, 1000, 101, 2, true},
+		{core.ChangeCreate, 100, 24, 2, false},
+		{core.ChangeCreate, 100, 25, 2, false},
+		{core.ChangeCreate, 100, 26, 2, true},
+		// No active accounts, so there is nothing to take a percentage of.
+		{core.ChangeCreate, 0, 0, 2, false},
+		{core.ChangeCreate, 0, 25, 2, false},
+		{core.ChangeCreate, 0, 26, 2, true},
+	} {
+		in := input(t, tt.active)
+		in.MaxDisablePercent = tt.percent
+		first, placement := 0, ""
+		if tt.kind == core.ChangeCreate {
+			first, placement = 50_000, "/Students/300"
+		}
+		in.add(google, tt.kind, first, tt.count, placement)
+		c := check(t, in)
+		if c.NeedsApproval() != tt.trips || len(c.Trips()) > 1 {
+			t.Errorf("%s %d of %d at %v%%: trips %v, want %v", tt.kind, tt.count, tt.active, tt.percent, c.Trips(), tt.trips)
+		}
+		if len(c.Steps()) != tt.count || len(c.Review()) != 0 {
+			t.Errorf("%s %d: %d steps are left, and %v", tt.kind, tt.count, len(c.Steps()), c.Review())
+		}
+	}
+}
+
+func TestTripText(t *testing.T) {
+	in := input(t, 100)
+	in.add(google, core.ChangeDisable, 0, 11, "")
+	in.add(google, core.ChangeCreate, 500, 26, "/Students/300")
+	var got []string
+	for _, trip := range check(t, in).Trips() {
+		got = append(got, trip.String())
+	}
+	want := []string{
+		"google: 11 accounts to disable, which is over the limit of 2% of 100 active accounts",
+		"google: 26 accounts to create, which is over the limit of 10% of 100 active accounts",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// The planner never disables an account that is off, but a check must not divide
+// by zero if it is given such a plan.
+func TestDisablesWithoutActiveAccounts(t *testing.T) {
+	in := input(t, 11)
+	for i := range in.Existing[google].Accounts {
+		in.Existing[google].Accounts[i].Enabled = false
+	}
+	in.add(google, core.ChangeDisable, 0, 11, "")
+	if trips := check(t, in).Trips(); len(trips) != 1 || trips[0].Active != 0 {
+		t.Errorf("trips = %v, want one of 0 active accounts", trips)
+	}
+}
+
+// A second target with no changes, or many accounts, doesn't hide a bad one.
+func TestLimitsAreForEachTarget(t *testing.T) {
+	in := input(t, 100)
+	var others []core.Account
+	for i := range 5000 {
+		in.Students = append(in.Students, number(i+100))
+		others = append(others, core.Account{TargetID: "id-" + number(i), StudentNumber: number(i), Enabled: true, Placement: "OU=Students"})
+	}
+	in.Existing[ad] = plan.Existing{Accounts: others}
+	in.add(ad, core.ChangeDisable, 0, 11, "")
+	if c := check(t, in); c.NeedsApproval() {
+		t.Errorf("trips = %v", c.Trips())
+	}
+	in.add(google, core.ChangeDisable, 0, 11, "")
+	if trips := check(t, in).Trips(); len(trips) != 1 || trips[0].Target != google || trips[0].Count != 11 || trips[0].Active != 100 {
+		t.Errorf("trips = %v, want only google", trips)
+	}
+}
+
+// Accounts that Enrollwright can't touch would raise the limit.
+func TestOnlyStudentAccountsCountAsActive(t *testing.T) {
+	in := input(t, 100)
+	existing := in.Existing[google]
+	for i := range 5000 {
+		a := core.Account{TargetID: "staff-" + number(i), Enabled: true, Placement: "/Students", StudentNumber: number(0)}
+		switch i % 5 {
+		case 0:
+			a.StudentNumber = ""
+		case 1:
+			a.StudentNumber = "unknown"
+		case 2:
+			a.Placement = "/Staff"
+		case 3:
+			a.Privileged = true
+		case 4:
+			a.ReadOnly = true
+		}
+		existing.Accounts = append(existing.Accounts, a)
+	}
+	in.Existing[google] = existing
+	in.add(google, core.ChangeDisable, 1, 11, "")
+	if trips := check(t, in).Trips(); len(trips) != 1 || trips[0].Active != 100 {
+		t.Errorf("trips = %v, want one of 100 active accounts", trips)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	every := []core.ChangeKind{
+		core.ChangeUpdate, core.ChangeMove, core.ChangeAddGroup, core.ChangeRemoveGroup,
+		core.ChangeSetPassword, core.ChangeEnable, core.ChangeDisable,
+	}
+	for _, tt := range []struct {
+		name string
+		edit func(*core.Account)
+		kind rules.ReviewKind
+		why  string
+	}{
+		{"admin", func(a *core.Account) { a.Privileged = true }, plan.ReviewProtectedAccount, "admin role"},
+		{"managed elsewhere", func(a *core.Account) { a.ReadOnly = true }, plan.ReviewProtectedAccount, "another system"},
+		{"not linked", func(a *core.Account) { a.StudentNumber = "" }, ReviewNotLinked, "no student number"},
+		{"linked to another student", func(a *core.Account) { a.StudentNumber = number(2) }, ReviewNotLinked, "another student number"},
+		{"linked to nobody", func(a *core.Account) { a.StudentNumber = "x" }, ReviewNotLinked, "never imported"},
+		{"gone", func(a *core.Account) { a.TargetID = "other" }, ReviewNotLinked, "no longer exists"},
+		{"staff OU", func(a *core.Account) { a.Placement = "/Staff" }, ReviewOutsideManagedOUs, "outside"},
+		{"OU with a longer name", func(a *core.Account) { a.Placement = "/Students2/300" }, ReviewOutsideManagedOUs, "outside"},
+		{"same name further down", func(a *core.Account) { a.Placement = "/Staff/Students" }, ReviewOutsideManagedOUs, "outside"},
+		{"top level", func(a *core.Account) { a.Placement = "/" }, ReviewOutsideManagedOUs, "outside"},
+		{"no OU", func(a *core.Account) { a.Placement = "" }, ReviewOutsideManagedOUs, "outside"},
+	} {
+		for _, kind := range every {
+			in := input(t, 2)
+			in.Students = append(in.Students, number(2))
+			tt.edit(&in.Existing[google].Accounts[0])
+			in.add(google, kind, 0, 1, "/Students/200")
+			in.add(google, kind, 1, 1, "/Students/200")
+			c := check(t, in)
+			if steps := c.Steps(); len(steps) != 1 || steps[0].Change.StudentNumber != number(1) {
+				t.Errorf("%s, %s: the steps left are %+v", tt.name, kind, steps)
+			}
+			review := c.Review()
+			if len(review) != 1 || review[0].Kind != tt.kind || review[0].StudentNumber != number(0) || !strings.Contains(review[0].Detail, tt.why) {
+				t.Errorf("%s, %s: review = %+v, want %s: %s", tt.name, kind, review, tt.kind, tt.why)
+			}
+		}
+	}
+}
+
+func TestManagedOUsIgnoreLetterCaseAndIncludeThemselves(t *testing.T) {
+	in := input(t, 2)
+	in.Existing[google].Accounts[0].Placement = "/STUDENTS"
+	in.Existing[ad] = plan.Existing{Accounts: []core.Account{
+		{TargetID: "id-" + number(0), StudentNumber: number(0), Placement: `ou=Grade 9,OU=A\, B,OU=students`},
+		{TargetID: "id-" + number(1), StudentNumber: number(1), Placement: `OU=A\,OU=Students`}, // one OU, with a comma in its name
+	}}
+	in.add(google, core.ChangeUpdate, 0, 1, "")
+	in.add(ad, core.ChangeUpdate, 0, 2, "")
+	c := check(t, in)
+	if len(c.Steps()) != 2 || len(c.Review()) != 1 || c.Review()[0].StudentNumber != number(1) {
+		t.Errorf("steps %+v, review %+v", c.Steps(), c.Review())
+	}
+}
+
+func TestNewAccounts(t *testing.T) {
+	in := input(t, 0)
+	in.add(google, core.ChangeCreateOU, 0, 1, "/Students")
+	in.add(google, core.ChangeCreate, 0, 1, "/Students")
+	in.add(google, core.ChangeCreate, 1, 1, "/Staff")
+	in.add(google, core.ChangeCreate, 2, 1, "/Students")
+	in.Students = []string{number(0), number(1), number(3)} // 2 was never imported
+	for i := range 4 {
+		s := step(google, core.ChangeAddGroup, i, "")
+		s.Change.TargetID = "" // the account is new, except that 3 has no create
+		in.Plan.Steps = append(in.Plan.Steps, s)
+	}
+	c := check(t, in)
+	var left []string
+	for _, s := range c.Steps() {
+		left = append(left, string(s.Change.Kind)+" "+s.Change.StudentNumber)
+	}
+	if want := []string{"create_ou ", "create 00000", "add_group 00000"}; !slices.Equal(left, want) {
+		t.Errorf("left = %q, want %q", left, want)
+	}
+	var kinds []rules.ReviewKind
+	for _, item := range c.Review() {
+		kinds = append(kinds, item.Kind)
+	}
+	if want := []rules.ReviewKind{ReviewOutsideManagedOUs, ReviewNotLinked, ReviewNotLinked}; !slices.Equal(kinds, want) {
+		t.Errorf("review = %+v", c.Review())
+	}
+}
+
+// If one change to an account is refused, the others are too, and so are new
+// OUs that nobody else needs.
+func TestRefusedMove(t *testing.T) {
+	in := input(t, 3)
+	in.add(google, core.ChangeCreateOU, 0, 1, "/Students/New")
+	in.add(google, core.ChangeCreateOU, 0, 1, "/Students/New/A")
+	in.add(google, core.ChangeCreateOU, 0, 1, "/Students/New/B")
+	in.add(google, core.ChangeCreateOU, 0, 1, "/Alumni")
+	in.add(google, core.ChangeUpdate, 0, 3, "")
+	in.add(google, core.ChangeMove, 0, 1, "/Students/New/A")
+	in.add(google, core.ChangeMove, 1, 1, "/Alumni")
+	in.add(google, core.ChangeMove, 2, 1, "/students/new/b")
+	in.Existing[google].Accounts[0].Privileged = true
+	c := check(t, in)
+	var left []string
+	for _, s := range c.Steps() {
+		left = append(left, fmt.Sprint(s.Change.Kind, " ", s.Change.StudentNumber, s.Change.After[core.KeyPlacement]))
+	}
+	if want := []string{"create_ou /Students/New", "create_ou /Students/New/B", "update 00002", "move 00002/students/new/b"}; !slices.Equal(left, want) {
+		t.Errorf("left = %q\nwant   %q", left, want)
+	}
+	if len(c.Review()) != 3 {
+		t.Errorf("review = %+v, want both students and /Alumni", c.Review())
+	}
+}
+
+// The parent of a managed OU is not managed, so it can't be created.
+func TestParentOfManagedOUIsMissing(t *testing.T) {
+	in := input(t, 0)
+	in.ManagedOUs = [][]string{{"District", "Students"}}
+	in.add(google, core.ChangeCreateOU, 0, 1, "/District")
+	in.add(google, core.ChangeCreateOU, 0, 1, "/District/Students")
+	in.add(google, core.ChangeCreate, 0, 1, "/District/Students")
+	c := check(t, in)
+	if len(c.Steps()) != 0 || len(c.Review()) != 2 || !strings.Contains(c.Review()[0].Detail, `"/District"`) {
+		t.Errorf("steps %+v, review %+v", c.Steps(), c.Review())
+	}
+}
+
+// Refused changes are never made, so they don't count toward a limit.
+func TestRefusedChangesDoNotCount(t *testing.T) {
+	in := input(t, 11)
+	in.Existing[google].Accounts[0].Privileged = true
+	in.add(google, core.ChangeDisable, 0, 11, "")
+	if c := check(t, in); c.NeedsApproval() || len(c.Steps()) != 10 {
+		t.Errorf("trips %v with %d steps", c.Trips(), len(c.Steps()))
+	}
+}
+
+// Whatever the settings are, the refusals stay. A new field in Input or Limits
+// has to be looked at here.
+func TestNoSettingTurnsOffARefusal(t *testing.T) {
+	names := func(v any) []string {
+		var list []string
+		for i := range reflect.TypeOf(v).NumField() {
+			list = append(list, reflect.TypeOf(v).Field(i).Name)
+		}
+		return list
+	}
+	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "ManagedOUs", "MaxDisablePercent"}) {
+		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
+	}
+	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent"}) {
+		t.Errorf("Limits has %q: make sure that none of them can turn off a refusal, then update this test", got)
+	}
+
+	for _, percent := range []float64{0, 2, config.MaxLimitPercent} {
+		in := input(t, 3)
+		in.MaxDisablePercent = percent
+		in.Existing[google].Accounts[0].Privileged = true
+		in.Existing[google].Accounts[1].Placement = "/Staff"
+		in.Existing[google].Accounts[2].StudentNumber = ""
+		in.add(google, core.ChangeDisable, 0, 3, "")
+		if c := check(t, in); len(c.Steps()) != 0 || len(c.Review()) != 3 {
+			t.Errorf("at %v%%: steps %+v", percent, c.Steps())
+		}
+	}
+	// The top level would make every account managed.
+	for _, managed := range [][][]string{nil, {}, {{}}, {{""}}, {{"Students"}, {}}, {{" "}}} {
+		in := input(t, 1)
+		in.ManagedOUs = managed
+		if _, err := Check(in); err == nil {
+			t.Errorf("managed OUs %q were accepted", managed)
+		}
+	}
+}
+
+// An account that appeared after the plan was made must not get a twin.
+func TestDuplicateAccounts(t *testing.T) {
+	in := input(t, 3)
+	existing := in.Existing[google]
+	existing.Accounts = append(existing.Accounts, core.Account{TargetID: "twin", StudentNumber: number(1), Placement: "/Staff"})
+	in.Existing[google] = existing
+	in.add(google, core.ChangeCreate, 0, 1, "/Students")
+	in.add(google, core.ChangeDisable, 1, 2, "")
+	c := check(t, in)
+	if len(c.Steps()) != 1 || c.Steps()[0].Change.StudentNumber != number(2) || len(c.Review()) != 2 ||
+		c.Review()[0].Kind != plan.ReviewDuplicateAccounts || c.Review()[1].Kind != plan.ReviewDuplicateAccounts {
+		t.Errorf("steps %+v, review %+v", c.Steps(), c.Review())
+	}
+}
+
+// Otherwise an update could turn accounts off without counting as a disable.
+func TestChangesThatDoMoreThanTheirKind(t *testing.T) {
+	for _, tt := range []struct {
+		kind       core.ChangeKind
+		key, value string
+		ok         bool
+	}{
+		{core.ChangeUpdate, core.KeyEnabled, "false", false},
+		{core.ChangeEnable, core.KeyEnabled, "false", false},
+		{core.ChangeDisable, core.KeyEnabled, "true", false},
+		{core.ChangeEnable, core.KeyEnabled, "true", true},
+		{core.ChangeDisable, core.KeyEnabled, "false", true},
+		{core.ChangeUpdate, core.KeyPlacement, "/Staff", false},
+		{core.ChangeDisable, core.KeyPlacement, "/Staff", false},
+		{core.ChangeMove, core.KeyPlacement, "/Students", true},
+	} {
+		in := input(t, 1)
+		in.add(google, tt.kind, 0, 1, "")
+		in.Plan.Steps[0].Change.After = map[string]string{tt.key: tt.value}
+		if _, err := Check(in); (err == nil) != tt.ok {
+			t.Errorf("%s with %s=%s: %v", tt.kind, tt.key, tt.value, err)
+		}
+	}
+}
+
+func TestWrongInput(t *testing.T) {
+	for name, edit := range map[string]func(*Input){
+		"target without accounts": func(in *Input) { in.add(ad, core.ChangeUpdate, 0, 1, "") },
+		"unknown kind":            func(in *Input) { in.add(google, "delete", 0, 1, "") },
+		"account without an ID":   func(in *Input) { in.Existing[google].Accounts[0].TargetID = "" },
+		"two accounts, one ID":    func(in *Input) { in.Existing[google].Accounts[0].TargetID = "id-" + number(1) },
+	} {
+		in := input(t, 2)
+		edit(&in)
+		if c, err := Check(in); err == nil || len(c.Steps()) != 0 {
+			t.Errorf("%s: no error, and steps %v", name, c.Steps())
+		}
+	}
+}
+
+// The second check uses the directory as it is when the plan is applied.
+func TestCheckAgainBeforeApplying(t *testing.T) {
+	in := input(t, 1000)
+	in.add(google, core.ChangeDisable, 0, 20, "")
+	first := check(t, in)
+	if first.NeedsApproval() || len(first.Steps()) != 20 {
+		t.Fatalf("first check: %v", first.Trips())
+	}
+
+	in.Plan = plan.Plan{Steps: first.Steps(), Review: first.Review()}
+	if again := check(t, in); !reflect.DeepEqual(again, first) {
+		t.Error("a second check of the same directory gives something else")
+	}
+	in.Existing[google].Accounts[3].Privileged = true
+	for i := 500; i < 1000; i++ {
+		in.Existing[google].Accounts[i].Enabled = false
+	}
+	again := check(t, in)
+	if len(again.Steps()) != 19 || len(again.Review()) != 1 {
+		t.Errorf("%d steps, review %v; want the new admin left out", len(again.Steps()), again.Review())
+	}
+	if !again.NeedsApproval() {
+		t.Error("19 of 499 active accounts need no approval")
+	}
+}
+
+// If half the students were lost and nothing stopped the import, the plan still
+// waits for a person.
+func TestHalfTheStudentsMissing(t *testing.T) {
+	for _, size := range []int{22, 100, 1000, 10_000} {
+		in := input(t, size)
+		existing := in.Existing[google]
+		existing.Capabilities.Changes = []core.ChangeKind{core.ChangeDisable}
+		in.Existing[google] = existing
+		compare := plan.Input{Targets: []config.Target{google}, Existing: in.Existing, Students: in.Students}
+		for i, a := range existing.Accounts {
+			compare.Desired = append(compare.Desired, core.DesiredAccount{
+				Target: string(google), StudentNumber: a.StudentNumber, Placement: a.Placement, Enabled: i%2 == 0,
+			})
+		}
+		var err error
+		if in.Plan, err = plan.Make(compare); err != nil {
+			t.Fatal(err)
+		}
+		in.MaxDisablePercent = config.MaxLimitPercent
+		if c := check(t, in); len(c.Steps()) != size/2 || !c.NeedsApproval() {
+			t.Errorf("%d students: %d steps, trips %v", size, len(c.Steps()), c.Trips())
+		}
+	}
+}

@@ -21,7 +21,7 @@ func powerSchool(t *testing.T, more string) *config.Mapping {
 targets: [google]
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: /Students}
+placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
 source:
   type: mapped-csv
   preset: powerschool

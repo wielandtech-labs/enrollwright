@@ -151,14 +151,19 @@ func Make(in Input) (Plan, error) {
 		}
 		step.Change.ID = changeID(*step)
 	}
-	slices.SortStableFunc(p.review, func(x, y rules.ReviewItem) int {
+	SortReview(p.review)
+	return Plan{Steps: p.steps, Review: p.review}, nil
+}
+
+// SortReview puts review items in the order that a plan has them in.
+func SortReview(items []rules.ReviewItem) {
+	slices.SortStableFunc(items, func(x, y rules.ReviewItem) int {
 		return cmp.Or(
 			cmp.Compare(x.StudentNumber, y.StudentNumber),
 			cmp.Compare(x.Kind, y.Kind),
 			cmp.Compare(x.Detail, y.Detail),
 		)
 	})
-	return Plan{Steps: p.steps, Review: p.review}, nil
 }
 
 func group(c core.Change) string {

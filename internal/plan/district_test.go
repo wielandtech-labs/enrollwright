@@ -33,7 +33,7 @@ username:
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
     - 's{{ .StudentNumber }}'
 email: '{{ .Username }}@students.example.org'
-placement: {mode: grade, ou: '/Students/{{ .School }}, North/Grade {{ .Grade }}'}
+placement: {mode: grade, ou: '/Students/{{ .School }}, North/Grade {{ .Grade }}', managed_ous: [/Students]}
 groups:
   - name: 'students-{{ .School }}'
   - name: 'grade-{{ .Grade }}'

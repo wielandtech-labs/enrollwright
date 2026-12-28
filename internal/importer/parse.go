@@ -17,6 +17,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/guard"
 )
 
 // Parse reads a mapped CSV file. It also returns how many rows the preset left
@@ -276,7 +277,7 @@ func (p *parser) student() core.Student {
 	if reason, ok := m.ExitReasons[s.ExitReason]; ok {
 		s.ExitReason = reason
 	} else if s.Status == core.StatusInactive && p.graduated() {
-		s.ExitReason = reasonGraduated
+		s.ExitReason = guard.ExitGraduated
 	}
 	for name, column := range m.Extra {
 		if s.Extra == nil {
@@ -292,9 +293,6 @@ func (p *parser) student() core.Student {
 	}
 	return s
 }
-
-// reasonGraduated is the exit reason of every graduate, whatever the SIS calls it.
-const reasonGraduated = "graduated"
 
 // graduated reports whether the preset's status for graduates is on this row.
 func (p *parser) graduated() bool {
