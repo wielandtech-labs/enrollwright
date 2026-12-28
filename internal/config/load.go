@@ -49,7 +49,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
-		"password", "placement", "groups", "lifecycle", "rollover", "limits")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -88,7 +88,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	placement := root.section("placement", "mode", "ou")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
 	required(placement, "ou", "a template, such as '/Students/{{ .School }}'", &out.Placement.OU, parseText)
-	placement.template("ou", out.Placement.OU, tmpl.Scope{Username: true, Extra: extra})
+	c.placementOU(placement, out.Placement, tmpl.Scope{Username: true, Extra: extra})
 
 	for _, item := range root.list("groups", "a list of groups, each with a name", false) {
 		var group Group
@@ -96,6 +96,19 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 		required(entry, "name", "a template, such as 'students-{{ .School }}'", &group.Name, parseText)
 		entry.template("name", group.Name, tmpl.Scope{Username: true, Extra: extra})
 		out.Groups = append(out.Groups, group)
+	}
+
+	names := []string{core.FieldDepartment, core.FieldTitle, core.FieldOffice, core.FieldCompany}
+	fields := root.section("fields", names...)
+	for _, name := range names {
+		var text string
+		if optional(fields, name, "a template, such as '{{ .School }}'", &text, parseText) && text != "" {
+			fields.template(name, text, tmpl.Scope{Username: true, Extra: extra})
+			if out.Fields == nil {
+				out.Fields = map[string]string{}
+			}
+			out.Fields[name] = text
+		}
 	}
 
 	const days = "whole days, such as 0d or 60d, up to 9999d"
@@ -123,6 +136,31 @@ func (s *section) template(key, text string, scope tmpl.Scope) {
 
 func (c *checker) template(line int, path, text string, scope tmpl.Scope) {
 	_, err := tmpl.Parse(text, scope)
+	c.templateError(line, path, err)
+}
+
+// placementOU also checks that the OU moves with the grade only in a grade
+// district. In a cohort district, a rollover would otherwise move everyone.
+func (c *checker) placementOU(s *section, p Placement, scope tmpl.Scope) {
+	node := s.fields["ou"]
+	if node == nil || p.OU == "" {
+		return
+	}
+	path := s.join("ou")
+	t, err := tmpl.ParsePath(p.OU, scope)
+	if err != nil {
+		c.templateError(node.Line, path, err)
+		return
+	}
+	if p.Mode == PlacementCohort && t.Uses("Grade") {
+		c.add(node.Line, path, ".Grade can't be used with mode: cohort, because it changes every year; use .GradYear")
+	}
+	if p.Mode == PlacementGrade && t.Uses("GradYear") {
+		c.add(node.Line, path, ".GradYear can't be used with mode: grade; use .Grade, or set mode: cohort")
+	}
+}
+
+func (c *checker) templateError(line int, path string, err error) {
 	if err == nil {
 		return
 	}

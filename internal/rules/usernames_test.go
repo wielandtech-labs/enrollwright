@@ -378,7 +378,7 @@ func readSample(t *testing.T, name string, schoolYearEnd int) []core.Student {
 			t.Fatal(err)
 		}
 		s := student(row[0], row[2], row[3], row[4])
-		s.GradYear = year
+		s.Grade, s.School, s.GradYear = grade, row[6], year
 		students = append(students, s)
 	}
 	return students

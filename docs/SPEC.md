@@ -184,8 +184,9 @@ limits:
 | `password.initial` | `passphrase` | `passphrase`, or a [template](#templates) that includes the student’s data. One fixed password for every student is refused |
 | `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
 | `placement.mode` | Required | `grade` or `cohort` |
-| `placement.ou` | Required | A template |
-| `groups` | No groups | A list; each item has a `name`, which is a template |
+| `placement.ou` | Required | A template that starts with `/`, with a `/` between OUs. It can't use `.Grade` in a cohort district, or `.GradYear` in a grade district |
+| `groups` | No groups | A list; each item has a `name`, which is a template. If the result is empty, the student is not in that group |
+| `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
 | `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
 | `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
@@ -285,6 +286,48 @@ Some students need a person to look at them. These review items use student numb
 | `name_changed` | With `on_name_change: flag`, the first or last name is no longer the one the username was made from. Case, accents, spaces and punctuation don’t count | Kept |
 
 A name change is measured against the name saved with the student’s first username. The item comes back on every run.
+
+### Account contents
+
+An enabled student should have one account in every target, with these values.
+
+| Value | Rule |
+| --- | --- |
+| Username | See [Usernames](#usernames) |
+| Email | An account that has an email keeps it, even if the template changes, because it is the Google sign-in. A new account copies the email the student has in another target. Otherwise the template decides |
+| First name | The preferred name if there is one, or else the first name. A legal first name that differs is not written, because classmates may see the directory |
+| Last name and display name | The last name, and the first name above followed by the last name |
+| OU | `placement.ou`, written for the target as below |
+| Groups | The results of the `groups` templates |
+| Extra fields | Those under `fields`. An empty result clears the field. One that is not in the settings is never changed |
+
+Only the slashes written in `placement.ou` itself separate OUs. A school's name can't add or change one.
+
+| Target | Placement for school `A/B, North` |
+| --- | --- |
+| AD | `OU=Grade 9,OU=A/B\, North,OU=Students`: an LDAP name without the domain. An OU name over 64 characters is a problem |
+| Google | A problem, because [Google doesn’t allow a slash](https://knowledge.workspace.google.com/admin/users/advanced/add-an-organizational-unit) in an OU name. Without the slash: `/Students/AB, North/Grade 9` |
+| Entra | As Google. Entra has no OUs, so its connector decides what the path stands for |
+
+To fix a slash, write `{{ .School | replace "/" "-" }}` or translate the code under `source.values.school_code`.
+
+A student with a problem is held back and gets a review item. If only one target has the problem, accounts in the others are still updated. A student with no account yet waits until every target is ready. Being held back never disables an account.
+
+| Review item | Meaning |
+| --- | --- |
+| `template_failed` | The email, OU, a group or a field can't be worked out. It names the setting |
+| `email_in_use` | Another student would get the same email, or another account has it. It names both student numbers, or says that the account isn't linked. A student who already has the address keeps it |
+| `emails_disagree` | The student's accounts have different emails, so a new account can't copy one |
+
+A student whose account should be off keeps everything else as it is. No account is made for them.
+
+**AD and Entra together.** With `allow_ad_and_entra`, new students get an account in AD, not Entra. A student with only an Entra account stays there. If that account is synced from AD but no AD account is linked, the student gets an `account_may_exist` item.
+
+### Graduation year
+
+If the SIS gives no `grad_year`, it is worked out from the grade and the school year. The date shows which school year it is, except between June 1 (or the start of the rollover window, if earlier) and the end of the window. The SIS can move students up on any day in that time, and a wrong year would end up in permanent usernames.
+
+During that time a run stops with an error if it needs a year it can't work out, unless it is told the school year. Mapping `grad_year` avoids this.
 
 ### Adopting existing accounts
 

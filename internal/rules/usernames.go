@@ -59,7 +59,7 @@ type AssignedUsername struct {
 // ReviewKind says why a person should look at a student.
 type ReviewKind string
 
-// The reasons for a username review.
+// The reasons for a review.
 const (
 	// ReviewNoUsername means no template gives the student a usable username.
 	ReviewNoUsername ReviewKind = "no_username"
@@ -75,6 +75,18 @@ const (
 	// ReviewNameChanged means the student's name is not the one their username
 	// was made from.
 	ReviewNameChanged ReviewKind = "name_changed"
+
+	// The kinds below come only from DesiredAccounts.
+
+	// ReviewTemplateFailed means the email, OU, a group or a field can't be
+	// worked out for the student.
+	ReviewTemplateFailed ReviewKind = "template_failed"
+	// ReviewEmailInUse means another student or account has the email address
+	// this student would get.
+	ReviewEmailInUse ReviewKind = "email_in_use"
+	// ReviewEmailsDisagree means the student's accounts have different email
+	// addresses, so it is not certain which one a new account should get.
+	ReviewEmailsDisagree ReviewKind = "emails_disagree"
 )
 
 // ReviewItem is something a person has to look at. Detail has no names or
