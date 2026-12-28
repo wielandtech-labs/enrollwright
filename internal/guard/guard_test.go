@@ -406,6 +406,13 @@ func TestChangesThatDoMoreThanTheirKind(t *testing.T) {
 		{core.ChangeUpdate, core.KeyPlacement, "/Staff", false},
 		{core.ChangeDisable, core.KeyPlacement, "/Staff", false},
 		{core.ChangeMove, core.KeyPlacement, "/Students", true},
+		// A new account can be on or off.
+		{core.ChangeCreate, core.KeyEnabled, "true", true},
+		{core.ChangeCreate, core.KeyEnabled, "false", true},
+		{core.ChangeCreate, core.KeyEnabled, "", false},
+		{core.ChangeEnable, core.KeyEnabled, "", false},
+		{core.ChangeDisable, core.KeyEnabled, "False", false},
+		{core.ChangeMove, core.KeyEnabled, "true", false},
 	} {
 		in := input(t, 1)
 		in.add(google, tt.kind, 0, 1, "")
@@ -454,6 +461,44 @@ func TestCheckAgainBeforeApplying(t *testing.T) {
 	}
 	if !again.NeedsApproval() {
 		t.Error("19 of 499 active accounts need no approval")
+	}
+}
+
+// Every kind of change that the planner makes gets through a check, with the
+// values that the planner gives it.
+func TestPlannedChangesAreAllowed(t *testing.T) {
+	in := input(t, 4)
+	kinds := []core.ChangeKind{
+		core.ChangeCreateOU, core.ChangeCreate, core.ChangeUpdate, core.ChangeMove, core.ChangeAddGroup,
+		core.ChangeRemoveGroup, core.ChangeSetPassword, core.ChangeEnable, core.ChangeDisable,
+	}
+	accounts := in.Existing[google].Accounts[1:] // student 0 has no account yet
+	accounts[0].Groups = []string{"old"}
+	accounts[1].Enabled = false
+	in.Existing[google] = plan.Existing{
+		Accounts: accounts, OUs: []string{"/Students", "/Students/300"}, Capabilities: core.Capabilities{Changes: kinds},
+	}
+	compare := plan.Input{
+		Targets: []config.Target{google}, Existing: in.Existing, Students: in.Students, Groups: []string{"old"},
+		Enable: map[config.Target][]string{google: {number(2)}}, SetPassword: []string{number(2)},
+	}
+	for i := range 4 {
+		compare.Desired = append(compare.Desired, core.DesiredAccount{
+			Target: string(google), StudentNumber: number(i), Email: number(i) + "@students.example.org",
+			Enabled: i != 3, Placement: "/Students/400", Groups: []string{"new"},
+		})
+	}
+	var err error
+	if in.Plan, err = plan.Make(compare); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range kinds {
+		if !slices.ContainsFunc(in.Plan.Steps, func(s plan.Step) bool { return s.Change.Kind == kind }) {
+			t.Errorf("the plan has no %s, so the test shows nothing about it", kind)
+		}
+	}
+	if c := check(t, in); !reflect.DeepEqual(c.Steps(), in.Plan.Steps) || len(c.Review()) != 0 {
+		t.Errorf("steps %+v\nwant  %+v\nreview %+v", c.Steps(), in.Plan.Steps, c.Review())
 	}
 }
 

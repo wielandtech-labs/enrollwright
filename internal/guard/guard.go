@@ -190,13 +190,19 @@ func newChecker(in Input) (*checker, error) {
 // update that turns the account off. It would get past the limits.
 func checkValues(change core.Change) error {
 	if enabled, ok := change.After[core.KeyEnabled]; ok {
+		var allowed []string
 		switch change.Kind {
-		case core.ChangeCreate, core.ChangeEnable, core.ChangeDisable:
-			if (enabled == "false") == (change.Kind == core.ChangeEnable) || (enabled == "true") == (change.Kind == core.ChangeDisable) {
-				return errors.New("the change sets the wrong status")
-			}
+		case core.ChangeCreate:
+			allowed = []string{"true", "false"}
+		case core.ChangeEnable:
+			allowed = []string{"true"}
+		case core.ChangeDisable:
+			allowed = []string{"false"}
 		default:
 			return errors.New("the change must not turn an account on or off")
+		}
+		if !slices.Contains(allowed, enabled) {
+			return errors.New("the change sets the wrong status")
 		}
 	}
 	if _, ok := change.After[core.KeyPlacement]; ok {
