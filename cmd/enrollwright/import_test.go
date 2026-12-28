@@ -28,6 +28,7 @@ source:
     grade: Grade
     school_code: School
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
@@ -163,6 +164,7 @@ func TestImportOneRosterCommand(t *testing.T) {
 		write(t, settings, `district: {timezone: America/Detroit}
 source: {type: oneroster-csv, path: '`+in+`', student_key: identifier, settle_for: 10s, after_import: delete}
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: /Students, managed_ous: [/Students]}

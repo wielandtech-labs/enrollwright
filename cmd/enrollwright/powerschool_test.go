@@ -45,6 +45,7 @@ func TestPowerSchoolCommands(t *testing.T) {
 		write(t, settings, `district: {timezone: America/Detroit}
 source: {type: mapped-csv, preset: powerschool, path: '`+in+`', file: students.csv, settle_for: 10s, after_import: delete}
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: /Students, managed_ous: [/Students]}

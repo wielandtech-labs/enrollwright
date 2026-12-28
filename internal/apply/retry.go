@@ -18,6 +18,8 @@ const (
 	longestWait    = time.Minute
 	longestAsked   = 10 * time.Minute // a target that asks for more has failed
 	timeForOneCall = 2 * time.Minute
+	// A large Google Workspace takes thousands of requests to list.
+	timeForReading = 30 * time.Minute
 )
 
 // retry calls fn until it succeeds, fails for good or has been tried often
@@ -26,11 +28,16 @@ const (
 // Fn is never interrupted, so that a change isn't cut off halfway. It gets a
 // context that ends only when the call takes too long.
 func retry(ctx context.Context, fn func(context.Context) error) error {
+	return retryWithin(ctx, timeForOneCall, fn)
+}
+
+// retryWithin is retry with another limit for each call.
+func retryWithin(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
 	for try := 1; ; try++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeForOneCall)
+		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 		err := fn(call)
 		cancel()
 		asked, again := temporary(err)

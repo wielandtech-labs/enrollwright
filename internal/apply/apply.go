@@ -167,7 +167,7 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 		if _, ok := existing[step.Target]; ok {
 			continue
 		}
-		err := retry(ctx, func(ctx context.Context) (err error) {
+		err := retryWithin(ctx, timeForReading, func(ctx context.Context) (err error) {
 			existing[step.Target], err = preview.ReadTarget(ctx, r.Connectors[step.Target])
 			return err
 		})

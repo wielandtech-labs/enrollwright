@@ -16,7 +16,8 @@ import (
 
 const file = "enrollwright.yaml"
 
-// minimal has only the required keys, on lines 1 to 17.
+// minimal has only the required keys, and the group domain for tests that add groups,
+// on lines 1 to 18.
 const minimal = `district:
   timezone: America/Detroit
 source:
@@ -34,6 +35,7 @@ placement:
   mode: cohort
   ou: '/Students/{{ .GradYear }}'
   managed_ous: ['/Students']
+google: {customer_id: C01abc234, group_domain: students.example.org}
 `
 
 func readFile(t *testing.T, path string) string {
@@ -95,6 +97,7 @@ func TestLoadExample(t *testing.T) {
 			OneRoster: &OneRoster{StudentKey: StudentKey{Column: KeyIdentifier}},
 		},
 		Targets: []Target{TargetAD, TargetGoogle},
+		Google:  Google{CustomerID: "C01abc234", GroupDomain: "students.example.org"},
 		Username: Username{
 			Templates: []string{
 				"{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}",
@@ -167,6 +170,11 @@ func TestAllowedValues(t *testing.T) {
 			return len(s.Fields) == 2 && s.Fields["department"] == "{{ .School }}" && s.Fields["office"] == "a"
 		}},
 		{"mixed district", "targets: [active_directory, entra]\nallow_ad_and_entra: true", func(s *Settings) bool { return len(s.Targets) == 2 && s.AllowADAndEntra }},
+		{"google", "google: {customer_id: C0test, group_domain: g.example.org}\ngroups: [{name: a}]", func(s *Settings) bool {
+			return s.Google == Google{CustomerID: "C0test", GroupDomain: "g.example.org"}
+		}},
+		{"google without groups", "google: {customer_id: C0test}\ngroups: []", func(s *Settings) bool { return s.Google.GroupDomain == "" }},
+		{"google as a file", "google: {}\nfile_targets: {google: a.csv}\ngroups: [{name: a}]", func(s *Settings) bool { return s.Google == Google{} }},
 		{"file target", "file_targets: {google: 'testdata/directory/google.csv'}", func(s *Settings) bool {
 			return len(s.FileTargets) == 1 && s.FileTargets[TargetGoogle] == "testdata/directory/google.csv"
 		}},
@@ -238,6 +246,10 @@ func TestProblems(t *testing.T) {
 		{"AD and Entra", "targets:\n  - active_directory\n  - google\n  - entra", 4, "targets", "allow_ad_and_entra: true"},
 		{"AD and Entra refused", "allow_ad_and_entra: false\ntargets: [active_directory, entra]", 2, "targets", "allow_ad_and_entra: true"},
 		{"yes is not true", "allow_ad_and_entra: yes", 1, "allow_ad_and_entra", "true or false"},
+		{"google without an ID", "google: {}", 1, "google.customer_id", "required but missing"},
+		{"google shortcut", "google: {customer_id: my_customer}", 1, "google.customer_id", "Admin console"},
+		{"google groups without a domain", "google:\n  customer_id: C0test\ngroups: [{name: a}]", 2, "google.group_domain", "required but missing"},
+		{"google group domain", "google: {customer_id: C0test, group_domain: '@example.org'}", 1, "google.group_domain", "students.example.org"},
 		{"unknown file target", "file_targets:\n  okta: a.csv", 2, "file_targets.okta", "allowed here: active_directory, entra, google"},
 		{"unlisted file target", "file_targets:\n  entra: a.csv", 2, "file_targets.entra", "not listed under targets"},
 		{"file target with no path", "file_targets:\n  google:", 2, "file_targets.google", "path of a CSV file"},
@@ -336,7 +348,7 @@ source:
   path: 'in'
   after_import: delete
   student_key: identifier
-targets: [google]
+targets: [active_directory]
 username:
   templates:
     - '{{ .Last | slug }}'
@@ -386,9 +398,9 @@ func TestWholeFileProblems(t *testing.T) {
 		{"empty", "", 1, "empty"},
 		{"only comments", "# nothing here\n", 1, "empty"},
 		{"list", "- a\n", 1, "these keys: district"},
-		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 20, "not valid YAML"},
+		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 21, "not valid YAML"},
 		{"Windows path in double quotes", "email: x\nsource:\n  path: \"D:\\sis\"\n", 3, "single quotes"},
-		{"two documents", minimal + "---\nemail: x\n", 18, "only one YAML document"},
+		{"two documents", minimal + "---\nemail: x\n", 19, "only one YAML document"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
