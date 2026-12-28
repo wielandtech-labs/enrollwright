@@ -41,3 +41,17 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 | `itadmin` | Never touched, because it is an admin outside the student OUs |
 
 Start from an empty file with the same header to test a district with no accounts.
+
+### File format
+
+The nine columns in `google.csv` are required, in any order.
+
+- `enabled` and `privileged` are `true` or `false`.
+- Several `groups` are separated by `;`, so a group name can't contain one.
+- `password_hash` is a salted hash. Leave it empty in a file you write by hand.
+- Names and other extra fields go in columns such as `field.first_name`. Enrollwright adds a column the first time it writes that field.
+- `aliases` (separated by `;`) and `read_only` are optional. Any other column is an error.
+
+Rows that don't change keep their exact bytes. A `.lock` file appears beside the CSV during a run and can be ignored.
+
+Excel drops the zeros at the start of a student number. Edit these files in a text editor, or import the columns as text.
