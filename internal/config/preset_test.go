@@ -59,6 +59,23 @@ func TestPresetOverrides(t *testing.T) {
 	}
 }
 
+// The preset's codes say nothing about another column.
+func TestPresetCodesAreForItsOwnColumns(t *testing.T) {
+	want := powerSchool()
+	want.Columns[FieldStatus], want.Columns[FieldGrade] = "District_Status", "District_Grade"
+	want.Statuses, want.Grades = map[string]core.Status{"A": core.StatusActive}, nil
+	want.Preset.SkipStatus, want.Preset.GraduateStatus, want.Preset.GraduateGrade = "", "", ""
+	got := presetMapping(t, "  columns: {status: District_Status, grade: District_Grade}\n  values: {status: {A: active}}\n")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v %+v\nwant %+v %+v", got, got.Preset, want, want.Preset)
+	}
+
+	same := presetMapping(t, "  columns: {status: students.ENROLL_STATUS}\n")
+	if !reflect.DeepEqual(same.Statuses, powerSchool().Statuses) || same.Preset.SkipStatus != "4" {
+		t.Errorf("another spelling of the same column lost its codes: %+v", same)
+	}
+}
+
 func TestPresetProblems(t *testing.T) {
 	for _, tt := range []struct {
 		name, text string

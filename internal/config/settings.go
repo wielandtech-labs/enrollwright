@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -64,6 +65,11 @@ func (s Source) ExtraNames() []string {
 	return slices.Sorted(maps.Keys(s.Mapping.Extra))
 }
 
+// SameHeader gives equal names for headers that mean the same column.
+func (p *Preset) SameHeader(name string) string {
+	return strings.TrimPrefix(strings.ToLower(name), strings.ToLower(p.HeaderPrefix))
+}
+
 // Preset returns the name of the built-in mapping in use, or nothing.
 func (s Source) Preset() PresetName {
 	if s.Mapping == nil || s.Mapping.Preset == nil {
@@ -114,7 +120,9 @@ type Mapping struct {
 	SchoolCodes map[string]string
 	ExitReasons map[string]string
 
-	Preset *Preset // nil if the settings give the whole mapping
+	// Nil if the settings give the whole mapping. Leaving it out of the JSON then
+	// keeps the hash of such a mapping as it was before there were presets.
+	Preset *Preset `json:",omitempty"`
 }
 
 // Preset is what a built-in mapping does beyond Mapping's other fields, which it

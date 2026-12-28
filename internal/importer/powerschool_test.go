@@ -87,6 +87,21 @@ func TestPowerSchoolLeavesOutHistoricalRows(t *testing.T) {
 	}
 }
 
+func TestPowerSchoolOtherStatusColumn(t *testing.T) {
+	m := powerSchool(t, "  columns: {status: Other}\n  values: {status: {A: active, I: inactive}}\n")
+	header := strings.Replace(psHeader, "Enroll_Status", "Other", 1)
+	for _, code := range []string{"3", "4"} {
+		_, _, err := Parse([]byte(header+"1,"+code+",A,,B,9,300,,\n2,I,A,,B,9,300,,\n"), m)
+		if r := rejection(t, err); len(r.Problems) != 1 || !strings.Contains(r.Error(), "row 2, column Other: unknown status") {
+			t.Errorf("%s: %v", code, err)
+		}
+	}
+	_, _, err := Parse([]byte(psHeader+"1,4,A,,B,9,300,,\n"), powerSchool(t, ""))
+	if r := rejection(t, err); !strings.Contains(r.Error(), "only historical students") {
+		t.Error(err)
+	}
+}
+
 func TestPowerSchoolGrades(t *testing.T) {
 	for code, want := range map[string]string{"-2": "PK", "-1": "PK", "0": "K", "1": "1", "9": "9", "12": "12"} {
 		students, _, err := Parse([]byte(psHeader+"1,0,A,,B,"+code+",300,,\n"+psGone), powerSchool(t, ""))

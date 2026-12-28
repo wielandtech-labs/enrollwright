@@ -266,10 +266,10 @@ source:
   after_import: delete
 ```
 
-- `columns`, `values`, `extra` and `date_format` still work. An entry replaces the preset’s own for that field or code only.
-- Headers may have a `STUDENTS.` prefix. If a column is there both with and without it, the import is rejected.
+- `columns`, `values`, `extra` and `date_format` still work. An entry replaces the preset’s own for that field or code only. The exception is naming another column for `status` or `grade`: the preset’s codes for that field then no longer apply, so list the column’s own codes in `values`.
+- Headers may have a `STUDENTS.` prefix. If a column that is used is there both with and without it, the import is rejected.
 - Rows with status `4`, historical, are left out and counted in the summary. Nothing else in them is checked.
-- Status `3` gives the exit reason `graduated`, unless `values.exit_reason` lists the row’s exit code.
+- Status `3` gives the exit reason `graduated`, unless `values.exit_reason` lists the row’s exit code. That stays so if `values.status` lists `3` as `inactive`.
 - Grade `99` means grade 12 for a student with status `3`, because PowerSchool moves graduates there. For anyone else it rejects the import, like every unknown code.
 - An export without any inactive student is rejected, because it probably filters them out. `allow_no_inactive: true` accepts it.
 

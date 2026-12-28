@@ -27,7 +27,7 @@ func Parse(data []byte, m *config.Mapping) (students []core.Student, leftOut int
 
 	p := &parser{mapping: m, seen: map[string]int{}}
 	if m.Preset != nil {
-		p.sameHeader = presetHeader(m.Preset.HeaderPrefix)
+		p.sameHeader = m.Preset.SameHeader
 	}
 	hasInactive := false
 	err = p.read(data, wanted, func() {
@@ -45,6 +45,8 @@ func Parse(data []byte, m *config.Mapping) (students []core.Student, leftOut int
 	switch {
 	case len(p.problems) > 0:
 		return nil, 0, &Rejection{Problems: p.problems}
+	case len(students) == 0 && leftOut > 0:
+		return nil, 0, reject("the file has only historical students, which are left out")
 	case len(students) == 0:
 		return nil, 0, reject("the file has a header but no students")
 	case m.Preset != nil && !m.Preset.AllowNoInactive && !hasInactive:
@@ -52,13 +54,6 @@ func Parse(data []byte, m *config.Mapping) (students []core.Student, leftOut int
 			"include them, or set source.allow_no_inactive: true if there really are none")
 	}
 	return students, leftOut, nil
-}
-
-// presetHeader returns a function that gives the same name for every spelling of
-// a header that the preset accepts.
-func presetHeader(prefix string) func(string) string {
-	prefix = strings.ToLower(prefix)
-	return func(name string) string { return strings.TrimPrefix(strings.ToLower(name), prefix) }
 }
 
 // sheet reads one CSV file and collects what is wrong with it.
@@ -309,7 +304,7 @@ func (p *parser) graduated() bool {
 
 func (p *parser) grade() core.Grade {
 	meanings := p.mapping.Grades
-	if p.graduated() && p.is(config.FieldGrade, p.mapping.Preset.GraduateGrade) {
+	if p.graduated() && p.mapping.Preset.GraduateGrade != "" && p.is(config.FieldGrade, p.mapping.Preset.GraduateGrade) {
 		if _, listed := meanings[p.mapping.Preset.GraduateGrade]; !listed {
 			return grade12
 		}

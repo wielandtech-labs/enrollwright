@@ -101,6 +101,7 @@ func (c *checker) mapping(s *section) *Mapping {
 		names[i] = string(f.name)
 	}
 	columns := s.section("columns", names...)
+	statusColumn, gradeColumn := m.Columns[FieldStatus], m.Columns[FieldGrade]
 	for _, f := range fields {
 		var column string
 		// A preset has every column already. A wrong preset is one mistake, not
@@ -112,6 +113,17 @@ func (c *checker) mapping(s *section) *Mapping {
 		}
 		if column != "" {
 			m.Columns[f.name] = column
+		}
+	}
+
+	// The preset's codes are for its own columns. In another column, a 4 could
+	// mean anything, and its students must not be left out.
+	if m.Preset != nil {
+		if m.Preset.SameHeader(m.Columns[FieldStatus]) != m.Preset.SameHeader(statusColumn) {
+			m.Statuses, m.Preset.SkipStatus, m.Preset.GraduateStatus = nil, "", ""
+		}
+		if m.Preset.SameHeader(m.Columns[FieldGrade]) != m.Preset.SameHeader(gradeColumn) {
+			m.Grades, m.Preset.GraduateGrade = nil, ""
 		}
 	}
 

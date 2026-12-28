@@ -55,7 +55,7 @@ Letter case doesn’t matter, and neither does the `STUDENTS.` prefix. All nine 
 
 The `STUDENTS.` prefix in headers appears in [a vendor’s setup guide](https://help.getshare911.com/powerschool-integration).
 
-The Students table can hold other values, such as a preferred name or a graduation year, but their columns differ between districts. Name them under `source.columns` as `preferred_first_name` and `grad_year`. Without a graduation year, Enrollwright works it out from the grade.
+The Students table can hold other values, such as a preferred name or a graduation year, but their columns differ between districts. Name them under `source.columns` as `preferred_first_name` and `grad_year`. Without a graduation year, Enrollwright works it out from the grade. That gives graduates a year that is too late once the new school year begins, so a cohort district should name a `grad_year` column.
 
 ## Status codes
 
@@ -87,11 +87,11 @@ Pre-K codes can differ between districts. Check yours before the first import.
 
 ## Exit codes
 
-Each district chooses its own exit codes, so the preset keeps `ExitCode` as it is. The exception is status `3`, where the reason is always `graduated`. To translate a code, list it in `source.values.exit_reason`. That also works for status `3`.
+Each district chooses its own exit codes, so the preset keeps `ExitCode` as it is. The exception is status `3`, where the reason is always `graduated`. To translate a code, list it in `source.values.exit_reason`. That also works for status `3`. Listing `'3': inactive` in `source.values.status` doesn’t change the reason, and a blank exit code can’t be translated.
 
 ## Change the preset
 
-Anything under `source.columns` or `source.values` replaces the preset’s entry for that field or code. The rest of the preset stays.
+Anything under `source.columns` or `source.values` replaces the preset’s entry for that field or code. The rest of the preset stays, with one exception. If you name another column for `status` or `grade`, the preset’s codes for it no longer apply. List that column’s own codes in `source.values`.
 
 ```yaml
 source:
