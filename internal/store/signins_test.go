@@ -3,6 +3,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -11,6 +12,32 @@ import (
 	"testing"
 	"time"
 )
+
+// Strangers can send made-up tokens, which must not compete with a run's writes.
+func TestMadeUpLinkNeedsNoWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	run, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Close() }()
+	s, err := OpenSignIns(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	err = run.inTx(t.Context(), func(*sql.Tx) error { // holds SQLite's write lock
+		start := time.Now()
+		_, err := s.UseSignInLink(t.Context(), "made-up", start)
+		if !errors.Is(err, ErrLinkNotValid) || time.Since(start) > 4*time.Second {
+			t.Errorf("UseSignInLink during a write: %v after %s", err, time.Since(start))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSignInLinks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")

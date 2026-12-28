@@ -50,10 +50,10 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request, _ visitor) 
 	}
 	address, err := s.provider.startURL(f, hint)
 	if err != nil {
-		s.Log.Print(err)
 		s.unreachable(w)
 		return
 	}
+	clearFlows(w, r)
 	setCookie(w, f.cookie(), s.flows.seal(f), int(flowLife/time.Second))
 	http.Redirect(w, r, address, http.StatusSeeOther)
 }
@@ -63,7 +63,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 	query, now := r.URL.Query(), s.Now()
 	f, err := s.flows.take(w, r, query.Get("state"), now)
 	if err != nil {
-		s.recordFailure(r.Context(), audit.ResultFailed, err.Error())
+		s.recordFailure(r.Context(), failedOther, audit.ResultFailed, err.Error())
 		s.showSignIn(w, http.StatusBadRequest, "/", "That sign-in took too long or started in another browser. Try again.")
 		return
 	}
@@ -74,9 +74,14 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 	}
 
 	if f.Silent {
-		c, err := r.Cookie(sessionCookie)
-		// Someone who signed out meanwhile stays signed out.
-		if err != nil || !s.sessions.confirm(c.Value, who, f.Started) {
+		err := errSessionGone // someone who signed out meanwhile stays signed out
+		if c, cookieErr := r.Cookie(sessionCookie); cookieErr == nil {
+			err = s.sessions.confirm(c.Value, who, f.Started)
+		}
+		if err != nil {
+			if errors.Is(err, errSomeoneElse) {
+				s.recordFailure(r.Context(), failedAccount, audit.ResultRefused, err.Error())
+			}
 			s.endSession(w, r)
 			s.showSignIn(w, http.StatusOK, f.Next, "Sign in again to go on.")
 			return
@@ -89,7 +94,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 	roles, err := s.Roles()
 	if err != nil {
 		s.Log.Print("can't sign anyone in, because the roles can't be read: ", err)
-		s.recordFailure(r.Context(), audit.ResultFailed, "the settings can't be used")
+		s.recordFailure(r.Context(), failedAccount, audit.ResultFailed, "the settings can't be used")
 		s.message(w, http.StatusServiceUnavailable, "The settings can't be used",
 			"Nobody can sign in until they are fixed. On the server, run “enrollwright config check”.")
 		return
@@ -97,7 +102,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 	role := roleOf(who, roles)
 	if role == "" {
 		// The ID lets an admin look the person up, and holds no name.
-		s.recordFailure(r.Context(), audit.ResultRefused, "no role for "+who.id)
+		s.recordFailure(r.Context(), failedAccount, audit.ResultRefused, "no role for "+who.id)
 		s.endSession(w, r)
 		s.noAccess(w)
 		return
@@ -122,12 +127,11 @@ func (s *Server) signInFailed(w http.ResponseWriter, r *http.Request, f flow, er
 		}
 	}
 	if !isRefusal {
-		s.Log.Print(err)
-		s.recordFailure(r.Context(), audit.ResultTemporaryFailure, errUnreachable.Error())
+		s.recordFailure(r.Context(), failedOther, audit.ResultTemporaryFailure, errUnreachable.Error())
 		s.unreachable(w)
 		return
 	}
-	s.recordFailure(r.Context(), audit.ResultRefused, problem.reason)
+	s.recordFailure(r.Context(), failedOther, audit.ResultRefused, problem.reason)
 	s.message(w, http.StatusForbidden, "You are not signed in",
 		"The sign-in was refused. Use your school account. If it keeps failing, an administrator can find the reason with “enrollwright audit search”.")
 }
@@ -161,13 +165,15 @@ func (s *Server) localLoginPage(w http.ResponseWriter, r *http.Request, _ visito
 func (s *Server) localLogin(w http.ResponseWriter, r *http.Request, _ visitor) {
 	createdBy, err := s.UseLink(r.Context(), r.PostFormValue("token"))
 	if errors.Is(err, store.ErrLinkNotValid) {
-		s.recordFailure(r.Context(), audit.ResultRefused, "an emergency link was not valid")
+		s.recordFailure(r.Context(), failedLink, audit.ResultRefused, "an emergency link was not valid")
 		s.message(w, http.StatusForbidden, "This link does not work",
 			"It was already used or is more than ten minutes old. Make a new one on the server with “enrollwright web local-login”.")
 		return
 	}
 	if err != nil {
-		s.Log.Print(err)
+		if r.Context().Err() == nil { // else the browser left, which anyone can repeat
+			s.Log.Print(err)
+		}
 		s.notSaved(w)
 		return
 	}
@@ -195,6 +201,17 @@ type failureCount struct {
 	n     int
 }
 
+// failure is a kind of failed sign-in. Each has its own limit, so that strangers
+// can't keep a failure by someone with a district account out of the log.
+type failure int
+
+const (
+	failedOther   failure = iota
+	failedAccount         // with an account that belongs to the district
+	failedLink            // with an emergency link
+	failureKinds
+)
+
 func (c *failureCount) next(now time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -205,12 +222,12 @@ func (c *failureCount) next(now time.Time) int {
 	return c.n
 }
 
-func (s *Server) recordFailure(ctx context.Context, result audit.Result, reason string) {
-	switch n := s.failures.next(s.Now()); {
+func (s *Server) recordFailure(ctx context.Context, kind failure, result audit.Result, reason string) {
+	switch n := s.failures[kind].next(s.Now()); {
 	case n > failureLimit:
 		return
 	case n == failureLimit:
-		result, reason = audit.ResultRefused, "too many failed sign-ins, so the next ones are not recorded, for up to an hour"
+		result, reason = audit.ResultRefused, "too many failures of this kind, so the next ones are not recorded, for up to an hour: "+reason
 	}
 	s.record(ctx, audit.Event{Kind: KindSignIn, Person: nobody, Result: result, Reason: reason})
 }

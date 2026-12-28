@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,6 +62,10 @@ type provider struct {
 	oauth    oauth2.Config
 	client   *http.Client
 	now      func() time.Time
+	log      *log.Logger
+	// exchanges limits how many codes are checked at once. Strangers can send
+	// made-up ones, and the provider could then slow down the whole app.
+	exchanges chan struct{}
 
 	mu       sync.Mutex
 	verifier *oidc.IDTokenVerifier // nil until the provider was reached
@@ -74,6 +78,9 @@ func newProvider(o Options) (*provider, error) {
 		settings: o.Settings,
 		client:   &http.Client{Timeout: providerTimeout},
 		now:      o.Now,
+		log:      o.Log,
+
+		exchanges: make(chan struct{}, 4),
 		oauth: oauth2.Config{
 			ClientID: o.Settings.ClientID, ClientSecret: o.ClientSecret.Reveal(),
 			RedirectURL: o.Settings.URL + "/auth/callback",
@@ -110,7 +117,8 @@ func (p *provider) connect() error {
 	// not end with a request.
 	found, err := oidc.NewProvider(oidc.ClientContext(context.Background(), p.client), p.issuer)
 	if err != nil {
-		p.failed, p.failure = p.now(), fmt.Errorf("%w: %w", errUnreachable, err)
+		p.failed, p.failure = p.now(), errUnreachable
+		p.log.Print(errUnreachable, ": ", err)
 		return p.failure
 	}
 	p.oauth.Endpoint = found.Endpoint()
@@ -153,6 +161,12 @@ func (p *provider) finish(ctx context.Context, f flow, code, problem string) (id
 	}
 	if err := p.connect(); err != nil {
 		return identity{}, err
+	}
+	select {
+	case p.exchanges <- struct{}{}:
+		defer func() { <-p.exchanges }()
+	case <-ctx.Done():
+		return identity{}, errUnreachable
 	}
 	ctx = oidc.ClientContext(ctx, p.client)
 	token, err := p.oauth.Exchange(ctx, code, oauth2.VerifierOption(f.Verifier))

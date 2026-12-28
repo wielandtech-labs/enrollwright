@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -114,7 +116,8 @@ func dashboardCommand(ctx context.Context, name, usage string, args []string, st
 
 func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard, stdout, stderr io.Writer) error {
 	build := currentBuild()
-	sourceURL, err := build.sourceURL(source)
+	info, _ := debug.ReadBuildInfo()
+	sourceURL, err := build.sourceURL(source, info)
 	if err != nil {
 		return err
 	}
@@ -141,23 +144,10 @@ func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard
 	}
 
 	logger := log.New(stderr, "", log.LstdFlags|log.LUTC)
-	dashboard, err := web.New(web.Options{
-		Settings: settings.DashboardServer, ClientSecret: clientSecret,
-		Version: build.version, SourceURL: sourceURL, Now: time.Now, Log: logger,
-		Roles: func() (map[config.Role][]string, error) {
-			return currentRoles(files.settings, settings.DashboardServer)
-		},
-		Record: func(ctx context.Context, e audit.Event) error {
-			return withSignIns(ctx, files, func(_ *store.SignIns, l *audit.SignInLog) error { return l.Record(ctx, e) })
-		},
-		UseLink: func(ctx context.Context, token string) (createdBy string, err error) {
-			err = withSignIns(ctx, files, func(db *store.SignIns, _ *audit.SignInLog) error {
-				createdBy, err = db.UseSignInLink(ctx, token, time.Now())
-				return err
-			})
-			return createdBy, err
-		},
-	})
+	connections := log.New(withoutHandshakes{stderr}, "", log.LstdFlags|log.LUTC)
+	options := dashboardOptions(files, settings)
+	options.ClientSecret, options.Version, options.SourceURL, options.Log = clientSecret, build.version, sourceURL, logger
+	dashboard, err := web.New(options)
 	if err != nil {
 		return err
 	}
@@ -167,7 +157,7 @@ func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard
 		return err
 	}
 	server := &http.Server{
-		Handler: dashboard, TLSConfig: encryption, ErrorLog: logger,
+		Handler: dashboard, TLSConfig: encryption, ErrorLog: connections,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 	}
@@ -189,6 +179,37 @@ func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard
 		defer cancel()
 		return server.Shutdown(wait)
 	}
+}
+
+// dashboardOptions connects the dashboard to the settings, database and audit log.
+func dashboardOptions(files dashboardFiles, settings *config.Dashboard) web.Options {
+	return web.Options{
+		Settings: settings.DashboardServer, Now: time.Now,
+		Roles: func() (map[config.Role][]string, error) {
+			return currentRoles(files.settings, settings.DashboardServer)
+		},
+		Record: func(ctx context.Context, e audit.Event) error {
+			return withSignIns(ctx, files, func(_ *store.SignIns, l *audit.SignInLog) error { return l.Record(ctx, e) })
+		},
+		UseLink: func(ctx context.Context, token string) (createdBy string, err error) {
+			err = withSignIns(ctx, files, func(db *store.SignIns, _ *audit.SignInLog) error {
+				createdBy, err = db.UseSignInLink(ctx, token, time.Now())
+				return err
+			})
+			return createdBy, err
+		},
+	}
+}
+
+// withoutHandshakes drops the server's messages about failed TLS connections.
+// Any stranger can cause them, and they hold addresses.
+type withoutHandshakes struct{ io.Writer }
+
+func (w withoutHandshakes) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("TLS handshake error")) {
+		return len(line), nil
+	}
+	return w.Writer.Write(line)
 }
 
 func loadCertificate(path string, keys *secrets.Store) (*tls.Config, error) {

@@ -43,7 +43,7 @@ type Options struct {
 	Version   string // shown on every page
 	SourceURL string // the exact source of this build, which every page links to
 	Now       func() time.Time
-	Log       *log.Logger // gets no names, tokens or addresses
+	Log       *log.Logger // gets no names or tokens
 }
 
 // Server is the dashboard's http.Handler.
@@ -52,8 +52,10 @@ type Server struct {
 	handler  http.Handler
 	provider *provider
 	sessions sessions
-	flows    flows
-	failures failureCount
+	// usualPort means that the address is https:// without a port.
+	usualPort bool
+	flows     flows
+	failures  [failureKinds]failureCount
 }
 
 // New checks the options and returns the dashboard. It does not contact the
@@ -67,7 +69,11 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Options: o, provider: p, flows: newFlows()}
+	address, err := url.Parse(o.Settings.URL)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Options: o, provider: p, flows: newFlows(), usualPort: address.Scheme == "https" && address.Port() == ""}
 	mux, err := s.mux(s.routes())
 	if err != nil {
 		return nil, err
@@ -147,6 +153,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
+	// Browsers apply this to every port, so with a port in the address it could
+	// break something else on the same server.
+	if s.usualPort {
+		h.Set("Strict-Transport-Security", "max-age=604800")
+	}
 
 	if !s.rightHost(r.Host) {
 		s.message(w, http.StatusMisdirectedRequest, "Wrong address", "Open the dashboard at "+s.Settings.URL+".")

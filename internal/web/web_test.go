@@ -497,6 +497,7 @@ func TestSilentConfirmation(t *testing.T) {
 		b.idp.claims["oid"] = "oid-2"
 		b.idp.claims["groups"] = []string{adminGroup}
 		b.wantStatus(b.get(back), http.StatusOK)
+		b.wantEvent(audit.ResultRefused, "unknown", "different account")
 		b.wantRedirect(b.get("/"), "/sign-in?next=%2F")
 	})
 	t.Run("signed out meanwhile", func(t *testing.T) {
@@ -505,10 +506,96 @@ func TestSilentConfirmation(t *testing.T) {
 		b.wantStatus(b.get(back), http.StatusOK)
 		b.wantRedirect(b.get("/"), "/sign-in?next=%2F")
 	})
+	t.Run("an older answer arrives last", func(t *testing.T) {
+		b, older := start(t)
+		olderQuery := b.idp.query
+		b.time = b.time.Add(time.Minute)
+		b.wantRedirect(b.get(b.atProvider(b.get("/auth/start?silent=1&next=/"))), "/")
+		b.idp.query = olderQuery
+		b.idp.claims["groups"] = []string{adminGroup}
+		b.wantRedirect(b.get(older), "/")
+		if text := body(t, b.get("/")); !strings.Contains(text, "(viewer)") {
+			t.Errorf("the older answer was used:\n%s", text)
+		}
+	})
+	// The provider looks at the groups when the browser gets there, not when it
+	// comes back.
+	t.Run("a slow answer", func(t *testing.T) {
+		b, back := start(t)
+		b.time = b.time.Add(flowLife - time.Second)
+		b.wantRedirect(b.get(back), "/")
+		b.wantStatus(b.get("/"), http.StatusOK)
+		b.time = b.time.Add(time.Second)
+		b.wantRedirect(b.get("/"), "/auth/start?silent=1&next=%2F")
+	})
+	t.Run("an emergency session", func(t *testing.T) {
+		b := newSite(t, config.SignInMicrosoft)
+		b.signIn()
+		back := b.atProvider(b.get("/auth/start?silent=1&next=/"))
+		b.link = "made-up"
+		b.send("POST", "/local-login", url.Values{"token": {"made-up"}})
+		b.wantRedirect(b.get("/auth/start?silent=1&next=/"), "/sign-in?next=%2F")
+		b.wantStatus(b.get(back), http.StatusOK)
+		b.wantRedirect(b.get("/"), "/sign-in?next=%2F")
+	})
 	t.Run("without a session", func(t *testing.T) {
 		b := newSite(t, config.SignInMicrosoft)
 		b.wantRedirect(b.get("/auth/start?silent=1&next=/"), "/sign-in?next=%2F")
 	})
+}
+
+// The first sign-in counts from when it started, too.
+func TestSlowSignIn(t *testing.T) {
+	b := newSite(t, config.SignInMicrosoft)
+	back := b.atProvider(b.get("/auth/start?next=/"))
+	b.time = b.time.Add(flowLife - time.Second)
+	b.wantRedirect(b.get(back), "/")
+	b.time = b.time.Add(time.Second)
+	b.wantRedirect(b.get("/"), "/auth/start?silent=1&next=%2F")
+}
+
+func TestSigningInAgainEndsTheOldSession(t *testing.T) {
+	b := newSite(t, config.SignInGoogle)
+	b.signIn()
+	old := maps.Clone(b.cookies)
+	b.signIn()
+	b.wantStatus(b.get("/"), http.StatusOK)
+	b.cookies = old
+	b.wantRedirect(b.get("/"), "/sign-in?next=%2F")
+}
+
+func TestHighestRoleWins(t *testing.T) {
+	b := newSite(t, config.SignInMicrosoft)
+	b.roles[config.RoleOperator] = []string{tenant}
+	b.idp.claims["groups"] = []string{viewGroup, strings.ToUpper(adminGroup), tenant}
+	b.signIn()
+	for range 20 { // the order of a map is random
+		if text := body(t, b.get("/")); !strings.Contains(text, "(admin)") {
+			t.Fatalf("not an admin:\n%s", text)
+		}
+	}
+}
+
+// Another website can make a browser start sign-ins, but not until its cookies
+// are too long to send.
+func TestOpenSignInsAreLimited(t *testing.T) {
+	b := newSite(t, config.SignInGoogle)
+	for range 50 {
+		b.get("/auth/start?next=/" + strings.Repeat("a", 1000))
+		if len(b.cookies) > maxFlows {
+			t.Fatalf("%d cookies", len(b.cookies))
+		}
+	}
+	b.wantRedirect(b.signIn(), "/")
+}
+
+func TestLongFormsAreRefused(t *testing.T) {
+	b := newSite(t, config.SignInGoogle)
+	b.link = "made-up"
+	b.wantStatus(b.send("POST", "/local-login", url.Values{"a": {strings.Repeat("a", maxBody)}, "token": {"made-up"}}), http.StatusForbidden)
+	if b.link == "" {
+		t.Error("a form that is too long was read")
+	}
 }
 
 func TestSessionsEnd(t *testing.T) {
@@ -703,8 +790,17 @@ func TestPages(t *testing.T) {
 			strings.Contains(policy, "*") || strings.Contains(policy, "unsafe") {
 			t.Errorf("%s: policy %q", name, policy)
 		}
-		if res.Header.Get("Cache-Control") != "no-store" {
-			t.Errorf("%s can be cached", name)
+		for _, part := range []string{"form-action 'self'", "frame-ancestors 'none'", "base-uri 'none'"} {
+			if !strings.Contains(policy, part) {
+				t.Errorf("%s: policy %q, want %s", name, policy, part)
+			}
+		}
+		for header, want := range map[string]string{
+			"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=604800",
+		} {
+			if got := res.Header.Get(header); got != want {
+				t.Errorf("%s: %s is %q, want %q", name, header, got, want)
+			}
 		}
 	}
 	if css := body(t, b.get("/static/style.css")); css == "" || strings.Contains(css, "url(") || strings.Contains(css, "@import") {
@@ -727,8 +823,15 @@ func TestFailuresAreLimited(t *testing.T) {
 		t.Errorf("%d events, want %d", len(b.events), failureLimit)
 	}
 	b.wantEvent(audit.ResultRefused, "unknown", "too many")
+	// Other kinds are still recorded.
+	b.send("POST", "/local-login", nil)
+	b.wantEvent(audit.ResultRefused, "unknown", "emergency link")
+	b.idp.claims["email"] = "student@example.org"
 	b.signIn()
-	b.wantEvent(audit.ResultOK, "Tech@example.org", "signed in")
+	b.wantEvent(audit.ResultRefused, "unknown", "no role")
+	b.idp.claims["email"] = "tech@example.org"
+	b.signIn()
+	b.wantEvent(audit.ResultOK, "tech@example.org", "signed in")
 	b.time = b.time.Add(failureWindow)
 	b.get("/auth/callback")
 	b.wantEvent(audit.ResultFailed, "unknown", "did not start")

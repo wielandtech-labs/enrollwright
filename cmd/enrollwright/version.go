@@ -77,11 +77,13 @@ var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // sourceURL returns the link to the exact source of this build, which the AGPL
 // says a network service must offer its users. A build with its own link uses
 // that one.
-func (b build) sourceURL(own string) (string, error) {
+func (b build) sourceURL(own string, info *debug.BuildInfo) (string, error) {
 	if own != "" {
 		return own, nil
 	}
-	if !fullCommit.MatchString(b.commit) || strings.Contains(b.version, "dirty") {
+	// "git describe" does not notice new files, but Go does.
+	changed := info != nil && strings.HasSuffix(embeddedCommit(info), "-dirty")
+	if changed || !fullCommit.MatchString(b.commit) || strings.Contains(b.version, "dirty") {
 		return "", errors.New("this program was built from changed or unknown source, and the dashboard has to link to its exact source. " +
 			"Build it from a clean commit, or with 'make build SOURCE_URL=https://...' and the address of your source")
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -94,21 +95,29 @@ func (s *sessions) use(id string, now time.Time) (session, bool) {
 	return sess, true
 }
 
+var (
+	errSessionGone = errors.New("the session ended while it was being confirmed")
+	errSomeoneElse = errors.New("the provider confirmed a different account")
+)
+
 // confirm updates a session with what the provider now says about the same
-// person. It returns false if the session is gone or is someone else's.
-func (s *sessions) confirm(id string, who identity, checked time.Time) bool {
+// person.
+func (s *sessions) confirm(id string, who identity, checked time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.all[id]
-	if !ok || sess.emergency || sess.who.id != who.id {
-		return false
+	if !ok || sess.emergency {
+		return errSessionGone
+	}
+	if sess.who.id != who.id {
+		return errSomeoneElse
 	}
 	// With two tabs, an older answer can arrive last.
 	if checked.After(sess.checked) {
 		sess.who, sess.checked = who, checked
 		s.all[id] = sess
 	}
-	return true
+	return nil
 }
 
 func (s *sessions) remove(id string) {
@@ -145,6 +154,25 @@ type flow struct {
 }
 
 func (f flow) cookie() string { return flowCookie + f.State[:8] }
+
+// maxFlows is how many sign-ins one browser can have open, for several tabs.
+const maxFlows = 8
+
+// clearFlows forgets the browser's open sign-ins if there are too many. Another
+// website could otherwise start so many that the cookies get too long to send.
+func clearFlows(w http.ResponseWriter, r *http.Request) {
+	var names []string
+	for _, c := range r.Cookies() {
+		if strings.HasPrefix(c.Name, flowCookie) {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) >= maxFlows {
+		for _, name := range names {
+			clearCookie(w, name)
+		}
+	}
+}
 
 // flows encrypts flow cookies with a key that lasts until the program stops.
 type flows struct{ aead cipher.AEAD }

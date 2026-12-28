@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +175,19 @@ func TestServeAndEmergencyLink(t *testing.T) {
 	if status, text := use(); status != http.StatusOK || !strings.Contains(text, "(admin)") || !strings.Contains(text, source) {
 		t.Errorf("status %d:\n%s", status, text)
 	}
+	db, err := sql.Open("sqlite", files.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var expires string
+	if err := db.QueryRowContext(t.Context(), "SELECT expires_at FROM sign_in_links").Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, expires)
+	if left := time.Until(at); err != nil || left > 10*time.Minute || left < 9*time.Minute {
+		t.Errorf("the link works for %s: %v", left, err)
+	}
 	if status, _ := use(); status != http.StatusForbidden {
 		t.Errorf("the link worked twice: status %d", status)
 	}
@@ -243,6 +258,42 @@ func TestDashboardCommandProblems(t *testing.T) {
 	}
 }
 
+// serve brings an old database up to date, and doesn't start if the audit log
+// can't be written.
+func TestServePreparesTheDatabase(t *testing.T) {
+	old := source
+	t.Cleanup(func() { source = old })
+	source = "https://example.org/my-source"
+	files, args, _ := dashboardFixture(t)
+	// An empty file is a database from before the first version.
+	if err := os.WriteFile(files.database, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	start := func() (int, string) {
+		var stderr bytes.Buffer
+		return dashboardCommand(stopped, "serve", serveUsage, args, io.Discard, &stderr, serve), stderr.String()
+	}
+	ready, in := io.Pipe()
+	go func() { _, _ = bufio.NewReader(ready).ReadString('\n'); cancel() }()
+	var stderr bytes.Buffer
+	if code := dashboardCommand(stopped, "serve", serveUsage, args, in, &stderr, serve); code != 0 {
+		t.Fatalf("with an old database: %d, %s", code, &stderr)
+	}
+	var stdout bytes.Buffer
+	if code := dashboardCommand(t.Context(), "web local-login", webUsage, args, &stdout, &stderr, localLogin); code != 0 {
+		t.Fatalf("local-login: %d, %s", code, &stderr)
+	}
+	if err := os.Remove(filepath.Join(files.secrets, "audit-key")); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel = context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if code, text := start(); code != 1 || !strings.Contains(text, "can't add to the audit log") {
+		t.Errorf("without the audit key: %d, %s", code, text)
+	}
+}
+
 func TestCurrentRoles(t *testing.T) {
 	files, _, _ := dashboardFixture(t)
 	text, err := os.ReadFile(files.settings)
@@ -266,7 +317,8 @@ func TestCurrentRoles(t *testing.T) {
 		if err := os.WriteFile(files.settings, []byte(strings.Replace(string(text), tt.from, tt.to, 1)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		roles, err := currentRoles(files.settings, loaded.Dashboard.DashboardServer)
+		// These are what the running program uses.
+		roles, err := dashboardOptions(files, loaded.Dashboard).Roles()
 		if (err == nil) != tt.ok || (roles != nil) != tt.ok {
 			t.Errorf("%s: %v, %v", name, roles, err)
 		}
@@ -286,9 +338,14 @@ func TestSourceURL(t *testing.T) {
 		{build{version: "v1", commit: id + "-dirty"}, "", ""},
 		{build{version: "v1", commit: unknown}, "", ""},
 	} {
-		got, err := tt.b.sourceURL(tt.own)
+		got, err := tt.b.sourceURL(tt.own, nil)
 		if got != tt.want || (err != nil) != (tt.want == "") {
 			t.Errorf("%+v, %q: %q, %v", tt.b, tt.own, got, err)
 		}
+	}
+	// "make build" does not notice a new file, but Go does.
+	info := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: id}, {Key: "vcs.modified", Value: "true"}}}
+	if got, err := (build{version: "v1", commit: id}).sourceURL("", info); err == nil {
+		t.Errorf("a changed build links to %q", got)
 	}
 }

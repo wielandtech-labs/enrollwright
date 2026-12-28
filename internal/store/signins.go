@@ -63,6 +63,17 @@ func (s *SignIns) SaveSignInLink(ctx context.Context, token, createdBy string, n
 func (s *SignIns) UseSignInLink(ctx context.Context, token string, now time.Time) (createdBy string, err error) {
 	hash := sha256.Sum256([]byte(token))
 	at := formatTime(now)
+	// Anyone who can reach the dashboard can send a made-up token. Reading first
+	// keeps them from holding up the writes of a run.
+	var live bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sign_in_links
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)`, hash[:], at).Scan(&live)
+	if err != nil {
+		return "", fmt.Errorf("find the emergency link: %w", err)
+	}
+	if !live {
+		return "", ErrLinkNotValid
+	}
 	err = inTx(ctx, s.db, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `UPDATE sign_in_links SET used_at = ?
 			WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING created_by`, at, hash[:], at).Scan(&createdBy)

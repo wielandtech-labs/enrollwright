@@ -617,7 +617,7 @@ dashboard:
 - The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
 - A viewer can read, an operator can also approve plans, and an admin can also change settings. Someone with several roles gets the highest one.
 - Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
-- Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard.
+- Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard, except someone who already used an emergency link.
 - Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.
 - A session ends after 30 minutes without use, after 8 hours, and when Enrollwright restarts.
 
@@ -628,12 +628,12 @@ dashboard:
 - Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site.
 - Every route names the role it needs. The program does not start if one doesn't.
 
-**Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved.
+**Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved. The command needs a settings file without mistakes.
 
 **Audit log.** Sign-ins, failures, lost roles, new emergency links and their use are recorded. A sign-in that can't be recorded is refused.
 
 - An event for a failed sign-in has the person `unknown`, never the address, because it could be a student's. If the account belongs to the district but has no role, the reason has its Microsoft or Google ID, so that an admin can look it up.
-- After 100 failures in an hour, the rest of that hour's failures are not recorded, because anyone who can reach the dashboard could otherwise fill the log.
+- After 100 failures of one kind in an hour, the rest of that kind are not recorded in that hour, because anyone who can reach the dashboard could otherwise fill the log. The kinds are failures with a district account, failures with an emergency link, and all others.
 - The regular 10-minute checks are recorded only if they fail for a reason other than the person being signed out.
 
 **Source code.** Every page links to the exact source of the running version, as the AGPL requires. A normal build links to its commit in this repository. If you change Enrollwright, build it with `make build SOURCE_URL=https://...`. `serve` refuses to start if the build has uncommitted changes and no such link. It can't tell if a commit is missing from this repository, so a fork must always set the link.
