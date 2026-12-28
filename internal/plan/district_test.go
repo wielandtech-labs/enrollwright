@@ -83,8 +83,11 @@ type simulation struct {
 	dirs     map[config.Target]core.Connector
 	saved    []rules.Username
 	groups   []string        // every name the settings ever gave
-	disabled map[string]bool // by Enrollwright
+	disabled map[string]bool // by Enrollwright, by target and student number
+	chess    map[string]bool // accounts that a technician put in that group
 }
+
+func accountKey(target config.Target, number string) string { return string(target) + " " + number }
 
 func newSimulation(t *testing.T) *simulation {
 	t.Helper()
@@ -92,7 +95,7 @@ func newSimulation(t *testing.T) *simulation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &simulation{settings: settings, dirs: map[config.Target]core.Connector{}, disabled: map[string]bool{}}
+	s := &simulation{settings: settings, dirs: map[config.Target]core.Connector{}, disabled: map[string]bool{}, chess: map[string]bool{}}
 	for _, target := range settings.Targets {
 		path := filepath.Join(t.TempDir(), "accounts.csv")
 		const header = "target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash\n" +
@@ -115,7 +118,7 @@ func newSimulation(t *testing.T) *simulation {
 
 func (s *simulation) input(t *testing.T, students []core.Student, day time.Time) (Input, []rules.AssignedUsername) {
 	t.Helper()
-	in := Input{Targets: s.settings.Targets, Existing: map[config.Target]Existing{}}
+	in := Input{Targets: s.settings.Targets, Existing: map[config.Target]Existing{}, Enable: map[config.Target][]string{}}
 	accounts := rules.AccountInput{
 		Settings: s.settings, Today: day, SchoolYearEnd: 2027,
 		SavedUsernames: s.saved, Accounts: map[config.Target][]core.Account{},
@@ -138,8 +141,10 @@ func (s *simulation) input(t *testing.T, students []core.Student, day time.Time)
 		switch student.Status {
 		case core.StatusActive:
 			accounts.Enable = append(accounts.Enable, student)
-			if s.disabled[student.StudentNumber] {
-				in.Enable = append(in.Enable, student.StudentNumber)
+			for _, target := range in.Targets {
+				if s.disabled[accountKey(target, student.StudentNumber)] {
+					in.Enable[target] = append(in.Enable[target], student.StudentNumber)
+				}
 			}
 		case core.StatusInactive:
 			accounts.Disable = append(accounts.Disable, student.StudentNumber)
@@ -159,7 +164,8 @@ func (s *simulation) input(t *testing.T, students []core.Student, day time.Time)
 	return in, result.Usernames
 }
 
-// apply carries out a plan and passes versions along, as package plan says.
+// apply carries out a plan, fills in passwords, and passes versions along, as
+// package plan says.
 func (s *simulation) apply(t *testing.T, p Plan) {
 	t.Helper()
 	type key struct{ target, number string }
@@ -170,6 +176,12 @@ func (s *simulation) apply(t *testing.T, p Plan) {
 		if last, ok := results[k]; ok {
 			c.TargetID, c.BaseVersion = last.TargetID, last.Version
 		}
+		switch c.Kind {
+		case core.ChangeCreate:
+			c.Password = core.NewSecret("first-" + c.StudentNumber)
+		case core.ChangeSetPassword:
+			c.Password = core.NewSecret("second-" + c.StudentNumber)
+		}
 		result, err := s.dirs[step.Target].Apply(t.Context(), c)
 		if err != nil {
 			t.Fatalf("%s for %q: %v", c.Kind, c.StudentNumber, err)
@@ -178,7 +190,7 @@ func (s *simulation) apply(t *testing.T, p Plan) {
 			results[k] = result
 		}
 		if c.Kind == core.ChangeDisable || c.Kind == core.ChangeEnable {
-			s.disabled[c.StudentNumber] = c.Kind == core.ChangeDisable
+			s.disabled[accountKey(step.Target, c.StudentNumber)] = c.Kind == core.ChangeDisable
 		}
 	}
 }
@@ -208,11 +220,12 @@ func (s *simulation) disturb(t *testing.T, rng *rand.Rand) map[string]bool {
 				c.Kind, c.After = core.ChangeUpdate, map[string]string{core.FieldKey(core.FieldOffice): "Desk 4"}
 			case 3:
 				c.Kind, c.After = core.ChangeAddGroup, map[string]string{core.KeyGroup: "chess"}
+				s.chess[accountKey(target, a.StudentNumber)] = true
 			case 4:
 				c.Kind, c.After = core.ChangeAddGroup, map[string]string{core.KeyGroup: "grade-K"}
 			case 5:
 				c.Kind, c.After = core.ChangeDisable, map[string]string{core.KeyEnabled: "false"}
-				off[string(target)+a.StudentNumber] = true
+				off[accountKey(target, a.StudentNumber)] = true
 			}
 			if _, err := dir.Apply(t.Context(), c); err != nil {
 				t.Fatal(err)
@@ -223,7 +236,7 @@ func (s *simulation) disturb(t *testing.T, rng *rand.Rand) map[string]bool {
 }
 
 // checkMatches makes sure that an empty plan means the accounts are right.
-func checkMatches(t *testing.T, in Input, off map[string]bool) {
+func (s *simulation) checkMatches(t *testing.T, in Input, off map[string]bool) {
 	t.Helper()
 	for _, want := range in.Desired {
 		var have []core.Account
@@ -236,7 +249,11 @@ func checkMatches(t *testing.T, in Input, off map[string]bool) {
 			t.Fatalf("student number %q has %d accounts in %s", want.StudentNumber, len(have), want.Target)
 		}
 		a := have[0]
-		if off[want.Target+want.StudentNumber] {
+		key := accountKey(config.Target(want.Target), want.StudentNumber)
+		if s.chess[key] && !slices.Contains(a.Groups, "chess") {
+			t.Errorf("student number %q was taken out of a group that is not in the settings", want.StudentNumber)
+		}
+		if off[key] {
 			if a.Enabled {
 				t.Errorf("student number %q was turned on again", want.StudentNumber)
 			}
@@ -303,7 +320,7 @@ func TestSecondPlanIsEmpty(t *testing.T) {
 				if left := mustMake(t, again); len(left.Steps) > 0 {
 					t.Fatalf("%s: the second plan has %d changes, the first of them %+v", day.Format(time.DateOnly), len(left.Steps), left.Steps[0])
 				}
-				checkMatches(t, again, off)
+				s.checkMatches(t, again, off)
 			}
 			for _, kind := range []core.ChangeKind{
 				core.ChangeCreateOU, core.ChangeCreate, core.ChangeUpdate, core.ChangeMove,
@@ -317,7 +334,8 @@ func TestSecondPlanIsEmpty(t *testing.T) {
 	}
 }
 
-// A student who leaves and returns gets the same account back.
+// A student who leaves and returns gets the same account back, with a new
+// password.
 func TestReturningStudent(t *testing.T) {
 	s := newSimulation(t)
 	students, err := devdata.Students(devdata.MinStudents, 1)
@@ -329,11 +347,21 @@ func TestReturningStudent(t *testing.T) {
 	for i, status := range []core.Status{core.StatusActive, core.StatusInactive, core.StatusActive} {
 		students[0].Status = status
 		in, usernames := s.input(t, students, day)
+		if i == 2 {
+			in.SetPassword = []string{students[0].StudentNumber}
+		}
 		p := mustMake(t, in)
 		if i > 0 {
-			want := []core.ChangeKind{core.ChangeDisable, core.ChangeEnable}[i-1]
-			if len(p.Steps) != 2 || p.Steps[0].Change.Kind != want || p.Steps[1].Change.Kind != want {
-				t.Fatalf("run %d: %q, want one %s in each target", i, summary(p), want)
+			var kinds []core.ChangeKind
+			for _, step := range p.Steps {
+				kinds = append(kinds, step.Change.Kind)
+			}
+			want := [][]core.ChangeKind{
+				{core.ChangeDisable, core.ChangeDisable},
+				{core.ChangeSetPassword, core.ChangeSetPassword, core.ChangeEnable, core.ChangeEnable},
+			}[i-1]
+			if !slices.Equal(kinds, want) {
+				t.Fatalf("run %d: %q, want %q", i, kinds, want)
 			}
 		}
 		s.apply(t, p)
@@ -346,7 +374,16 @@ func TestReturningStudent(t *testing.T) {
 		if left := mustMake(t, again); len(left.Steps) > 0 {
 			t.Fatalf("run %d: %q is left over", i, summary(left))
 		}
-		checkMatches(t, again, nil)
+		s.checkMatches(t, again, nil)
+		for target, dir := range s.dirs {
+			checker := dir.(interface {
+				CheckPassword(context.Context, string, core.Secret) (bool, error)
+			})
+			password := core.NewSecret([]string{"first-", "first-", "second-"}[i] + students[0].StudentNumber)
+			if ok, err := checker.CheckPassword(t.Context(), "file-"+students[0].StudentNumber, password); err != nil || !ok {
+				t.Errorf("run %d: wrong password in %s (%v)", i, target, err)
+			}
+		}
 	}
 }
 
@@ -365,23 +402,33 @@ func TestSameInputSamePlan(t *testing.T) {
 			existing := in.Existing[config.Target(want.Target)]
 			existing.Accounts = append(existing.Accounts, core.Account{
 				TargetID: want.StudentNumber, StudentNumber: want.StudentNumber, Username: want.Username,
-				Enabled: i%4 == 0, Groups: []string{"students-300", "grade-K", "chess"}, Version: "1",
+				Enabled: i%4 == 0, Groups: []string{"students-300", "students-100", "students-200", "chess"}, Version: "1",
 			})
 			in.Existing[config.Target(want.Target)] = existing
 		}
+	}
+	// One student has two accounts in each target.
+	for target, existing := range in.Existing {
+		for _, id := range []string{"twin-1", "twin-2"} {
+			existing.Accounts = append(existing.Accounts, core.Account{TargetID: id, StudentNumber: in.Students[0], Enabled: true})
+		}
+		in.Existing[target] = existing
 	}
 	first, err := json.Marshal(mustMake(t, in))
 	if err != nil {
 		t.Fatal(err)
 	}
 	rng := rand.New(rand.NewPCG(1, 1))
-	for range 5 {
+	for range 20 {
 		shuffle(rng, in.Desired)
 		shuffle(rng, in.Students)
 		shuffle(rng, in.Groups)
 		for _, existing := range in.Existing {
 			shuffle(rng, existing.Accounts)
 			shuffle(rng, existing.OUs)
+			for _, a := range existing.Accounts {
+				shuffle(rng, a.Groups)
+			}
 		}
 		again, err := json.Marshal(mustMake(t, in))
 		if err != nil {

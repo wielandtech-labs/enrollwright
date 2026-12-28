@@ -114,6 +114,7 @@ func TestEachChange(t *testing.T) {
 			e.have.Email = ""
 			e.want.Fields[core.FieldFirstName] = "Sam"
 		}, []string{"google update 1 email= field.first_name=Alex>email=u1@students.example.org field.first_name=Sam"}, nil},
+		{"no email worked out", func(e edit) { e.want.Email = "" }, nil, nil},
 		{"clear a field", func(e edit) { e.have.Fields[core.FieldTitle] = "Student" },
 			[]string{"google update 1 field.title=Student>field.title="}, nil},
 		{"move to a new school", func(e edit) { e.want.Placement = "/Students/400/Grade 9" }, []string{
@@ -144,7 +145,7 @@ func TestEachChange(t *testing.T) {
 		{"already disabled", func(e edit) { e.want.Enabled, e.have.Enabled = false, false }, nil, nil},
 		{"enable with a new password", func(e edit) {
 			e.have.Enabled = false
-			e.in.Enable, e.in.SetPassword = []string{"1"}, []string{"1"}
+			e.in.Enable, e.in.SetPassword = map[config.Target][]string{google: {"1"}}, []string{"1"}
 		}, []string{
 			"google set_password 1 >",
 			"google enable 1 enabled=false>enabled=true",
@@ -209,13 +210,13 @@ func TestOrder(t *testing.T) {
 	in.Desired[2].Fields[core.FieldFirstName] = "Sam"
 	in.Desired[2].Groups = []string{"students-400"}
 	in.Existing[google].Accounts[1].Enabled = false
-	in.Enable, in.SetPassword = []string{"2"}, []string{"2"}
+	in.Enable, in.SetPassword = map[config.Target][]string{google: {"2"}}, []string{"2"}
 
 	forAD := desired("9")
 	forAD.Target, forAD.Placement = string(ad), "OU=300,OU=Students"
 	in.Desired = append(in.Desired, forAD)
 	in.Targets = []config.Target{ad, google}
-	in.Existing[ad] = Existing{Capabilities: core.Capabilities{Changes: allKinds}}
+	in.Existing[ad] = Existing{OUs: []string{}, Capabilities: core.Capabilities{Changes: allKinds}}
 
 	var got []string
 	for _, s := range mustMake(t, in).Steps {
@@ -247,7 +248,7 @@ func TestDuplicateAccounts(t *testing.T) {
 		in.Desired = append(in.Desired, inEntra)
 		in.Targets = append(in.Targets, config.TargetEntra)
 		in.Existing[config.TargetEntra] = Existing{
-			Accounts: []core.Account{matching("1")}, Capabilities: core.Capabilities{Changes: allKinds},
+			Accounts: []core.Account{matching("1")}, OUs: []string{}, Capabilities: core.Capabilities{Changes: allKinds},
 		}
 		p := mustMake(t, in)
 		if got := reviews(p); !slices.Equal(got, []string{"1:duplicate_accounts"}) {
@@ -287,10 +288,28 @@ func TestSyncedEntraAccount(t *testing.T) {
 	in.Targets = []config.Target{config.TargetAD, config.TargetEntra}
 	all := core.Capabilities{Changes: allKinds}
 	in.Existing = map[config.Target]Existing{
-		config.TargetAD:    {Accounts: []core.Account{matching("1")}, Capabilities: all},
-		config.TargetEntra: {Accounts: []core.Account{synced}, Capabilities: all},
+		config.TargetAD:    {Accounts: []core.Account{matching("1")}, OUs: []string{}, Capabilities: all},
+		config.TargetEntra: {Accounts: []core.Account{synced}, OUs: []string{}, Capabilities: all},
 	}
-	expect(t, mustMake(t, in), []string{"active_directory disable 1 enabled=true>enabled=false"}, nil)
+	disable := []string{"active_directory disable 1 enabled=true>enabled=false"}
+	expect(t, mustMake(t, in), disable, nil)
+
+	// An admin role still needs a person.
+	in.Existing[config.TargetEntra].Accounts[0].Privileged = true
+	expect(t, mustMake(t, in), disable, []string{"1:protected_account"})
+	in.Existing[config.TargetEntra].Accounts[0].Privileged = false
+
+	// So does an account that nothing in AD will turn off.
+	none := in.Existing[config.TargetAD]
+	none.Accounts = nil
+	in.Existing[config.TargetAD] = none
+	expect(t, mustMake(t, in), nil, []string{"1:protected_account"})
+
+	// AD does not sync to Google.
+	in.Existing[config.TargetAD] = Existing{Accounts: []core.Account{matching("1")}, OUs: []string{}, Capabilities: all}
+	in.Existing[google] = in.Existing[config.TargetEntra]
+	in.Targets[1], in.Desired[1].Target = google, "google"
+	expect(t, mustMake(t, in), disable, []string{"1:protected_account"})
 }
 
 func TestUnownedFieldsNeverAppear(t *testing.T) {
@@ -310,6 +329,29 @@ func TestUnownedFieldsNeverAppear(t *testing.T) {
 	}
 }
 
+// Staff turned off the account in one target. Enrollwright turned off the other
+// when the student left. Only that one comes back on.
+func TestEnableIsForOneTarget(t *testing.T) {
+	inGoogle, inEntra := desired("1"), desired("1")
+	inEntra.Target = "entra"
+	off := matching("1")
+	off.Enabled = false
+	in := input([]core.DesiredAccount{inGoogle, inEntra}, off)
+	in.Targets = append(in.Targets, config.TargetEntra)
+	in.Existing[config.TargetEntra] = in.Existing[google]
+	in.Enable = map[config.Target][]string{config.TargetEntra: {"1"}}
+	expect(t, mustMake(t, in), []string{"entra enable 1 enabled=false>enabled=true"}, []string{"1:account_disabled"})
+}
+
+// The desired groups of a disabled student are a copy of what the account has.
+// They don't make a group that staff use Enrollwright's to remove.
+func TestDisabledStudentsGroupsAreNotManaged(t *testing.T) {
+	leaving := desired("1")
+	leaving.Enabled, leaving.Groups = false, []string{"students-300", "chess"}
+	in := input([]core.DesiredAccount{leaving, desired("2")}, matching("1"), matching("2"))
+	expect(t, mustMake(t, in), []string{"google disable 1 enabled=true>enabled=false"}, nil)
+}
+
 func TestReasons(t *testing.T) {
 	in := input([]core.DesiredAccount{desired("1")}, matching("1"))
 	in.Desired[0].Enabled = false
@@ -322,6 +364,11 @@ func TestReasons(t *testing.T) {
 func TestChangeID(t *testing.T) {
 	in := input([]core.DesiredAccount{desired("1"), desired("2")}, matching("1"))
 	in.Desired[0].Placement = "/Students/400"
+	inEntra := desired("2") // the same as in Google, but for the target
+	inEntra.Target = "entra"
+	in.Desired = append(in.Desired, inEntra)
+	in.Targets = append(in.Targets, config.TargetEntra)
+	in.Existing[config.TargetEntra] = Existing{OUs: []string{}, Capabilities: core.Capabilities{Changes: allKinds}}
 	first := mustMake(t, in)
 	seen := map[string]bool{}
 	for _, s := range first.Steps {
@@ -340,9 +387,12 @@ func TestChangeID(t *testing.T) {
 
 func TestWrongInput(t *testing.T) {
 	tests := map[string]func(*Input){
-		"no targets":               func(in *Input) { in.Targets = nil },
-		"repeated target":          func(in *Input) { in.Targets = append(in.Targets, google) },
-		"accounts not read":        func(in *Input) { in.Existing = nil },
+		"no targets":        func(in *Input) { in.Targets = nil },
+		"repeated target":   func(in *Input) { in.Targets = append(in.Targets, google) },
+		"accounts not read": func(in *Input) { in.Existing = nil },
+		"OUs not read": func(in *Input) {
+			in.Existing[google] = Existing{Capabilities: core.Capabilities{Changes: allKinds}}
+		},
 		"target not in settings":   func(in *Input) { in.Desired[0].Target = "entra" },
 		"unknown desired student":  func(in *Input) { in.Students = nil },
 		"two desired accounts":     func(in *Input) { in.Desired = append(in.Desired, desired("1")) },

@@ -41,7 +41,7 @@ const (
 // Existing is what a target holds now.
 type Existing struct {
 	Accounts     []core.Account // every account
-	OUs          []string       // from core.OULister, if the target has OUs
+	OUs          []string       // from core.OULister; not nil if the target can create OUs
 	Capabilities core.Capabilities
 }
 
@@ -63,9 +63,10 @@ type Input struct {
 	// Groups holds the names that Enrollwright may remove a student from, as
 	// well as the groups in Desired. See rules.GroupNames.
 	Groups []string
-	// Enable holds the students whose accounts Enrollwright turned off, or
-	// created turned off. Only these are turned on again.
-	Enable []string
+	// Enable holds, for each target, the students whose account there was turned
+	// off, or created turned off, by Enrollwright. Only these are turned on
+	// again. The targets can differ, because staff may have turned off just one.
+	Enable map[config.Target][]string
 	// SetPassword holds the students who need a new password. Only accounts
 	// that exist and should be on get one.
 	SetPassword []string
@@ -177,7 +178,7 @@ type planner struct {
 	linked     map[linkKey][]core.Account
 	duplicated map[string]bool // student numbers with two accounts in one target
 	managed    map[string]bool // groups, folded with core.FoldCase
-	enable     map[string]bool
+	enable     map[linkKey]bool
 	password   map[string]bool
 	reasons    map[string]string
 	ous        map[config.Target]*ouTree // only targets that can create OUs
@@ -191,7 +192,7 @@ func newPlanner(in Input) (*planner, error) {
 		linked:     map[linkKey][]core.Account{},
 		duplicated: map[string]bool{},
 		managed:    map[string]bool{},
-		enable:     set(in.Enable),
+		enable:     map[linkKey]bool{},
 		password:   set(in.SetPassword),
 		reasons:    in.Reasons,
 		ous:        map[config.Target]*ouTree{},
@@ -218,7 +219,13 @@ func newPlanner(in Input) (*planner, error) {
 				p.duplicated[a.StudentNumber] = true
 			}
 		}
+		for _, number := range in.Enable[target] {
+			p.enable[linkKey{target, number}] = true
+		}
 		if existing.Capabilities.Supports(core.ChangeCreateOU) {
+			if existing.OUs == nil {
+				return nil, fmt.Errorf("the OUs in %s are missing, so every one of them would look new", target)
+			}
 			p.ous[target] = newOUTree(target, existing.OUs)
 		}
 	}
@@ -318,7 +325,7 @@ func (p *planner) compare(want core.DesiredAccount) {
 		p.flag(want.StudentNumber, rules.ReviewUsernamesDisagree,
 			"the username of student number %q is not the one on their account in %s, and Enrollwright never renames an account",
 			want.StudentNumber, target)
-	case !a.Enabled && !p.enable[want.StudentNumber] && !protected:
+	case !a.Enabled && !p.enable[linkKey{target, want.StudentNumber}] && !protected:
 		p.flag(want.StudentNumber, ReviewAccountDisabled,
 			"the account of student number %q in %s is off, but Enrollwright did not turn it off, so it is left as it is",
 			want.StudentNumber, target)

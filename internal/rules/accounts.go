@@ -480,8 +480,10 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 // sorted. Enrollwright may remove a student from these groups and no others. A
 // name that can't be worked out for a student is left out.
 //
-// Pass every student ever imported, so that a group whose members have all left
-// it is still known. SchoolYearEnd is as in AccountInput.
+// Pass every student ever imported, including those who have left the district.
+// That is not enough on its own: once the last student in school 500 moves to
+// another school, nothing gives the name of school 500's group any more. So keep
+// the names from earlier runs too. SchoolYearEnd is as in AccountInput.
 func GroupNames(settings *config.Settings, students []core.Student, saved []Username, today time.Time, schoolYearEnd int) ([]string, error) {
 	templates, err := ParseTemplates(settings)
 	if err != nil {

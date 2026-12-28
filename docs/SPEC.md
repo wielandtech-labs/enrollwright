@@ -96,7 +96,7 @@ Changes run in this order, so that each one finds what it needs:
 - Plans hold no passwords. A password is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
-- Only accounts that Enrollwright turned off, or created turned off, are turned on again. Staff may have suspended the others on purpose, so they are not changed at all.
+- Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
 - OU, group and user names that differ only in letter case count as the same.
 
 These review items come from comparing with the directory. Those under [Usernames](#usernames) and [Account contents](#account-contents) are repeated in the plan.
