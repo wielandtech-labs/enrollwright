@@ -192,6 +192,7 @@ type nameKey struct {
 type builder struct {
 	settings  *config.Settings
 	templates *Templates
+	password  *tmpl.Template // nil for a passphrase
 	linked    map[linkKey][]core.Account
 	saved     map[string]bool // student numbers with a saved username
 
@@ -208,9 +209,14 @@ func newBuilder(in AccountInput) (*builder, error) {
 	if err != nil {
 		return nil, err
 	}
+	password, err := PasswordTemplate(in.Settings)
+	if err != nil {
+		return nil, err
+	}
 	b := &builder{
 		settings:  in.Settings,
 		templates: templates,
+		password:  password,
 		linked:    map[linkKey][]core.Account{},
 		saved:     map[string]bool{},
 		names:     map[nameKey][]string{},
@@ -302,14 +308,15 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 		s := &students[i]
 		year, err := GraduationYear(*s, yearEnd)
 		if err != nil {
-			hasUsername, hasEmail := b.saved[s.StudentNumber], false
+			hasUsername, hasEmail, needsAccount := b.saved[s.StudentNumber], false, false
 			for _, target := range b.settings.Targets {
+				needsAccount = needsAccount || len(b.linked[linkKey{target, s.StudentNumber}]) == 0
 				for _, a := range b.linked[linkKey{target, s.StudentNumber}] {
 					hasUsername = hasUsername || a.Username != ""
 					hasEmail = hasEmail || a.Email != ""
 				}
 			}
-			if always || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail {
+			if always || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail || b.password != nil && uses(b.password) && needsAccount {
 				return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
 			}
 			continue
@@ -377,6 +384,7 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 		return d
 	}
 
+	passwordChecked, passwordWorks := false, true
 	for _, target := range b.targetsFor(s.StudentNumber, d) {
 		account, exists := b.account(target, s.StudentNumber)
 		if !exists && len(b.linked[linkKey{target, s.StudentNumber}]) > 0 {
@@ -384,6 +392,17 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 			continue
 		}
 		if exists && !on {
+			continue
+		}
+		if !exists && b.password != nil && !passwordChecked {
+			passwordChecked = true
+			if _, err := InitialPassword(b.password, data, b.settings.Password.MinLength); err != nil {
+				b.flag(s.StudentNumber, ReviewTemplateFailed, "password.initial: %v", err)
+				passwordWorks = false
+			}
+		}
+		if !exists && !passwordWorks {
+			d.held = true
 			continue
 		}
 		want := core.DesiredAccount{

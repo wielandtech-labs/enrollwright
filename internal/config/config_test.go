@@ -96,8 +96,9 @@ func TestLoadExample(t *testing.T) {
 			AfterImport: AfterImportArchive, ArchivePath: `D:\enrollwright\archive`,
 			OneRoster: &OneRoster{StudentKey: StudentKey{Column: KeyIdentifier}},
 		},
-		Targets: []Target{TargetAD, TargetGoogle},
-		Google:  Google{CustomerID: "C01abc234", GroupDomain: "students.example.org"},
+		Targets:         []Target{TargetAD, TargetGoogle},
+		ActiveDirectory: &ActiveDirectory{Domain: "ad.example.org", User: "enrollwright@ad.example.org"},
+		Google:          Google{CustomerID: "C01abc234", GroupDomain: "students.example.org"},
 		Username: Username{
 			Templates: []string{
 				"{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}",
@@ -107,7 +108,7 @@ func TestLoadExample(t *testing.T) {
 			OnNameChange: NameChangeKeep,
 		},
 		Email:     "{{ .Username }}@students.example.org",
-		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
+		Password:  Password{Initial: PasswordPassphrase, MinLength: 8, ForceChangeFromGrade: grade3},
 		Placement: Placement{Mode: PlacementGrade, OU: "/Students/{{ .School }}/Grade {{ .Grade }}", ManagedOUs: [][]string{{"Students"}}},
 		Groups:    []Group{{Name: "students-{{ .School }}"}},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
@@ -163,6 +164,8 @@ func TestAllowedValues(t *testing.T) {
 		{"decimal limit", "limits: {max_import_drop_percent: 2.5}", func(s *Settings) bool { return s.Limits.MaxImportDropPercent == 2.5 }},
 		{"zero limit", "limits: {max_disable_percent: 0}", func(s *Settings) bool { return s.Limits.MaxDisablePercent == 0 }},
 		{"kindergarten", "password: {force_change_from_grade: K}", func(s *Settings) bool { return s.Password.ForceChangeFromGrade.String() == "K" }},
+		{"no forced change", "password: {force_change_from_grade: never}", func(s *Settings) bool { return !s.Password.ForceChangeFromGrade.Valid() }},
+		{"password length", "password: {min_length: 14}", func(s *Settings) bool { return s.Password.MinLength == 14 }},
 		{"password template", "password: {initial: 'School-{{ .StudentNumber }}'}", func(s *Settings) bool { return s.Password.Initial == "School-{{ .StudentNumber }}" }},
 		{"flag name changes", "username: {templates: ['{{ .Last }}'], on_name_change: flag}", func(s *Settings) bool { return s.Username.OnNameChange == NameChangeFlag }},
 		{"no groups", "groups: []", func(s *Settings) bool { return len(s.Groups) == 0 }},
@@ -178,6 +181,13 @@ func TestAllowedValues(t *testing.T) {
 		{"file target", "file_targets: {google: 'testdata/directory/google.csv'}", func(s *Settings) bool {
 			return len(s.FileTargets) == 1 && s.FileTargets[TargetGoogle] == "testdata/directory/google.csv"
 		}},
+		{"AD", "targets: [active_directory]\nactive_directory: {domain: AD.Example.org, user: Svc@ad.example.org}", func(s *Settings) bool {
+			return *s.ActiveDirectory == ActiveDirectory{Domain: "ad.example.org", User: "Svc@ad.example.org"}
+		}},
+		{"AD with every key", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org, controller: DC1.ad.example.org, ca_file: 'C:\\ca.pem'}", func(s *Settings) bool {
+			return s.ActiveDirectory.Controller == "dc1.ad.example.org" && s.ActiveDirectory.CAFile == `C:\ca.pem`
+		}},
+		{"AD not described", "targets: [active_directory]", func(s *Settings) bool { return s.ActiveDirectory == nil }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -255,13 +265,24 @@ func TestProblems(t *testing.T) {
 		{"file target with no path", "file_targets:\n  google:", 2, "file_targets.google", "path of a CSV file"},
 		{"file targets as a list", "file_targets: [google]", 1, "file_targets", "these keys: active_directory"},
 		{"file targets that share a file", "targets: [active_directory, google]\nfile_targets:\n  google: a.csv\n  active_directory: ./a.csv", 3, "file_targets.google", "same file as file_targets.active_directory"},
+		{"AD without a domain", "targets: [active_directory]\nactive_directory:\n  user: e@ad.example.org", 3, "active_directory.domain", "required but missing"},
+		{"AD without a user", "targets: [active_directory]\nactive_directory:\n  domain: ad.example.org", 3, "active_directory.user", "required but missing"},
+		{"AD that is not a target", "active_directory: {domain: ad.example.org, user: e@ad.example.org}", 1, "active_directory", "not listed under targets"},
+		{"AD domain as a DN", "targets: [active_directory]\nactive_directory: {domain: 'DC=ad,DC=example', user: e@ad.example.org}", 2, "active_directory.domain", "DNS name"},
+		{"AD user without a domain", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: AD\\svc}", 2, "active_directory.user", "name@domain"},
+		{"unencrypted AD", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org, controller: 'ldap://dc1.ad.example.org'}", 2, "active_directory.controller", "always LDAPS"},
+		{"AD port", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org, controller: 'dc1.ad.example.org:389'}", 2, "active_directory.controller", "without a port"},
+		{"no way to turn encryption off", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org, tls: false}", 2, "active_directory.tls", "allowed here: domain, user, controller, ca_file"},
+		{"AD password", "targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org, password: x}", 2, "active_directory.password", "secrets"},
 		{"no templates", "username:\n  templates: []", 2, "username.templates", "one or more templates"},
 		{"empty template", "username:\n  templates:\n    - ''", 3, "username.templates[0]", "a template"},
 		{"template without quotes", "username:\n  templates:\n    - {{ .Last }}", 3, "username.templates[0]", "in quotes"},
 		{"collision", "username:\n  templates: [a]\n  on_collision: skip", 3, "username.on_collision", "append_number"},
 		{"rename", "username:\n  templates: [a]\n  on_name_change: rename", 3, "username.on_name_change", "keep or flag"},
 		{"email with no value", "email:", 1, "email", "has no value; use a template"},
-		{"grade", "password:\n  force_change_from_grade: 13", 2, "password.force_change_from_grade", "PK, K or 1 to 12"},
+		{"grade", "password:\n  force_change_from_grade: 13", 2, "password.force_change_from_grade", "PK, K, 1 to 12, or never"},
+		{"short passwords", "password:\n  min_length: 7", 2, "password.min_length", "8 to 100"},
+		{"long passwords", "password:\n  min_length: 101", 2, "password.min_length", "8 to 100"},
 		{"placement mode", "placement:\n  mode: school\n  ou: /a\n  managed_ous: [/a]", 2, "placement.mode", "grade or cohort"},
 		{"OU without a slash", "placement:\n  mode: grade\n  ou: Students\n  managed_ous: [/Students]", 3, "placement.ou", "start with a slash"},
 		{"OU with an empty part", "placement:\n  mode: grade\n  ou: /Students//A\n  managed_ous: [/Students]", 3, "placement.ou", "empty part"},

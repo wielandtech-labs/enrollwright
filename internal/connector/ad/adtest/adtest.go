@@ -123,6 +123,29 @@ func (d *Domain) StudentsDN() string { return "OU=Students," + d.BaseDN() }
 // StaffDN returns an OU that the service account may not write to.
 func (d *Domain) StaffDN() string { return "OU=Staff," + d.BaseDN() }
 
+// GroupsDN returns the OU that holds the groups for students. It has nothing else,
+// and the service account may change who is in them.
+func (d *Domain) GroupsDN() string { return "OU=Student Groups," + d.BaseDN() }
+
+// Roots returns the certificates to trust.
+func (d *Domain) Roots() *x509.CertPool { return d.roots }
+
+// The groups and accounts that the domain starts with. A Windows domain gets the
+// same ones; see docs/dev/windows-ad.md.
+const (
+	GroupPrefix = "student-group-" // followed by 1 to Groups
+	Groups      = 8
+	// AdminGroup is next to the groups for students, but is in Domain Admins.
+	AdminGroup = "student-group-admin"
+)
+
+// AdminAccounts returns the usernames of accounts in the student OU that must be
+// refused: a member of Domain Admins, a member through another group, one whose
+// primary group it is, and one with only adminCount left.
+func AdminAccounts() []string {
+	return []string{"admin-direct", "admin-nested", "admin-primary", "admin-before"}
+}
+
 // SignIn opens an LDAPS connection, checks the certificate and signs in. It
 // fails if the server's domain isn't the one in the settings.
 func (d *Domain) SignIn(user string, password core.Secret) (*ldap.Conn, error) {

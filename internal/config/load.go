@@ -49,7 +49,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 // the table in docs/SPEC.md.
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
-		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
+		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
 		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra")
 
 	district := root.section("district", "timezone")
@@ -61,6 +61,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)
 	c.fileTargets(root, out)
+	c.activeDirectory(root, out)
 
 	username := root.section("username", "templates", "on_collision", "on_name_change")
 	const templates = "a list of one or more templates"
@@ -76,7 +77,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	required(root, "email", "a template, such as '{{ .Username }}@students.example.org'", &out.Email, parseText)
 	root.template("email", out.Email, tmpl.Scope{Username: true, Extra: extra})
 
-	password := root.section("password", "initial", "force_change_from_grade")
+	password := root.section("password", "initial", "min_length", "force_change_from_grade")
 	optional(password, "initial",
 		"passphrase, or a template containing {{ }}. One fixed password for every student is not allowed. "+
 			"For a connector's password, "+secretsHint,
@@ -84,7 +85,8 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	if out.Password.Initial != PasswordPassphrase {
 		password.template("initial", out.Password.Initial, tmpl.Scope{Username: true, Extra: extra, Password: true})
 	}
-	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
+	optional(password, "min_length", "a whole number from 8 to 100", &out.Password.MinLength, parsePasswordLength)
+	optional(password, "force_change_from_grade", "PK, K, 1 to 12, or never", &out.Password.ForceChangeFromGrade, parseGradeOrNever)
 
 	placement := root.section("placement", "mode", "ou", "managed_ous")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
@@ -362,6 +364,18 @@ func parseTimezone(s string) (*time.Location, bool) {
 func parseGrade(s string) (core.Grade, bool) {
 	grade, err := core.ParseGrade(s)
 	return grade, err == nil
+}
+
+func parseGradeOrNever(s string) (core.Grade, bool) {
+	if s == "never" {
+		return core.Grade{}, true
+	}
+	return parseGrade(s)
+}
+
+func parsePasswordLength(s string) (int, bool) {
+	n, ok := parseCount(s)
+	return n, ok && n >= MinPasswordLength && n <= MaxPasswordLength
 }
 
 var templateAction = regexp.MustCompile(`(?s)\{\{.+\}\}`)

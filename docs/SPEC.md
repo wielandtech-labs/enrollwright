@@ -93,7 +93,7 @@ Changes run in this order, so that each one finds what it needs:
 8. Disable accounts
 
 - Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t, except that `missing_group` repeats a group’s name, which contains a student’s name if its template uses one.
-- Plans hold no passwords. A password is filled in when the change is applied.
+- Plans hold no passwords. A [first password](#first-passwords) is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A run counts once its plan starts, or if there was nothing to change, so a rejected plan with a wrong group name has no effect. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
 - Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
@@ -123,7 +123,8 @@ These review items come from comparing with the directory. Those under [Username
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
 - **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
 - **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, the holding OU, and holding back grade moves during the rollover window. Later releases add these.
-- **Targets:** [Google](#google-workspace), [Entra](entra-setup.md) or a CSV file under [`file_targets`](#testing-with-flat-files). A real AD is refused before anything is imported, until a later release adds it. `--secrets` names the folder with the credentials.
+- **Targets:** [Active Directory](active-directory-setup.md), [Entra](entra-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). `--secrets` names the folder with the credentials.
+- **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -189,8 +190,11 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
 - **Many failures:** the run stops after `limits.stop_after_failures` failed changes in a row, whatever the reason. Changes that are only left out don’t count.
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
+- **Active Directory:** a plan is applied on the domain controller that it was read from, because the others get changes only after a delay. The plan saves the controller’s name and the ID of its database. If the settings name another controller, or the database was restored from a backup, the plan no longer fits. If the controller can’t be reached, that is a temporary error, and no other one is used. `plan create` also stays with the controller of the last plan, and stops if it can’t be reached.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
-- **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
+- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
+- **New accounts** are made only in file targets for now. Real directories need [a scan for existing accounts](#adopting-existing-accounts) first, which a later release adds.
+- **First passwords** are filled in at this point. See [First passwords](#first-passwords).
 - **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. The ones that were created turned off are turned on already, once the student is active. If a person had already turned the account off, it isn’t one of them.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
 
@@ -280,6 +284,9 @@ source:
   after_import: archive        # or delete
   archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
+active_directory:
+  domain: ad.example.org
+  user: enrollwright@ad.example.org
 google:
   customer_id: C01abc234       # Admin console: Account > Account settings
   group_domain: students.example.org    # of the groups' addresses
@@ -292,7 +299,8 @@ username:
 email: '{{ .Username }}@students.example.org'
 password:
   initial: passphrase          # or a template
-  force_change_from_grade: 3
+  min_length: 8
+  force_change_from_grade: 3   # or never
 placement:
   mode: grade                  # or cohort
   ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
@@ -314,7 +322,7 @@ limits:
   stop_after_failures: 20
 ```
 
-`enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It never repeats a value, which could be a credential. For a template, it names an unknown field or function, except in a password template. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
+`enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It also warns about a password template that is [easy to guess](#first-passwords). It never repeats a value, which could be a credential. For a template, it names an unknown field or function, except in a password template. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
 
 | Key | If left out | Allowed |
 | --- | --- | --- |
@@ -332,6 +340,9 @@ limits:
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
+| `active_directory.domain`, `active_directory.user` | Needed to connect to AD | The domain’s DNS name, and the service account as `name@domain`. See [Set up Active Directory](active-directory-setup.md) |
+| `active_directory.controller` | Found through DNS | The full name of one domain controller, without a port. The connection is always LDAPS, on port 636 |
+| `active_directory.ca_file` | The certificates that the operating system trusts | A PEM file with the certificate of the authority that issued the domain controllers’ certificates |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
 | `entra.tenant` | Required for a real `entra` target | The tenant ID. A name such as `example.org` won’t do |
 | `entra.client_id` | Same | The application (client) ID of [the app](entra-setup.md) |
@@ -344,7 +355,8 @@ limits:
 | `username.on_name_change` | `keep` | `keep` or `flag` |
 | `email` | Required | A template |
 | `password.initial` | `passphrase` | `passphrase`, or a [template](#templates) that includes the student’s data. One fixed password for every student is refused |
-| `password.force_change_from_grade` | `3` | `PK`, `K` or 1 to 12 |
+| `password.min_length` | `8` | 8 to 100. Set it to at least what your directories ask for. Google allows no more than 100 |
+| `password.force_change_from_grade` | `3` | `PK`, `K`, 1 to 12, or `never`. Students from this grade up choose a new password at the first sign-in |
 | `placement.mode` | Required | `grade` or `cohort` |
 | `placement.ou` | Required | A template that starts with `/`, with a `/` between OUs. It can't use `.Grade` in a cohort district, or `.GradYear` in a grade district |
 | `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must the OU that disabled accounts move to |
@@ -505,7 +517,7 @@ A student with a problem is held back and gets a review item. If only one target
 
 | Review item | Meaning |
 | --- | --- |
-| `template_failed` | The email, OU, a group or a field can't be worked out. It names the setting |
+| `template_failed` | The email, OU, a group, a field or the first password can't be worked out. It names the setting |
 | `email_in_use` | Another student would get the same email, or another account has it. It names both student numbers, or says that the account isn't linked. A student who already has the address keeps it |
 | `emails_disagree` | The student's accounts have different emails, so a new account can't copy one |
 
@@ -561,7 +573,7 @@ A student counts as a graduate if the SIS says so, as PowerSchool does with stat
 - **Missing seniors:** until the grade 12 rule above is built, a student last seen in grade 12 who goes missing between May 1 and the end of the rollover window is only reported.
 - **Active again:** the pending disable is gone.
 
-**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run turns the account on, because it was never in use. If staff turned it on and off again in between, Enrollwright can’t tell. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
+**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. If staff turned it on and off again in between, Enrollwright can’t tell. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
 
 **Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
 
@@ -593,7 +605,7 @@ Rollover is its own run that a person approves, not a side effect of the nightly
 | At rollover | Students move to the next grade’s OU | OUs stay the same |
 | Password reset | Optional, off by default | Optional, offered during setup |
 
-Password reset is a separate switch, so either type of district can use it. Resetting to a predictable default leaves accounts easy to guess until each student signs in. Enrollwright therefore suggests new passphrases with printable sheets by homeroom or school, and warns when a template uses only a student number or birth date.
+Password reset is a separate switch, so either type of district can use it. Resetting to a predictable default leaves accounts easy to guess until each student signs in. Enrollwright therefore suggests new passphrases with printable sheets by homeroom or school, and [warns](#first-passwords) when a template is easy to guess.
 
 ### Time needed
 
@@ -616,6 +628,29 @@ LDAP cannot sync passwords, because AD lets a program set a password but never r
 - In AD districts it sets “must change at next sign-in” only in AD. A change forced in Google would not travel back to AD.
 - With single sign-on it sets the flag only in Microsoft, since Google [ignores its own flag](https://developers.google.com/admin-sdk/directory/reference/rest/v1/users) for those users.
 - It checks that each writable domain controller has Password Sync installed and running, and alerts when one does not.
+
+### First passwords
+
+A first password is made when a plan is applied, just before the student's first account is created. It is saved, encrypted, before any directory gets it.
+
+- **`passphrase`** gives grades 3 to 12 three words and two digits, such as `Maple-River-Candle-47`. PK to 2 get two shorter words, such as `Frog-Lamp-27`. A higher `password.min_length` adds words. The student's name and username are never in it, because AD refuses that. The word list is Enrollwright's own; see `internal/passwords/README.md`.
+- **A template** must give 8 to 100 plain ASCII characters, and at least `password.min_length`. Otherwise the student gets a `template_failed` item, and no account is made in any target.
+- **A warning** is shown by `config check`, `preview` and `plan create` if a template uses only things that others can know: the student number, name, username, grade, school or a birth date.
+- **The same password** goes to every target, also when a plan is resumed or when a later plan adds the account in another target. If the first password is erased by then, the new account gets another one.
+- **Must change at the next sign-in** is asked for in one target only: AD if it is a target, or else Entra, or else Google.
+- **Erased after 14 days.** Every command that writes to the database first removes expired passwords from its files. They are never used or printed after that time, even if no command has run. If another program is reading the database at that moment, the next command clears the files.
+- **An account that is created turned off** gets another first password when it is turned on. The one from its creation could be erased by then, and is never printed.
+- **If the data key is lost,** a student whose account may already have the password gets no further accounts until it expires, and the run says why. Other students get a new password.
+
+`enrollwright passwords export --school CODE --out FILE --config PATH` writes a web page to print and cut up, with one slip for each student.
+
+- A slip has the name, grade, username, email and password, and says where the password works. Slips are grouped by `source.extra.homeroom` if it is mapped, and otherwise by grade.
+- It has the school's active students whose password was really set in an account. A student whose change has an unknown result is named by number on the screen instead. Applying the plan again settles that.
+- It can be written again until the passwords are erased. A password that the student or staff changed since then still shows the first one.
+- The file is never replaced, and on Linux only its owner can read it. Anyone who has it can sign in as those students, so print it and delete it.
+- The audit log gets one event before the file is written and one with the result, with the person, the school code and the number of students.
+
+The exit code is 0 if the page was written, 2 if the settings or arguments were rejected or no student has the school code, and 1 if there is nothing to print or something else failed.
 
 ### Why not write our own agent
 
@@ -666,7 +701,7 @@ This imports that one export. The ID no longer works once the file, the settings
 
 ### Credentials
 
-- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP. Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
+- **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](active-directory-setup.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. It may read the directory, and has the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0) on one administrative unit of students, which password resets need too. Creating accounts needs two permissions for the whole tenant. [The setup guide](entra-setup.md) lists what each call needs. The certificate and its private key are stored together as `entra-certificate`, in PEM form.
 - **Google:** a service account that holds two custom admin roles, without domain-wide delegation. See [Google Workspace](#google-workspace).
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
@@ -684,12 +719,24 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `target` and `plan` commands, and `preview` with a real directory, as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `passwords`, `target` and `plan` commands, and `preview` with a real directory, as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
+
+### Active Directory
+
+[The setup guide](active-directory-setup.md) lists the rights that the service account needs. The connection is always LDAPS, on port 636, and the controller’s certificate is checked.
+
+- **Student number:** `employeeID`, which holds at most 16 characters. The username is `sAMAccountName` and, in a new account, also its name in the OU (CN).
+- **Sign-in name:** the UPN is the student’s email address, and changes with it.
+- **Groups:** a group’s name is its `sAMAccountName`. Only direct members count.
+- **Refused:** accounts in one of Microsoft’s protected groups, directly or through other groups, and those with `adminCount` set to 1. An account in a group that can’t be read counts as one of them. This is checked again right before each change. Students are also never added to a group that gives such rights.
+- **Version:** worked out from the values read, because AD’s own change number also goes up when a student signs in, and doesn’t when they join a group.
+- **Passwords:** AD doesn’t show a password. If the answer to a `set_password` was lost, Enrollwright signs in once as the student to see whether it was made. “Must change at the next sign-in” is `pwdLastSet`, which is sent with every password.
+- **`target check active_directory`** asks AD which rights the service account has, and sends nothing that could change something. AD doesn’t say whether the rights to delete a user, which moves need, and to reset a password are there.
 
 ### Google Workspace
 
@@ -815,7 +862,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
 - Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
-- Backups leave out first passwords, which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
+- Backups leave out [first passwords](#first-passwords), which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
 - To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.
 - The database and its backups hold student names. On Linux only their owner can read them. On Windows they get the permissions of their folder.
 
@@ -839,7 +886,7 @@ For larger districts, `enrollwright devdata` writes made-up students as `mapped`
 
 ### Testing with Active Directory
 
-`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
+`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs, student groups and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
 
 ### Hosted options
 

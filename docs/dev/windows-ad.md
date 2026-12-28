@@ -3,7 +3,7 @@
 `make ad-up` starts a Samba domain, which behaves like Active Directory in most ways but not all. This guide repeats the same tests on a real Windows domain controller.
 
 > [!WARNING]
-> Nobody has run these steps on Windows yet. They come from Microsoft's documentation and from the Samba setup. Someone must run them before the Active Directory connector (issue #26) is released. When you do, fix what was wrong and replace this note with the date and the Windows version.
+> Nobody has run these steps on Windows yet. They come from Microsoft's documentation and from the Samba setup. Someone must run them before the Active Directory connector is released ([issue #84](https://github.com/wielandtech-labs/enrollwright/issues/84)). When you do, fix what was wrong and replace this note with the date and the Windows version.
 
 Use a new virtual machine that holds nothing else, on a private network. Never use a district's domain. The tests refuse any domain whose name doesn't end in `.test`, and they leave made-up accounts behind.
 
@@ -59,15 +59,42 @@ New-ADUser teacher1 -Path "OU=Staff,$base" -Enabled $true `
   -AccountPassword (ConvertTo-SecureString (New-TestPassword) -AsPlainText -Force)
 ```
 
+Add the groups, and accounts that the connector must refuse:
+
+```powershell
+$groups = "OU=Student Groups,$base"
+New-ADOrganizationalUnit 'Student Groups' -Path $base
+1..8 | ForEach-Object { New-ADGroup "student-group-$_" -GroupScope Global -Path $groups }
+New-ADGroup student-group-admin -GroupScope Global -Path $groups
+
+foreach ($name in 'admin-direct', 'admin-nested', 'admin-primary', 'admin-before') {
+  New-ADUser $name -Path $students -Enabled $true `
+    -AccountPassword (ConvertTo-SecureString (New-TestPassword) -AsPlainText -Force)
+}
+New-ADGroup admin-helpers -GroupScope Global
+Add-ADGroupMember admin-helpers admin-nested, student-group-admin
+Add-ADGroupMember 'Domain Admins' admin-direct, admin-helpers, admin-primary
+Set-ADUser admin-primary -Replace @{ primaryGroupID = 512 }
+Set-ADUser admin-before -Replace @{ adminCount = 1 }
+```
+
+After a change, Windows [still accepts the password before it for a while](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/new-setting-modifies-ntlm-network-authentication) in some sign-ins. The tests check that the old one stops working, so turn that off:
+
+```powershell
+New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa -Name OldPasswordAllowedPeriod `
+  -PropertyType DWord -Value 0 -Force
+```
+
 Give the service account its rights with [`dsacls`](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-R2-and-2012/cc771151(v=ws.11)). They match those in `internal/connector/ad/adtest/samba/entrypoint.sh`, so change both together.
 
 ```powershell
 $account = 'EXAMPLE\svc-enrollwright'
 dsacls $students /I:T /G "${account}:CC;user" "${account}:CC;organizationalUnit"
 dsacls $students /I:S /G "${account}:RPWPSD;;user" "${account}:CA;Reset Password;user"
+dsacls $groups /I:S /G "${account}:RPWP;member;group"
 ```
 
-The account can create users and OUs under `Students`, and can read, change, move and delete users there. It can also reset their passwords. Moving a user [needs the delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) (`SD`), so AD can't allow moves and forbid deletes. Enrollwright itself has no delete.
+The account can create users and OUs under `Students`, and can read, change, move and delete users there. It can also reset their passwords, and change the members of the groups under `Student Groups`. Moving a user [needs the delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) (`SD`), so AD can't allow moves and forbid deletes. Enrollwright itself has no delete.
 
 ## 5. Run the tests
 
@@ -108,6 +135,7 @@ Delete the virtual machine and both files afterward.
 | Large searches | A search without paging returned all 1,600 objects (seen) | Returns at most [1,000 objects](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/view-set-ldap-policy-using-ntdsutil) unless the client asks for pages. **A connector that forgets paging passes on Samba** |
 | Large groups | All 1,600 members came back at once (seen) | Returns at most [1,500 values](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/view-set-ldap-policy-using-ntdsutil) of an attribute; the client must ask for the rest by range |
 | Protected accounts | Joining Domain Admins did not set `adminCount` (seen). Samba [has no process that does](https://bugzilla.samba.org/show_bug.cgi?id=13954) | Sets `adminCount` to 1 and replaces the account's permissions, [every 60 minutes by default](https://learn.microsoft.com/en-ca/archive/blogs/askds/five-common-questions-about-adminsdholder-and-sdprop). It stays 1 after the account leaves the group |
+| Old password after a change | Accepted for an hour (seen), so the test server turns that off | Accepted for a while in [NTLM sign-ins](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/new-setting-modifies-ntlm-network-authentication). Whether an LDAP sign-in does the same is not documented there |
 | Functional level | 2008 R2 (seen) | A new Windows Server 2025 forest has [2016 or later](https://learn.microsoft.com/windows-server/get-started/whats-new-windows-server-2025) |
 | Certificates | Read from files when Samba starts | Read from the machine's certificate store. The domain controller must trust the issuer |
 | Several domain controllers | One, so nothing tests replication delays | Districts usually have more than one |

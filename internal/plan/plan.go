@@ -79,9 +79,12 @@ type Input struct {
 	// CreateOff holds the students whose desired accounts are not enabled, but are
 	// to be created all the same.
 	CreateOff []string
-	// SetPassword holds the students who need a new password. Only accounts
-	// that exist and should be on get one.
-	SetPassword []string
+	// SetPassword holds, for each target, the students who need a new password.
+	// Only accounts that exist and should be on get one.
+	SetPassword map[config.Target][]string
+	// MustChange holds, for each target, the students who have to choose a new
+	// password at the next sign-in once they have been given one.
+	MustChange map[config.Target][]string
 	// Reasons says, by student number, why an account is turned on or off. A
 	// general reason is used for a student who is not in it. A reason must be
 	// safe to log.
@@ -209,7 +212,8 @@ type planner struct {
 	enable     map[linkKey]bool
 	returning  map[linkKey]bool
 	createOff  map[string]bool
-	password   map[string]bool
+	password   map[linkKey]bool
+	mustChange map[linkKey]bool
 	reasons    map[string]string
 	ous        map[config.Target]*ouTree // only targets that can create OUs
 	// existing holds the spellings of each group in the directory, sorted. A
@@ -229,7 +233,8 @@ func newPlanner(in Input) (*planner, error) {
 		enable:     map[linkKey]bool{},
 		returning:  map[linkKey]bool{},
 		createOff:  set(in.CreateOff),
-		password:   set(in.SetPassword),
+		password:   map[linkKey]bool{},
+		mustChange: map[linkKey]bool{},
 		reasons:    in.Reasons,
 		ous:        map[config.Target]*ouTree{},
 		existing:   map[config.Target]map[string][]string{},
@@ -256,6 +261,12 @@ func newPlanner(in Input) (*planner, error) {
 			if len(p.linked[key]) > 1 {
 				p.duplicated[a.StudentNumber] = true
 			}
+		}
+		for _, number := range in.SetPassword[target] {
+			p.password[linkKey{target, number}] = true
+		}
+		for _, number := range in.MustChange[target] {
+			p.mustChange[linkKey{target, number}] = true
 		}
 		for _, number := range in.Enable[target] {
 			p.enable[linkKey{target, number}] = true
@@ -386,8 +397,12 @@ func (p *planner) compare(want core.DesiredAccount) {
 		e.update(want)
 		e.move(want)
 		e.groups(want)
-		if p.password[want.StudentNumber] {
-			e.add(core.ChangeSetPassword, nil, nil, "The student needs a new password.")
+		if p.password[linkKey{target, want.StudentNumber}] {
+			var after map[string]string
+			if p.mustChange[linkKey{target, want.StudentNumber}] {
+				after = map[string]string{core.KeyMustChangePassword: "true"}
+			}
+			e.add(core.ChangeSetPassword, nil, after, "The student needs a new password.")
 		}
 		if !a.Enabled {
 			e.setEnabled(true)
@@ -433,6 +448,9 @@ func (p *planner) create(target config.Target, want core.DesiredAccount) {
 	}
 	if want.Email != "" {
 		after[core.KeyEmail] = want.Email
+	}
+	if p.mustChange[linkKey{target, want.StudentNumber}] {
+		after[core.KeyMustChangePassword] = "true"
 	}
 	for name, value := range want.Fields {
 		if value != "" {

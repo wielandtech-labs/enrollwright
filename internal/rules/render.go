@@ -71,12 +71,9 @@ func RenderStudent(in StudentInput) (StudentResult, error) {
 		}
 		usernames = append(usernames, t)
 	}
-	var password *tmpl.Template // nil for a passphrase
-	if in.Settings.Password.Initial != config.PasswordPassphrase {
-		password, err = tmpl.Parse(in.Settings.Password.Initial, tmpl.Scope{Username: true, Extra: extra, Password: true})
-		if err != nil {
-			return StudentResult{}, fmt.Errorf("password.initial: %w", err)
-		}
+	password, err := PasswordTemplate(in.Settings) // nil for a passphrase
+	if err != nil {
+		return StudentResult{}, err
 	}
 
 	student := in.Student
@@ -130,7 +127,7 @@ func RenderStudent(in StudentInput) (StudentResult, error) {
 	if password == nil {
 		add("password.initial", core.Secret{}.String(), "a passphrase is generated when the account is created", nil)
 	} else {
-		secret, err := password.RenderSecret(data)
+		secret, err := InitialPassword(password, data, in.Settings.Password.MinLength)
 		add("password.initial", secret.String(), "", err)
 	}
 

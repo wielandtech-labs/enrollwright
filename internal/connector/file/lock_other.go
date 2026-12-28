@@ -24,5 +24,13 @@ func lockFile(path string) (io.Closer, error) {
 		}
 		return nil, &os.PathError{Op: "lock", Path: path, Err: err}
 	}
-	return f, nil
+	return fileLock{f}, nil
+}
+
+type fileLock struct{ *os.File }
+
+// Close unlocks first. Closing alone is not enough while this program starts another
+// one, which has a copy of every open file for a moment.
+func (l fileLock) Close() error {
+	return errors.Join(syscall.Flock(int(l.Fd()), syscall.LOCK_UN), l.File.Close())
 }

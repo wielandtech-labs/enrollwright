@@ -32,6 +32,8 @@ Commands:
   import accept ID --reason TEXT --config PATH
                                Import an export that was rejected for having too
                                few active students
+  passwords export --school CODE --out FILE --config PATH
+                               Write a page with a school's first passwords, to print
   plan create --config PATH    Save what a run would change, to approve and apply
   plan list --config PATH      List the saved plans
   plan show ID --config PATH   Show one plan
@@ -95,6 +97,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "passwords" {
+		return runPasswords(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "plan" {
 		return runPlan(args[1:], stdout, stderr)

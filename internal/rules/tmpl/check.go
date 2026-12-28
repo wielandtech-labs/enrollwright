@@ -13,16 +13,17 @@ import (
 // checker walks a parsed template and refuses everything it does not know, so
 // a feature that a later Go version adds is refused too.
 type checker struct {
-	username bool
-	password bool // leave names out of problems: one could be a password
-	path     bool // the text is an OU path
-	extra    map[string]bool
-	used     map[string]bool // fields anywhere in the template
-	problems []error
+	username  bool
+	password  bool // leave names out of problems: one could be a password
+	path      bool // the text is an OU path
+	extra     map[string]bool
+	used      map[string]bool // fields anywhere in the template
+	usedExtra map[string]bool // the names after .Extra
+	problems  []error
 }
 
 func newChecker(scope Scope) *checker {
-	c := &checker{username: scope.Username, password: scope.Password, extra: map[string]bool{}, used: map[string]bool{}}
+	c := &checker{username: scope.Username, password: scope.Password, extra: map[string]bool{}, used: map[string]bool{}, usedExtra: map[string]bool{}}
 	for _, name := range scope.Extra {
 		c.extra[name] = true
 	}
@@ -189,6 +190,8 @@ func (c *checker) field(node *parse.FieldNode) {
 			c.problem(".Extra needs one column name, such as .Extra.homeroom")
 		} else if !c.extra[node.Ident[1]] {
 			c.unknown("field", ".Extra."+node.Ident[1], "it is not a mapped extra column")
+		} else {
+			c.usedExtra[node.Ident[1]] = true
 		}
 	case name == "Username" && !c.username:
 		c.problem(".Username can't be used here, because the username is not known yet")

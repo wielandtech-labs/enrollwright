@@ -359,7 +359,7 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 		}
 		return list
 	}
-	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "ManagedOUs", "MaxDisablePercent"}) {
+	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "ManagedOUs", "MaxDisablePercent"}) {
 		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
 	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent", "StopAfterFailures"}) {
@@ -442,6 +442,36 @@ func TestCreateWhoseResultWasLost(t *testing.T) {
 			}
 		} else if len(c.Steps()) != 0 || len(c.Review()) != 1 || c.Review()[0].Kind != tt.kind {
 			t.Errorf("%s: %d steps left, review %+v, want %s", name, len(c.Steps()), c.Review(), tt.kind)
+		}
+	}
+}
+
+// A create that was cut off halfway leaves an account that is still off. Only the
+// plan that sent the create may finish it, and only if all else is the same.
+func TestCreateThatWasCutOff(t *testing.T) {
+	for name, tt := range map[string]struct {
+		started map[config.Target][]string
+		edit    func(*core.Account)
+		want    bool
+	}{
+		"started by this plan": {map[config.Target][]string{google: {number(1)}}, func(*core.Account) {}, true},
+		"not started":          {nil, func(*core.Account) {}, false},
+		"another student":      {map[config.Target][]string{google: {number(2)}}, func(*core.Account) {}, false},
+		"another target":       {map[config.Target][]string{config.TargetAD: {number(1)}}, func(*core.Account) {}, false},
+		"another username":     {map[config.Target][]string{google: {number(1)}}, func(a *core.Account) { a.Username = "x" }, false},
+		"another OU":           {map[config.Target][]string{google: {number(1)}}, func(a *core.Account) { a.Placement = "/Staff" }, false},
+		"now an admin":         {map[config.Target][]string{google: {number(1)}}, func(a *core.Account) { a.Privileged = true }, false},
+	} {
+		in := input(t, 1)
+		in.Started = tt.started
+		in.add(google, core.ChangeCreate, 1, 1, "/Students/300")
+		a := core.Account{TargetID: "new", StudentNumber: number(1), Username: "user" + number(1), Placement: "/Students/300"}
+		tt.edit(&a)
+		existing := in.Existing[google]
+		existing.Accounts = append(existing.Accounts, a)
+		in.Existing[google] = existing
+		if c := check(t, in); (len(c.Steps()) == 1) != tt.want {
+			t.Errorf("%s: %d steps left, review %+v", name, len(c.Steps()), c.Review())
 		}
 	}
 }
@@ -613,7 +643,7 @@ func TestPlannedChangesAreAllowed(t *testing.T) {
 	}
 	compare := plan.Input{
 		Targets: []config.Target{google}, Existing: in.Existing, Students: in.Students, Groups: []string{"old"},
-		Enable: map[config.Target][]string{google: {number(2)}}, SetPassword: []string{number(2)},
+		Enable: map[config.Target][]string{google: {number(2)}}, SetPassword: map[config.Target][]string{google: {number(2)}},
 	}
 	for i := range 4 {
 		compare.Desired = append(compare.Desired, core.DesiredAccount{
