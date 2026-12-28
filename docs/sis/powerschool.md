@@ -29,7 +29,7 @@ PowerSchool describes the tool in [Export Data Using the Data Export Manager](ht
 1. Schedule the template to run every night. A [vendor’s guide](https://sis.apptegy.com/en/articles/15902614-connect-integration-powerschool) shows the schedule screens.
 2. Send the file to a server that your district runs, over SFTP, and to the folder in `source.path`. It holds student names, so limit who can read that folder.
 3. Use the same file name each time. If the name has a date in it, old files pile up when an import fails, and Enrollwright stops when several files match `source.file`.
-4. Run `enrollwright import` well after the export finishes.
+4. Run `enrollwright import`, or [`enrollwright preview`](../SPEC.md#preview-command), well after the export finishes.
 
 ### Inactive students
 

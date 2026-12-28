@@ -12,6 +12,10 @@ import (
 // the file is still where it was.
 type Rejection struct {
 	Problems []Problem // at least one
+
+	// NoExport means there was nothing to import, not that something is wrong
+	// with an export.
+	NoExport bool
 }
 
 // Problem is one reason for refusing an export, or a warning about one that was
@@ -66,6 +70,10 @@ func List(problems []Problem) string {
 
 func reject(format string, args ...any) error {
 	return &Rejection{Problems: []Problem{{Message: fmt.Sprintf(format, args...)}}}
+}
+
+func noExport(format string, args ...any) error {
+	return &Rejection{Problems: []Problem{{Message: fmt.Sprintf(format, args...)}}, NoExport: true}
 }
 
 // inFile says which file the problems in a rejection are about.

@@ -40,7 +40,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 | `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email |
 | `itadmin` | Never touched, because it is an admin outside the student OUs |
 
-Start from an empty file with the same header to test a district with no accounts.
+`directory/empty.csv` has the same header and no accounts, to test a district that starts from nothing.
 
 ### File format
 

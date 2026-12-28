@@ -10,6 +10,7 @@
 /enrollwright.yaml
 /secrets/
 /.ad-test/
+/demo/
 .env
 .env.*
 *.pem

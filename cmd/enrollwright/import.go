@@ -103,6 +103,14 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 
+	if err := printImport(report, stdout, stderr); err != nil || report.ClearErr != nil {
+		return 1
+	}
+	return 0
+}
+
+// printImport says what an import did. It fails only if stdout does.
+func printImport(report importer.Report, stdout, stderr io.Writer) error {
 	message := fmt.Sprintf("Imported %s: %d students, %d active.", report.File, report.Import.StudentCount, report.Import.ActiveCount)
 	if report.LeftOut > 0 {
 		message += fmt.Sprintf(" Left out %d historical (Enroll_Status 4).", report.LeftOut)
@@ -111,16 +119,15 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		message = fmt.Sprintf("Skipped %s: it is the same as the last import.", report.File)
 	}
 	if _, err := fmt.Fprintln(stdout, message); err != nil {
-		return 1
+		return err
 	}
 	if len(report.Warnings) > 0 {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: imported, but check these:%s\n", importer.List(report.Warnings))
 	}
 	if report.ClearErr != nil {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: the students are saved, but the export could not be deleted or archived: %v\n", report.ClearErr)
-		return 1
 	}
-	return 0
+	return nil
 }
 
 type importOptions struct {
@@ -136,24 +143,35 @@ func importExport(ctx context.Context, opts importOptions, stderr io.Writer) (_ 
 	if err != nil {
 		return importer.Report{}, err
 	}
-	open := store.OpenExisting
-	if opts.create {
-		open = store.Open
-	}
-	db, err := open(ctx, opts.database)
-	if errors.Is(err, fs.ErrNotExist) && !opts.create {
-		return importer.Report{}, fmt.Errorf("%w. Check --db, or add --create-db if this is the first import", err)
-	}
+	db, err := openForImport(ctx, opts.database, opts.create)
 	if err != nil {
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, GraduatesUntil: settings.Rollover.Closes}
+	var accept *importer.Acceptance
 	if opts.accept != "" {
-		if limit.Accept, err = acceptance(ctx, db, opts); err != nil {
+		if accept, err = acceptance(ctx, db, opts); err != nil {
 			return importer.Report{}, err
 		}
 	}
+	return readExport(ctx, db, settings, accept, stderr)
+}
+
+func openForImport(ctx context.Context, database string, create bool) (*store.Store, error) {
+	if create {
+		return store.Open(ctx, database)
+	}
+	db, err := store.OpenExisting(ctx, database)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w. Check --db, or add --create-db if this is the first import", err)
+	}
+	return db, err
+}
+
+// readExport imports the export that the settings name. Accept is nil unless a
+// person accepted one that is over the limit.
+func readExport(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
+	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, GraduatesUntil: settings.Rollover.Closes, Accept: accept}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}

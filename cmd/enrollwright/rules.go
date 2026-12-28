@@ -62,10 +62,7 @@ func runRules(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	yearGiven := false
-	flags.Visit(func(f *flag.Flag) { yearGiven = yearGiven || f.Name == "school-year" })
-	if yearGiven && (*schoolYear < 1000 || *schoolYear > 9999) {
-		_, _ = fmt.Fprintln(stderr, "enrollwright: --school-year must be a four-digit year, such as 2027")
+	if !schoolYearOK(flags, *schoolYear, stderr) {
 		return 2
 	}
 
@@ -90,6 +87,17 @@ func runRules(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 0
+}
+
+// schoolYearOK checks --school-year, if it was given. It says what is wrong.
+func schoolYearOK(flags *flag.FlagSet, year int, stderr io.Writer) bool {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "school-year" })
+	if given && (year < 1000 || year > 9999) {
+		_, _ = fmt.Fprintln(stderr, "enrollwright: --school-year must be a four-digit year, such as 2027")
+		return false
+	}
+	return true
 }
 
 func testRules(ctx context.Context, settingsPath, database, number string, schoolYear int) (report string, complete bool, err error) {

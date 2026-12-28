@@ -111,6 +111,29 @@ These review items come from comparing with the directory. Those under [Username
 | `unknown_student` | An account has a student number that was never imported |
 | `unlinked_accounts` | How many accounts in a target have no student number, such as those of staff. One item for each target |
 
+### Preview command
+
+`enrollwright preview --config PATH [--db PATH]` shows what a run would change now. It imports the export, applies the rules, makes a plan and checks it. The code that does this can’t write to a directory, so no account changes. A preview doesn’t save the usernames it proposes either.
+
+- **Import:** the export is imported as `enrollwright import` does it, so the students are saved and the file is deleted or archived. If there is no new export, the preview uses the last import and says when that was. A rejected export stops the preview. `--create-db` is for the first import.
+- **Summary:** the number of changes of each kind for each target and school, the review items, the limits that the plan is over, how many students have accounts due to be disabled later, and how many active students are missing from the last import. `--details` lists each of them.
+- **Files:** `--format json --out FILE` or `--format csv --out FILE` also writes every change to a file. It never replaces one. In a CSV file, a cell that a spreadsheet could run as a formula starts with `'`.
+- **Names:** the output has student numbers. Usernames, email addresses and name fields are named, but their values are left out. OUs and groups are shown, unless a template for them uses a name, the username or an extra column. The OU that an account is in now is shown as the directory has it. `--show-names` shows everything and prints a privacy reminder.
+- **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
+- **Who is disabled:** an inactive student once `lifecycle.inactive_disable_after` has passed since the exit date, and one with the exit reason `graduated` once `lifecycle.graduate_disable_after` has. Without an exit date, a student is due at once if the delay is `0d`, and otherwise is listed as waiting. An active student who is missing from the last import is only reported. One who was last seen as inactive stays inactive.
+- **Not covered yet:** counting missing imports, holds, the grade 12 rule for graduates, turning returning students’ accounts on again, and holding back grade moves during the rollover window. Later releases add these.
+- **Targets:** for now, every target needs a CSV file under [`file_targets`](#testing-with-flat-files). A real directory is refused before anything is imported.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing to change. There can still be review items |
+| 10 | Changes are ready |
+| 11 | The changes need approval, because they are over a limit |
+| 2 | The export, settings or arguments were rejected, or the school year is needed |
+| 1 | Any other error |
+
+[The quickstart](quickstart.md) goes from made-up students to a preview.
+
 ## SIS import
 
 The first importer reads CSV files from a folder, in either OneRoster format or a custom column mapping. OneRoster is the common K-12 roster standard, and [version 1.2](https://www.imsglobal.org/node/204051) is the current final release. The SIS, or an SFTP server the district already runs, drops the files.

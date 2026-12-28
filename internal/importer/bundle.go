@@ -64,7 +64,7 @@ func findOneRoster(folder string) ([]exportFile, error) {
 	case len(zips) == 1:
 		return zips, nil
 	case len(loose) == 0:
-		return nil, reject("no zip file or OneRoster files in %s", folder)
+		return nil, noExport("no zip file or OneRoster files in %s", folder)
 	}
 	return loose, nil
 }
