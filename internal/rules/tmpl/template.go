@@ -100,8 +100,12 @@ func syntaxError(err error) error {
 // a value the student does not have, other than a middle or preferred name,
 // which may be blank.
 func (t *Template) Render(d Data) (string, error) {
+	return t.render(d, nil)
+}
+
+func (t *Template) render(d Data, used map[string]string) (string, error) {
 	var out limitedBuilder
-	if err := t.tmpl.Execute(&out, t.fields(d)); err != nil {
+	if err := t.tmpl.Execute(&out, t.fields(d, used)); err != nil {
 		var known renderError
 		if errors.As(err, &known) {
 			return "", known
@@ -122,6 +126,24 @@ func (t *Template) RenderSecret(d Data) (core.Secret, error) {
 		return core.Secret{}, renderError("the password is empty")
 	}
 	return core.NewSecret(s), nil
+}
+
+// RenderUsername is Render for username templates. It also fails if the template
+// uses a first, last or preferred name that has no letter from a to z and no
+// digit. Without this check, slug would leave such a name out, and a student
+// could get a username such as 30.
+func (t *Template) RenderUsername(d Data) (string, error) {
+	used := map[string]string{}
+	s, err := t.render(d, used)
+	if err != nil {
+		return "", err
+	}
+	for _, field := range []string{"First", "Last", "Preferred"} {
+		if name := used[field]; name != "" && slug(name) == "" {
+			return "", renderError("." + field + " has no letter from a to z and no digit")
+		}
+	}
+	return s, nil
 }
 
 // renderError is an error whose text is safe to show.

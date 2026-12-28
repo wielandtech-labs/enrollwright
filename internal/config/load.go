@@ -4,7 +4,6 @@ package config
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,10 +55,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
 
 	c.source(root, &out.Source)
-	var extra []string // the names that templates may use after .Extra
-	if out.Source.Mapping != nil {
-		extra = slices.Sorted(maps.Keys(out.Source.Mapping.Extra))
-	}
+	extra := out.Source.ExtraNames()
 
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)

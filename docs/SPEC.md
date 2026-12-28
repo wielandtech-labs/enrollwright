@@ -112,7 +112,7 @@ Every importer produces the same record, so the rest of the system never sees a 
 - A file is skipped if both it and the column mapping are the same as in the latest import. A corrected mapping can therefore be used on the same file.
 - A file that is cut off inside its last column, or exactly between two rows, looks complete. Only the limit on dropped students can catch it.
 - A student who disappears is not the same as one marked inactive. Some OneRoster exports [contain only active students](https://help.schoolday.com/knowledge/supported-data-standards-oneroster), so Enrollwright waits for three good imports in a row before treating a missing student as inactive.
-- Exports are deleted or archived after import, as the district chooses. Enrollwright keeps only the student record above.
+- Exports are deleted or archived after import, as the district chooses. Enrollwright keeps only the student record above, and the name each student had when their [username](#usernames) was made.
 
 ### Import command
 
@@ -260,6 +260,31 @@ A template can use these fields: `.First`, `.Middle`, `.Last`, `.Preferred`, `.G
 - Usernames are limited to 20 characters, the limit for AD sign-in names, and must be free in every target.
 - Enrollwright writes only the fields it is configured to own. Anything else a technician edits stays as it is.
 - The student number is stored on each account (`employeeID` in AD, `employeeId` in Entra, an external ID in Google). That is how later runs find it.
+
+### Usernames
+
+A student who already has a saved username, or a linked account, keeps that username. For the others, in student number order:
+
+1. Each template is tried in turn, and the first free result is used.
+2. If none is free, a number is added to the first usable result, starting at 2, as in `30asmith2`.
+
+- Results are cut to 20 characters, and cut further to make room for a number.
+- A name is taken if it was ever saved for a student, or if any account in any target has it as a username, an alias or the part of an email before the `@`. Case is ignored. Nothing else is reserved: words such as `admin` are not blocked.
+- A template is skipped for a student if its result is empty, or has a character other than `a` to `z` in either case, `0` to `9`, `.`, `-` and `_`. A dot can’t come first or last, or next to another dot.
+- A template is also skipped if it uses a first, last or preferred name that has no letter from `a` to `z` and no digit. Otherwise a student named 明 李 could become `30`, for good. To cover these students, end the list with a template such as `s{{ .StudentNumber }}`.
+- A preview proposes usernames. Saving the plan saves the ones it uses, all or none.
+
+Some students need a person to look at them. These review items use student numbers, never names.
+
+| Review item | Meaning | Username |
+| --- | --- | --- |
+| `no_username` | No template works for the student. It says why for each template | None |
+| `usernames_disagree` | The saved username and the linked accounts don’t agree on one name | None |
+| `username_in_use` | The student’s username is also on an account that isn’t theirs, or was saved for someone else | Kept if already saved, or if the other account isn’t linked to anyone |
+| `account_may_exist` | An unlinked account has a name the student would have got, so it may be theirs | The next free one |
+| `name_changed` | With `on_name_change: flag`, the first or last name is no longer the one the username was made from. Case, accents, spaces and punctuation don’t count | Kept |
+
+A name change is measured against the name saved with the student’s first username. The item comes back on every run.
 
 ### Adopting existing accounts
 

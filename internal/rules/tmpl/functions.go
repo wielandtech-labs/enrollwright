@@ -94,12 +94,18 @@ func textOf(v any) (string, error) {
 		if v.missing {
 			return "", renderError("the student has no value for ." + v.field)
 		}
+		if v.used != nil {
+			v.used[v.field] = v.text
+		}
 		return v.text, nil
 	}
 	return "", renderError("the template uses a value that is not text")
 }
 
 func filled(v any) bool {
+	if field, ok := v.(value); ok {
+		return !field.missing && field.text != "" // checking a field is not using it
+	}
 	s, err := textOf(v)
 	return err == nil && s != ""
 }
@@ -129,15 +135,32 @@ var undecomposed = map[rune]string{
 // slug keeps only a to z and 0 to 9, after lowercasing and removing accents.
 // Letters from other alphabets are dropped, so the result can be empty.
 func slug(s string) string {
+	return simplify(s, func(rune) bool { return false })
+}
+
+// NameKey returns the same text for two spellings of a name that differ only by
+// case, accents, spaces or punctuation. Unlike slug it keeps the letters of
+// every alphabet.
+func NameKey(name string) string {
+	return simplify(name, func(r rune) bool {
+		// Accents belong to no alphabet. Other marks, such as Hindi vowels,
+		// are part of the spelling.
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) && !unicode.Is(unicode.Inherited, r)
+	})
+}
+
+// simplify lowercases s and spells it with a to z and 0 to 9 where it can. Of
+// the other characters, it keeps only those that keep accepts.
+func simplify(s string, keep func(rune) bool) string {
 	var b strings.Builder
 	// Decomposing splits an accented letter into the letter and its accent,
-	// which is then dropped with everything else that is not ASCII.
+	// which can then be dropped by itself.
 	for _, r := range norm.NFKD.String(s) {
 		r = unicode.ToLower(r)
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+		if plain, ok := undecomposed[r]; ok {
+			b.WriteString(plain)
+		} else if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || keep(r) {
 			b.WriteRune(r)
-		} else {
-			b.WriteString(undecomposed[r])
 		}
 	}
 	return b.String()
