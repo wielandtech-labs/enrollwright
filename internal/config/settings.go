@@ -37,6 +37,10 @@ type Settings struct {
 	// FileTargets gives the CSV file that stands in for a target, for
 	// development and tests. Targets that are not here are real directories.
 	FileTargets map[Target]string // not checked to exist
+
+	// Nil if the settings don't say how to reach it. Leaving it out of the JSON
+	// then keeps the hash of such settings as it was.
+	ActiveDirectory *ActiveDirectory `json:",omitempty"`
 }
 
 // Google says which Google Workspace a district has.

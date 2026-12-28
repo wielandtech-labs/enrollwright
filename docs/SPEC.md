@@ -122,7 +122,8 @@ These review items come from comparing with the directory. Those under [Username
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
 - **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
 - **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, the holding OU, and holding back grade moves during the rollover window. Later releases add these.
-- **Targets:** [Google](#google-workspace) or a CSV file under [`file_targets`](#testing-with-flat-files). A real AD or Entra is refused before anything is imported, until later releases add them. `--secrets` names the folder with the credentials.
+- **Targets:** [Active Directory](active-directory-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). A real Entra is refused before anything is imported, until a later release adds it. `--secrets` names the folder with the credentials.
+- **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -188,7 +189,9 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
 - **Many failures:** the run stops after `limits.stop_after_failures` failed changes in a row, whatever the reason. Changes that are only left out don’t count.
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
+- **Active Directory:** a plan is applied on the domain controller that it was read from, because the others get changes only after a delay. The plan saves the controller’s name and the ID of its database. If the settings name another controller, or the database was restored from a backup, the plan no longer fits. If the controller can’t be reached, that is a temporary error, and no other one is used. `plan create` also stays with the controller of the last plan, and stops if it can’t be reached.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
+- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
 - **New accounts** are made only in file targets for now. Real directories need [a scan for existing accounts](#adopting-existing-accounts) first, which a later release adds.
 - **First passwords** are filled in at this point. See [First passwords](#first-passwords).
 - **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. The ones that were created turned off are turned on already, once the student is active. If a person had already turned the account off, it isn’t one of them.
@@ -280,6 +283,9 @@ source:
   after_import: archive        # or delete
   archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
+active_directory:
+  domain: ad.example.org
+  user: enrollwright@ad.example.org
 google:
   customer_id: C01abc234       # Admin console: Account > Account settings
   group_domain: students.example.org    # of the groups' addresses
@@ -333,6 +339,9 @@ limits:
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
+| `active_directory.domain`, `active_directory.user` | Needed to connect to AD | The domain’s DNS name, and the service account as `name@domain`. See [Set up Active Directory](active-directory-setup.md) |
+| `active_directory.controller` | Found through DNS | The full name of one domain controller, without a port. The connection is always LDAPS, on port 636 |
+| `active_directory.ca_file` | The certificates that the operating system trusts | A PEM file with the certificate of the authority that issued the domain controllers’ certificates |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
 | `google.customer_id` | Required if Google is a real directory | The ID that the Google Admin console shows under Account > Account settings, such as `C01abc234`. Google’s shortcut `my_customer` doesn’t work for a service account |
 | `google.group_domain` | Required if Google is a real directory and there are `groups` | A domain. A name under `groups` is the part of a group’s address before `@` in this domain |
@@ -685,7 +694,7 @@ This imports that one export. The ID no longer works once the file, the settings
 
 ### Credentials
 
-- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP. Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
+- **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](active-directory-setup.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
 - **Google:** a service account that holds two custom admin roles, without domain-wide delegation. See [Google Workspace](#google-workspace).
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
@@ -709,6 +718,18 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
+
+### Active Directory
+
+[The setup guide](active-directory-setup.md) lists the rights that the service account needs. The connection is always LDAPS, on port 636, and the controller’s certificate is checked.
+
+- **Student number:** `employeeID`, which holds at most 16 characters. The username is `sAMAccountName` and, in a new account, also its name in the OU (CN).
+- **Sign-in name:** the UPN is the student’s email address, and changes with it.
+- **Groups:** a group’s name is its `sAMAccountName`. Only direct members count.
+- **Refused:** accounts in one of Microsoft’s protected groups, directly or through other groups, and those with `adminCount` set to 1. An account in a group that can’t be read counts as one of them. This is checked again right before each change. Students are also never added to a group that gives such rights.
+- **Version:** worked out from the values read, because AD’s own change number also goes up when a student signs in, and doesn’t when they join a group.
+- **Passwords:** AD doesn’t show a password. If the answer to a `set_password` was lost, Enrollwright signs in once as the student to see whether it was made. “Must change at the next sign-in” is `pwdLastSet`, which is sent with every password.
+- **`target check active_directory`** asks AD which rights the service account has, and sends nothing that could change something. AD doesn’t say whether the rights to delete a user, which moves need, and to reset a password are there.
 
 ### Google Workspace
 
@@ -858,7 +879,7 @@ For larger districts, `enrollwright devdata` writes made-up students as `mapped`
 
 ### Testing with Active Directory
 
-`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
+`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs, student groups and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
 
 ### Hosted options
 

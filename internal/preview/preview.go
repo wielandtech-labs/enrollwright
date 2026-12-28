@@ -50,6 +50,9 @@ type Preview struct {
 
 	// TargetNames holds the name that each connector gives its target.
 	TargetNames map[config.Target]string
+	// Servers holds the server that each target was read from, for connectors that
+	// must use the same one to apply the plan.
+	Servers map[config.Target]string
 	// Groups holds the group names that the settings give now. Once the run has
 	// happened, later ones need them. See plan.Input.
 	Groups []string
@@ -91,7 +94,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	p := &Preview{
 		Import: latest, settings: in.Settings,
-		TargetNames: map[config.Target]string{}, students: map[string]core.Student{},
+		TargetNames: map[config.Target]string{}, Servers: map[config.Target]string{}, students: map[string]core.Student{},
 	}
 	existing, accounts, err := p.read(ctx, in)
 	if err != nil {
@@ -291,6 +294,9 @@ func (p *Preview) read(ctx context.Context, in Input) (map[config.Target]plan.Ex
 		e, err := ReadTarget(ctx, reader)
 		if err != nil {
 			return nil, nil, err
+		}
+		if s, ok := reader.(interface{ Server() string }); ok {
+			p.Servers[target] = s.Server()
 		}
 		existing[target], accounts[target] = e, e.Accounts
 	}

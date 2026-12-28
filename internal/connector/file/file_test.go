@@ -408,6 +408,32 @@ func TestLock(t *testing.T) {
 	open(t, path) // the lock is free again
 }
 
+// A program that is just starting has a copy of every open file for a moment.
+func TestLockIsReleasedWhileAProgramStarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "google.csv")
+	if err := os.WriteFile(path, []byte(header+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for ctx.Err() == nil {
+			_ = exec.CommandContext(ctx, os.Args[0], "-test.run=^$").Run()
+		}
+	}()
+	defer func() { cancel(); <-stopped }()
+	for range 5000 {
+		dir, err := Open("google", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dir.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A run that is killed must not leave the file locked.
 func TestLockIsReleasedWhenTheProcessDies(t *testing.T) {
 	const env = "ENROLLWRIGHT_LOCK_FILE"

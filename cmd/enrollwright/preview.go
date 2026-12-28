@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/ad"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -66,8 +67,9 @@ type previewOptions struct {
 	format, out                 string
 }
 
-// errNoConnector means the settings name a real directory that has no connector.
-var errNoConnector = errors.New("this version can't connect to a real directory of this kind")
+// errNoConnector means the settings name a real directory that has no connector, or
+// don't say how to reach it.
+var errNoConnector = errors.New("can't connect to a real directory of this kind")
 
 // errWrongSchoolYear means a plan was not saved because of --school-year.
 var errWrongSchoolYear = errors.New("no plan was saved")
@@ -163,7 +165,7 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	made, yearProblem, err := previewIn(ctx, db, settings, opts, stdout, stderr)
+	made, yearProblem, err := previewIn(ctx, db, settings, opts, true, stdout, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -176,11 +178,16 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 }
 
 // previewIn does the work of makePreview in an open database. YearProblem is not
-// empty if the school year does not match the date of the import.
-func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, opts previewOptions, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
+// empty if the school year does not match the date of the import. If anyServer is
+// true, a target may be read from another server than the last plan used.
+func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, opts previewOptions, anyServer bool, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
 	// Before the import, because that can delete the export.
 	readers, err := openReaders(settings, opts.secrets)
 	if err != nil {
+		return nil, "", err
+	}
+	defer func() { err = errors.Join(err, closeReaders(readers)) }()
+	if err := preferLastServers(ctx, &db.View, settings, opts.secrets, readers, anyServer); err != nil {
 		return nil, "", err
 	}
 	printWarnings(settings, stderr)
@@ -210,6 +217,11 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err != nil {
 		return nil, "", err
 	}
+	for _, reader := range readers {
+		if p, ok := reader.(pinned); ok && p.Notice() != "" {
+			_, _ = fmt.Fprintf(stderr, "Warning: %s: %s\n", reader.Name(), p.Notice())
+		}
+	}
 	pending := make([]store.PendingDisable, len(made.Waiting))
 	for i, w := range made.Waiting {
 		pending[i] = store.PendingDisable{StudentNumber: w.StudentNumber, Due: w.Due, Reason: w.Reason}
@@ -217,17 +229,16 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
 		return nil, "", err
 	}
-	schoolYear := opts.schoolYear
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
-	if schoolYear != 0 && certain && year != schoolYear {
+	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
 		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
-			schoolYear, year, schoolYear)
+			opts.schoolYear, year, opts.schoolYear)
 	}
 	return made, yearProblem, nil
 }
 
 // openReaders prepares every target in a way that can't write. The credentials of
-// real directories come from the secrets folder.
+// real directories come from the secrets folder. Call closeReaders in the end.
 func openReaders(settings *config.Settings, secretsFolder string) (map[config.Target]core.Reader, error) {
 	readers := map[config.Target]core.Reader{}
 	for _, target := range settings.Targets {
@@ -241,6 +252,11 @@ func openReaders(settings *config.Settings, secretsFolder string) (map[config.Ta
 			var options google.Options
 			if options, err = googleOptions(settings, secretsFolder); err == nil {
 				reader, err = google.OpenReader(options)
+			}
+		case target == config.TargetAD:
+			var options ad.Options
+			if options, err = adOptions(settings, secretsFolder); err == nil {
+				reader, err = ad.OpenReader(options)
 			}
 		default:
 			err = fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)

@@ -73,6 +73,9 @@ type FullPlan struct {
 	Review      []rules.ReviewItem
 	Limits      []Limit
 	TargetNames map[config.Target]string
+	// Servers holds the server that a target was read from, if the plan can be
+	// applied only there.
+	Servers map[config.Target]string
 }
 
 // Listed is a plan in a list. If Problem is not nil, the plan can't be used and
@@ -133,6 +136,35 @@ func (r *Reader) List(ctx context.Context) ([]Listed, error) {
 	return plans, nil
 }
 
+// LastServers returns the server that each target was last read from for a plan.
+// Names holds the targets as their connectors name them now: a server of another
+// domain is of no use. Plans that can't be checked are passed over.
+func (r *Reader) LastServers(ctx context.Context, names map[config.Target]string) (map[config.Target]string, error) {
+	last := map[config.Target]string{}
+	if r.keyErr != nil {
+		return last, nil // there is no plan that can be trusted
+	}
+	rows, err := r.view.Plans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows { // newest first
+		if row.Servers == noServers || r.check(row) != nil {
+			continue
+		}
+		var servers, then map[config.Target]string
+		if err := errors.Join(json.Unmarshal([]byte(row.Servers), &servers), json.Unmarshal([]byte(row.TargetNames), &then)); err != nil {
+			return nil, fmt.Errorf("plan %d: %w", row.ID, err)
+		}
+		for target, server := range servers {
+			if last[target] == "" && then[target] == names[target] {
+				last[target] = server
+			}
+		}
+	}
+	return last, nil
+}
+
 // Get returns one plan. The error matches store.ErrNoPlan if there is none, and
 // ErrEdited or ErrOtherKey if it can't be trusted.
 func (r *Reader) Get(ctx context.Context, id int64) (*FullPlan, error) {
@@ -177,6 +209,7 @@ func (r *Reader) load(ctx context.Context, id int64) (store.PlanRow, *FullPlan, 
 		json.Unmarshal([]byte(row.Review), &full.Review),
 		json.Unmarshal([]byte(row.Limits), &full.Limits),
 		json.Unmarshal([]byte(row.TargetNames), &full.TargetNames),
+		json.Unmarshal([]byte(row.Servers), &full.Servers),
 	); err != nil {
 		return fail(err)
 	}

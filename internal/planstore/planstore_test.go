@@ -711,3 +711,49 @@ func TestReaderBeforeTheFirstPlan(t *testing.T) {
 		t.Errorf("got %v, want ErrNoPlan", err)
 	}
 }
+
+// A plan is tied to the server that its accounts were read from.
+func TestServers(t *testing.T) {
+	f := newFixture(t)
+	names := map[config.Target]string{config.TargetGoogle: "google"}
+	last := func() string {
+		t.Helper()
+		servers, err := f.plans.LastServers(t.Context(), names)
+		f.must(err)
+		return servers[config.TargetGoogle]
+	}
+	f.create(1)
+	if got := last(); got != "" {
+		t.Errorf("got %q from a plan without a server", got)
+	}
+	save := func(server string) int64 {
+		t.Helper()
+		in := f.newPlan(1)
+		in.Servers = map[config.Target]string{config.TargetGoogle: server}
+		created, err := f.plans.Create(t.Context(), in)
+		f.must(err)
+		return created.ID
+	}
+	first := save("dc1")
+	if again := save("dc1"); again != first {
+		t.Error("the same plan was saved twice")
+	}
+	second := save("dc2")
+	if second == first {
+		t.Error("a plan for another server is not the same plan")
+	}
+	p, err := f.plans.Get(t.Context(), second)
+	f.must(err)
+	if p.Servers[config.TargetGoogle] != "dc2" || last() != "dc2" {
+		t.Errorf("servers %v, last %q", p.Servers, last())
+	}
+	names[config.TargetGoogle] = "another domain"
+	if got := last(); got != "" {
+		t.Errorf("got %q for another domain", got)
+	}
+	names[config.TargetGoogle] = "google"
+	f.edit(fmt.Sprintf(`UPDATE plans SET servers = '{"google":"dc3"}' WHERE id = %d`, second))
+	if got := last(); got != "dc1" {
+		t.Errorf("got %q after an edit, want the plan before it", got)
+	}
+}

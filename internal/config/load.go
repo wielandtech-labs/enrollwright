@@ -49,7 +49,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 // the table in docs/SPEC.md.
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
-		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
+		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
 		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google")
 
 	district := root.section("district", "timezone")
@@ -61,6 +61,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)
 	c.fileTargets(root, out)
+	c.activeDirectory(root, out)
 
 	username := root.section("username", "templates", "on_collision", "on_name_change")
 	const templates = "a list of one or more templates"

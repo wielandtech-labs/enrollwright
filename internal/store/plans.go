@@ -33,6 +33,7 @@ type PlanRow struct {
 	ClosedBy       string
 	ClosedReason   string
 	KeyID          string
+	Servers        string // a JSON object
 	ChangesMAC     []byte
 	SchoolYear     int64 // zero if nobody said which
 	MAC            []byte
@@ -52,13 +53,13 @@ type PlanChangeRow struct {
 }
 
 const planColumns = `id, created_at, created_by, state, coalesce(import_id, 0), settings_hash, target_names, change_count, limits, review,
-	group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, changes_mac, school_year, mac`
+	group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, mac`
 
 func scanPlan(scan func(...any) error) (PlanRow, error) {
 	var p PlanRow
 	err := scan(&p.ID, &p.CreatedAt, &p.CreatedBy, &p.State, &p.ImportID, &p.SettingsHash, &p.TargetNames, &p.ChangeCount, &p.Limits, &p.Review,
 		&p.GroupNames, &p.ApprovedBy, &p.ApprovedAt, &p.ApprovalReason, &p.StartedAt, &p.ClosedBy, &p.ClosedReason,
-		&p.KeyID, &p.ChangesMAC, &p.SchoolYear, &p.MAC)
+		&p.KeyID, &p.Servers, &p.ChangesMAC, &p.SchoolYear, &p.MAC)
 	return p, err
 }
 
@@ -139,11 +140,11 @@ func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes [
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO plans (id, created_at, created_by, state, import_id, settings_hash, target_names, change_count, limits, review,
-				group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, changes_mac, school_year, mac)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, mac)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, p.CreatedAt, p.CreatedBy, p.State, p.ImportID, p.SettingsHash, p.TargetNames, p.ChangeCount, p.Limits, p.Review,
 			p.GroupNames, p.ApprovedBy, p.ApprovedAt, p.ApprovalReason, p.StartedAt, p.ClosedBy, p.ClosedReason,
-			p.KeyID, p.ChangesMAC, p.SchoolYear, p.MAC); err != nil {
+			p.KeyID, p.Servers, p.ChangesMAC, p.SchoolYear, p.MAC); err != nil {
 			return err
 		}
 		insert, err := tx.PrepareContext(ctx, `

@@ -29,7 +29,7 @@ Commands:
   enable NAME   Let "apply" change a target. Look at some previews first
   disable NAME  Stop "apply" from changing a target
   check NAME    Test the sign-in to a real directory and each permission it needs.
-                To test the right to make changes, it sends requests that can't
+                To test the right to make changes, Google gets requests that can't
                 succeed, such as a new account without a name
 
 Every target starts turned off. A target that was a CSV file when it was turned on

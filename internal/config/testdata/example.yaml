@@ -8,6 +8,9 @@ source:
   after_import: archive        # or delete
   archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
+active_directory:
+  domain: ad.example.org
+  user: enrollwright@ad.example.org
 google:
   customer_id: C01abc234       # Admin console: Account > Account settings
   group_domain: students.example.org    # of the groups' addresses
