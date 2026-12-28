@@ -445,3 +445,54 @@ func FuzzTemplate(f *testing.F) {
 		}
 	})
 }
+
+func TestRenderUsernameNeedsLettersFromTheNamesItUses(t *testing.T) {
+	tests := []struct {
+		text                   string
+		first, last, preferred string
+		want, problem          string
+	}{
+		{"30{{ .First | initial }}{{ .Last | slug }}", "Mei", "Li", "", "30mli", ""},
+		{"30{{ .First | initial }}{{ .Last | slug }}", "明", "李", "", "", ".First"},
+		{"30{{ .First | initial }}{{ .Last | slug }}", "Mei", "李", "", "", ".Last"},
+		{"30{{ .First | initial }}{{ .Last | slug }}", "Mei", "李 Li", "", "30mli", ""},
+		{"30{{ .First | initial }}", "Mei", "李", "", "30m", ""},
+		{"s{{ .StudentNumber }}", "明", "李", "", "s001", ""},
+		// Only names that end up in the result count.
+		{"{{ .Preferred | default .First | slug }}", "明", "李", "Ming", "ming", ""},
+		{"{{ .Preferred | default .First | slug }}", "Ming", "Li", "明", "", ".Preferred"},
+		{"{{ if .Preferred }}{{ .Preferred | slug }}{{ else }}{{ .First | slug }}{{ end }}", "明", "李", "Ming", "ming", ""},
+		{"{{ if .Preferred }}{{ .StudentNumber }}{{ end }}", "Ming", "Li", "明", "001", ""},
+		{"{{ .First | slug }}{{ .Preferred | slug }}", "Ming", "Li", "", "ming", ""},
+	}
+	for _, tt := range tests {
+		tmpl, err := Parse(tt.text, Scope{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := tmpl.RenderUsername(Data{Student: core.Student{
+			StudentNumber: "001", First: tt.first, Last: tt.last, Preferred: tt.preferred,
+		}})
+		if got != tt.want || (err == nil) != (tt.problem == "") || err != nil && !strings.HasPrefix(err.Error(), tt.problem+" ") {
+			t.Errorf("%s for %q %q (%q) = %q, %v; want %q and a problem with %q",
+				tt.text, tt.first, tt.last, tt.preferred, got, err, tt.want, tt.problem)
+		}
+	}
+}
+
+func TestNameKey(t *testing.T) {
+	for _, same := range [][2]string{
+		{"José", "JOSE"}, {"Jose\u0301", "José"}, {"O'Brien-Núñez", "obrien nunez"}, {"Weiß", "Weiss"}, {" Li ", "Li"},
+	} {
+		if NameKey(same[0]) != NameKey(same[1]) {
+			t.Errorf("%q and %q have different keys", same[0], same[1])
+		}
+	}
+	for _, different := range [][2]string{
+		{"Smith", "Smyth"}, {"李", "王"}, {"李", "Li"}, {"李", ""}, {"राम", "रमा"}, {"रीता", "राता"},
+	} {
+		if NameKey(different[0]) == NameKey(different[1]) {
+			t.Errorf("%q and %q have the same key", different[0], different[1])
+		}
+	}
+}
