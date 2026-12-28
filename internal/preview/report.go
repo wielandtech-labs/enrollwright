@@ -48,7 +48,7 @@ type Report struct {
 	Changes     []ChangeReport `json:"changes"` // in the order they would be made
 	Review      []ReviewReport `json:"review"`
 	Waiting     []WaitReport   `json:"waiting"`
-	Missing     int            `json:"missing_students"`
+	Missing     []Student      `json:"missing"` // active before, but not in the last import
 	NamesHidden bool           `json:"names_hidden"`
 }
 
@@ -129,7 +129,7 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 		Status: p.Status(),
 		Import: ImportReport{p.Import.Source, p.Import.ImportedAt, p.Import.StudentCount, p.Import.ActiveCount},
 		Limits: []LimitReport{}, Summary: []Count{}, Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
-		Missing: p.Missing, NamesHidden: !showNames,
+		Missing: []Student{}, NamesHidden: !showNames,
 	}
 	student := func(number string) Student {
 		s, known := p.students[number]
@@ -206,6 +206,9 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 			line.Due = w.Due.Format(time.DateOnly)
 		}
 		r.Waiting = append(r.Waiting, line)
+	}
+	for _, number := range p.Missing {
+		r.Missing = append(r.Missing, student(number))
 	}
 	return r, nil
 }

@@ -72,10 +72,21 @@ Write them to a file for a spreadsheet. `--show-names` adds names, usernames and
 ./bin/enrollwright preview --config demo/settings.yaml --db demo/enrollwright.db --school-year 2027 --show-names --format csv --out demo/changes.csv
 ```
 
+A spreadsheet can drop the zeros at the start of a student number, so import that column as text.
+
 [Preview command](SPEC.md#preview-command) explains the options and exit codes.
 
-## Start again
+## 5. Try a broken export
 
-Delete the `demo` folder and go back to step 2. To see what happens with a broken export, add `--fault half-missing` to the `devdata` command.
+Now half of the students are missing from the next export. Enrollwright rejects it, with exit code 2, and keeps the students it had.
+
+```sh
+./bin/enrollwright devdata --format powerschool --students 200 --fault half-missing --out demo/in
+./bin/enrollwright preview --config demo/settings.yaml --db demo/enrollwright.db --school-year 2027
+```
+
+To start again, delete the `demo` folder and go back to step 2.
+
+## Your own export
 
 For your own PowerSchool export, see [PowerSchool](sis/powerschool.md). Keep real exports out of this repository’s folder.

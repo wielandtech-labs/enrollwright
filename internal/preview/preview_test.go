@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,10 +192,16 @@ func TestStudentsWhoLeft(t *testing.T) {
 			Enabled: true, Placement: "OU=300,OU=Students", Version: "1"}
 	}
 	dir := &directory{ous: []string{"OU=Students", "OU=300,OU=Students"}, groups: []string{"students-300"}}
-	for _, number := range []string{"1", "2", "3", "4"} {
+	for _, number := range []string{"1", "2", "3", "4", "7", "8", "9"} {
 		dir.accounts = append(dir.accounts, account(number))
 	}
+	dir.accounts[4].Privileged = true
+	dir.accounts[5].Placement = "OU=Staff"
+	dir.accounts[6].Enabled = false
 	first := []core.Student{student(t, "1", "Li", "300"), student(t, "2", "Li", "300"), student(t, "3", "Li", "300"), student(t, "4", "Li", "300"), student(t, "5", "Li", "300")}
+	for _, number := range []string{"6", "7", "8", "9"} {
+		first = append(first, student(t, number, "Li", "300"))
+	}
 	second := slices.Clone(first[1:]) // student 1 is missing
 	june := time.Date(2027, time.June, 4, 0, 0, 0, 0, time.UTC)
 	for i, reason := range []string{"T1", guard.ExitGraduated} {
@@ -203,6 +210,10 @@ func TestStudentsWhoLeft(t *testing.T) {
 	second[0].School = "999999"            // must not move the account
 	second[1].ExitDate = &june             // waits
 	second[3].Status = core.StatusInactive // has no account, so there is nothing to do
+	// These also graduated, but have no account that Enrollwright would disable.
+	for i := 4; i < len(second); i++ {
+		second[i].Status, second[i].ExitReason, second[i].ExitDate = core.StatusInactive, guard.ExitGraduated, &june
+	}
 	r := mustReport(t, newInput(t, settingsText, dir, first, second), false)
 	touched := map[string][]core.ChangeKind{}
 	for _, c := range r.Changes {
@@ -211,8 +222,41 @@ func TestStudentsWhoLeft(t *testing.T) {
 	if !slices.Equal(touched["2"], []core.ChangeKind{core.ChangeDisable}) || touched["1"] != nil || touched["3"] != nil || touched["5"] != nil {
 		t.Errorf("changes %v", touched)
 	}
-	if r.Missing != 1 || len(r.Waiting) != 1 || r.Waiting[0].Number != "3" || r.Waiting[0].Due != "2027-08-03" {
-		t.Errorf("missing %d, waiting %+v", r.Missing, r.Waiting)
+	if len(r.Missing) != 1 || r.Missing[0].Number != "1" || len(r.Waiting) != 1 || r.Waiting[0].Number != "3" || r.Waiting[0].Due != "2027-08-03" {
+		t.Errorf("missing %+v, waiting %+v", r.Missing, r.Waiting)
+	}
+}
+
+// A student is taken out of a group that only a former student's record still
+// gives, and the district's own limit counts.
+func TestFormerGroupsAndLimits(t *testing.T) {
+	dir := &directory{ous: []string{"OU=Students", "OU=300,OU=Students"}, groups: []string{"students-300", "students-100"}}
+	var first []core.Student
+	for i := range 100 {
+		number := strconv.Itoa(1000 + i)
+		first = append(first, student(t, number, "Li", "300"))
+		dir.accounts = append(dir.accounts, core.Account{TargetID: "id" + number, StudentNumber: number, Username: "s" + number,
+			Enabled: true, Placement: "OU=300,OU=Students", Groups: []string{"students-300", "chess"}, Version: "1"})
+	}
+	dir.accounts[0].Groups = []string{"students-300", "students-100", "chess"}
+	first[1].School = "100"
+	for i := 1; i <= 11; i++ {
+		first[i].Status = core.StatusInactive
+	}
+	for percent, want := range map[string]Status{"2": StatusNeedsApproval, "25": StatusReady} {
+		r := mustReport(t, newInput(t, settingsText+"limits: {max_disable_percent: "+percent+"}\n", dir, first), false)
+		if r.Status != want {
+			t.Errorf("%s%%: %s, want %s", percent, r.Status, want)
+		}
+		var removed []string
+		for _, c := range r.Changes {
+			if c.Kind == core.ChangeRemoveGroup {
+				removed = append(removed, c.Number+" "+c.Before[core.KeyGroup])
+			}
+		}
+		if !slices.Equal(removed, []string{"1000 students-100"}) {
+			t.Errorf("removed from groups: %q", removed)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
@@ -38,12 +39,12 @@ type Preview struct {
 	// Usernames holds the username of each student who should have an account.
 	// The unsaved ones are only proposals.
 	Usernames []rules.AssignedUsername
-	// Waiting holds the students with an account that is on, but is due to be
-	// disabled later, in student number order.
+	// Waiting holds the students with an account that is due to be disabled
+	// later, in student number order.
 	Waiting []Waiting
-	// Missing is how many students who were active are not in the last import.
-	// Nothing changes for them.
-	Missing int
+	// Missing holds the numbers of students who were active, but are not in the
+	// last import. Nothing changes for them.
+	Missing []string
 
 	settings *config.Settings
 	names    map[config.Target]string // as the connectors give them
@@ -102,16 +103,9 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: in.SchoolYearEnd,
 		SavedUsernames: usernames, Accounts: accounts,
 	}
-	hasActive := map[string]bool{}
-	for _, list := range accounts {
-		for _, a := range list {
-			if a.Enabled && a.StudentNumber != "" {
-				hasActive[a.StudentNumber] = true
-			}
-		}
-	}
 	var everyone []core.Student
-	var numbers []string
+	var numbers, later []string
+	var waiting []Waiting
 	reasons := map[string]string{}
 	for _, s := range saved {
 		everyone, numbers = append(everyone, s.Student), append(numbers, s.StudentNumber)
@@ -124,11 +118,10 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			want.Disable = append(want.Disable, s.StudentNumber)
 			reasons[s.StudentNumber] = d.Reason
 		case lifecycle.StateWaiting:
-			if hasActive[s.StudentNumber] {
-				p.Waiting = append(p.Waiting, Waiting{s.StudentNumber, d.Due, d.Reason})
-			}
+			later = append(later, s.StudentNumber)
+			waiting = append(waiting, Waiting{s.StudentNumber, d.Due, d.Reason})
 		case lifecycle.StateMissing:
-			p.Missing++
+			p.Missing = append(p.Missing, s.StudentNumber)
 		case lifecycle.StateNone:
 		}
 	}
@@ -142,22 +135,40 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Enable and SetPassword stay empty: nothing records yet which accounts
-	// Enrollwright turned off, so an account that is off is only reported.
-	made, err := plan.Make(plan.Input{
-		Targets: in.Settings.Targets, Existing: existing, Desired: desired.Accounts, Review: desired.Review,
-		Students: numbers, Groups: groups, Reasons: reasons,
-	})
+	check := func(result rules.AccountResult) (guard.Checked, error) {
+		// Enable and SetPassword stay empty: nothing records yet which accounts
+		// Enrollwright turned off, so an account that is off is only reported.
+		made, err := plan.Make(plan.Input{
+			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
+			Students: numbers, Groups: groups, Reasons: reasons,
+		})
+		if err != nil {
+			return guard.Checked{}, err
+		}
+		return guard.Check(guard.Input{
+			Plan: made, Existing: existing, Students: numbers,
+			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
+		})
+	}
+	if p.Checked, err = check(desired); err != nil {
+		return nil, err
+	}
+
+	// Plan the later disables on their own, to find the accounts that would
+	// really be disabled. The rest are off already or must not be touched.
+	want.Enable, want.Disable = nil, later
+	if desired, err = rules.DesiredAccounts(want); err != nil {
+		return nil, err
+	}
+	checked, err := check(desired)
 	if err != nil {
 		return nil, err
 	}
-	p.Checked, err = guard.Check(guard.Input{
-		Plan: made, Existing: existing, Students: numbers,
-		ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
-	})
-	if err != nil {
-		return nil, err
+	disabled := map[string]bool{}
+	for _, step := range checked.Steps() {
+		disabled[step.Change.StudentNumber] = true
 	}
+	p.Waiting = slices.DeleteFunc(waiting, func(w Waiting) bool { return !disabled[w.StudentNumber] })
 	return p, nil
 }
 

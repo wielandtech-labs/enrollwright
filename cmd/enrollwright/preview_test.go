@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -371,6 +372,8 @@ func TestPreviewErrors(t *testing.T) {
 		says("used together")
 		d.preview(2, "--out", "x")
 		says("used together")
+		d.preview(2, "--format", "csv", "--out", filepath.Join(d.folder, "missing", "x.csv"))
+		says("the folder for --out does not exist")
 		d.preview(2, "--school-year", "27")
 		says("four-digit")
 
@@ -403,6 +406,45 @@ func TestPreviewErrors(t *testing.T) {
 		sleepUntil(2027, time.September, 9)
 		if code := previewCommand(t.Context(), []string{"--config", d.settings, "--db", d.db}, &stdout, &stderr); code != 2 {
 			t.Errorf("code %d for an old import, want 2", code)
+		}
+	})
+}
+
+func TestPreviewWarnings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newDistrict(t, "empty.csv")
+		sleepUntil(2027, time.March, 1)
+		d.receive("01-spring.csv")
+		d.preview(10, "--create-db")
+		if strings.Contains(d.stderr, "Warning") {
+			t.Errorf("a warning about the right school year: %s", d.stderr)
+		}
+		d.schoolYear = "2028"
+		d.preview(10)
+		if !strings.Contains(d.stderr, "--school-year is 2028, but the date of the import points to 2027") {
+			t.Errorf("no warning about the wrong school year: %s", d.stderr)
+		}
+	})
+}
+
+// The students are saved even if the export can't be deleted, so the preview is
+// still right.
+func TestPreviewExportStays(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a folder that this user can't write to")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDistrict(t, "empty.csv")
+		sleepUntil(2027, time.March, 1)
+		d.receive("01-spring.csv")
+		in := filepath.Dir(d.export)
+		if err := os.Chmod(in, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(in, 0o700) }()
+		d.preview(10, "--create-db")
+		if !strings.Contains(d.stderr, "could not be deleted or archived") {
+			t.Errorf("stderr %q", d.stderr)
 		}
 	})
 }

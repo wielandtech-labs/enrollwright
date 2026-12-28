@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -110,6 +111,9 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		if _, err := os.Lstat(opts.out); err == nil {
 			return wrong(opts.out + " already exists. Choose another file for --out")
 		}
+		if info, err := os.Stat(filepath.Dir(opts.out)); err != nil || !info.IsDir() {
+			return wrong("the folder for --out does not exist: " + filepath.Dir(opts.out))
+		}
 	}
 
 	made, err := makePreview(ctx, opts, stdout, stderr)
@@ -169,9 +173,20 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 	if err != nil {
 		return nil, err
 	}
-	return preview.Make(ctx, preview.Input{
+	made, err := preview.Make(ctx, preview.Input{
 		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
 	})
+	if err != nil {
+		return nil, err
+	}
+	// The SIS can move students up earlier or later than usual, so a person may
+	// say otherwise. But the year may just as well be left over in a script.
+	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
+	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
+		_, _ = fmt.Fprintf(stderr, "Warning: --school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.\n",
+			opts.schoolYear, year, opts.schoolYear)
+	}
+	return made, nil
 }
 
 // openReaders connects to every target in a way that can't write.
@@ -195,6 +210,9 @@ func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.
 	report, err := made.Report(opts.showNames)
 	if err != nil {
 		return err
+	}
+	if opts.showNames {
+		_, _ = fmt.Fprintln(stderr, "Privacy reminder: this preview has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done.")
 	}
 	if _, err := fmt.Fprintln(stdout); err != nil {
 		return err
@@ -220,9 +238,6 @@ func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.
 		if _, err := fmt.Fprintf(stdout, "Wrote %s.\n", opts.out); err != nil {
 			return err
 		}
-	}
-	if opts.showNames {
-		_, _ = fmt.Fprintln(stderr, "Privacy reminder: this preview has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done.")
 	}
 	return nil
 }

@@ -16,6 +16,8 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
+const missingReason = "The student was active, but is not in the last import."
+
 // WriteJSON writes the whole report.
 func (r Report) WriteJSON(w io.Writer) error {
 	out := json.NewEncoder(w)
@@ -24,8 +26,8 @@ func (r Report) WriteJSON(w io.Writer) error {
 	return out.Encode(r)
 }
 
-// WriteCSV writes a line for each change, limit, review item and waiting student,
-// for a spreadsheet. The first column says which of these it is.
+// WriteCSV writes a line for each change, limit, review item, and waiting or
+// missing student, for a spreadsheet. The first column says which of these it is.
 func (r Report) WriteCSV(w io.Writer) error {
 	out := csv.NewWriter(w)
 	write := func(record, target string, s Student, kind, details, reason string) error {
@@ -61,6 +63,11 @@ func (r Report) WriteCSV(w io.Writer) error {
 	}
 	for _, v := range r.Waiting {
 		if err := write("waiting", "", v.Student, string(core.ChangeDisable), v.when(), v.Reason); err != nil {
+			return err
+		}
+	}
+	for _, s := range r.Missing {
+		if err := write("missing", "", s, "", "", missingReason); err != nil {
 			return err
 		}
 	}
@@ -104,7 +111,7 @@ func (w WaitReport) when() string {
 }
 
 // WriteText writes the summary for a person at a terminal. Details adds a line
-// for each change, review item and waiting student.
+// for each change, review item, and waiting or missing student.
 func (r Report) WriteText(w io.Writer, details bool) error {
 	var b strings.Builder
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
@@ -132,8 +139,8 @@ func (r Report) WriteText(w io.Writer, details bool) error {
 	if n := len(r.Waiting); n > 0 {
 		line("\nStudents whose accounts are due to be disabled later: %d", n)
 	}
-	if r.Missing > 0 {
-		line("\nActive students who are not in the last import: %d. Their accounts stay as they are.", r.Missing)
+	if len(r.Missing) > 0 {
+		line("\nActive students who are not in the last import: %d. Their accounts stay as they are.", len(r.Missing))
 	}
 
 	if details {
@@ -216,6 +223,13 @@ func (r Report) writeDetails(b *strings.Builder) {
 		t := section("To be disabled later", append(who("STUDENT", "NAME"), "WHEN", "REASON"))
 		for _, v := range r.Waiting {
 			t.row(append(who(v.Number, v.Name), v.when(), v.Reason)...)
+		}
+		t.flush()
+	}
+	if len(r.Missing) > 0 {
+		t := section("Not in the last import", append(who("STUDENT", "NAME"), "SCHOOL"))
+		for _, s := range r.Missing {
+			t.row(append(who(s.Number, s.Name), s.School)...)
 		}
 		t.flush()
 	}

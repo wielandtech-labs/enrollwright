@@ -39,7 +39,9 @@ func TestQuickstart(t *testing.T) {
 				command = strings.Replace(command, "-o bin/", "-o '"+filepath.ToSlash(folder)+"/bin/'", 1)
 			case strings.Contains(command, " preview "):
 				previews++
-				wantCode = 11
+				if wantCode = 11; previews == 4 { // the broken export
+					wantCode = 2
+				}
 			}
 			shell := exec.CommandContext(t.Context(), "sh", "-c", command)
 			if runtime.GOOS == "windows" {
@@ -66,7 +68,7 @@ func TestQuickstart(t *testing.T) {
 			}
 		}
 	}
-	if previews != 3 {
+	if previews != 4 {
 		t.Errorf("the guide has %d previews, so this test reads it wrongly", previews)
 	}
 	if _, err := os.Stat(filepath.Join(folder, "demo", "changes.csv")); err != nil {
