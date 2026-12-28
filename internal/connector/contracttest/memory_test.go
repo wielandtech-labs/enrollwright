@@ -15,15 +15,19 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
-// memory is a small directory with OUs. It is not safe for concurrent use.
+// memory is a small directory with OUs and groups. It is not safe for concurrent use.
 type memory struct {
 	accounts  []core.Account
 	passwords map[string]core.Secret // by target ID
 	ous       []string
+	groups    []string
 	writes    int // the source of target IDs and versions
 }
 
-var _ core.OULister = (*memory)(nil)
+var (
+	_ core.OULister    = (*memory)(nil)
+	_ core.GroupLister = (*memory)(nil)
+)
 
 func openMemory(t *testing.T) Target {
 	t.Helper()
@@ -31,6 +35,7 @@ func openMemory(t *testing.T) Target {
 		accounts:  []core.Account{{TargetID: "admin", Username: "itadmin", Placement: "/Staff", Privileged: true, Version: "0"}},
 		passwords: map[string]core.Secret{},
 		ous:       []string{"/Staff", "/Students", "/Students/A", "/Students/B"},
+		groups:    []string{"group-a", "group-b"},
 	}
 	return Target{
 		Connector:    m,
@@ -57,6 +62,8 @@ func (m *memory) Capabilities() core.Capabilities {
 }
 
 func (m *memory) ListOUs(context.Context) ([]string, error) { return slices.Clone(m.ous), nil }
+
+func (m *memory) ListGroups(context.Context) ([]string, error) { return slices.Clone(m.groups), nil }
 
 func (m *memory) List(context.Context) ([]core.Account, error) {
 	list := make([]core.Account, 0, len(m.accounts))
@@ -156,6 +163,9 @@ func (m *memory) set(a *core.Account, c core.Change) error {
 			}
 			a.Placement = value
 		case core.KeyGroup:
+			if !slices.Contains(m.groups, value) {
+				return errors.New("no such group")
+			}
 			if !slices.Contains(a.Groups, value) {
 				a.Groups = append(a.Groups, value)
 			}

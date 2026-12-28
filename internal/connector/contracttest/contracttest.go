@@ -42,7 +42,7 @@ type Target struct {
 	Prefix      string
 	EmailDomain string
 	Placements  [2]string // two places that exist
-	Groups      [2]string // two groups that exist
+	Groups      [2]string // two groups that exist and have no members
 	Field       string    // a name in Account.Fields that the target can store
 
 	// NewOUs are the paths of an OU that doesn't exist yet and of another one
@@ -103,6 +103,7 @@ var cases = []testCase{
 	{"repeated change", testRepeated},
 	{"protected account", testProtected},
 	{"OUs", testOUs},
+	{"group list", testGroupList},
 }
 
 // kinds are the changes that every connector must support. Only testOUs covers
@@ -419,6 +420,48 @@ func testOUs(ctx context.Context, tg Target) error {
 	return tg.expectOUs(ctx, map[string]int{
 		parent: 1, child: 1, tg.Placements[0]: 1, tg.Placements[1]: 1,
 	})
+}
+
+// testGroupList checks a connector that can list groups. Not every one can.
+func testGroupList(ctx context.Context, tg Target) error {
+	if _, ok := tg.Connector.(core.GroupLister); !ok {
+		return errSkipped
+	}
+	if err := tg.expectGroups(ctx); err != nil {
+		return fmt.Errorf("before the groups have members: %w", err)
+	}
+	// An account in the group must report the same name as the list does.
+	acct, err := tg.start(ctx, core.ChangeAddGroup)
+	if err != nil {
+		return err
+	}
+	add := tg.edit(core.ChangeAddGroup, acct)
+	acct.Groups = tg.Groups[1:]
+	if err := tg.applyAndExpect(ctx, add, acct); err != nil {
+		return err
+	}
+	if err := tg.expectGroups(ctx); err != nil {
+		return fmt.Errorf("after one group got a member: %w", err)
+	}
+	return nil
+}
+
+// expectGroups checks that both groups are listed once.
+func (tg Target) expectGroups(ctx context.Context) error {
+	list, err := tg.Connector.(core.GroupLister).ListGroups(ctx)
+	if err != nil {
+		return fmt.Errorf("list groups: %w", err)
+	}
+	got := map[string]int{}
+	for _, name := range list {
+		got[name]++
+	}
+	for _, name := range tg.Groups {
+		if got[name] != 1 {
+			return fmt.Errorf("group %q is listed %d times, want once", name, got[name])
+		}
+	}
+	return nil
 }
 
 // createOU returns a change that makes one OU.

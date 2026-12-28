@@ -37,6 +37,14 @@ type OULister interface {
 	ListOUs(ctx context.Context) ([]string, error)
 }
 
+// GroupLister is implemented by a Reader that can list the target's groups. A
+// Reader that can't, such as a flat file, leaves it out.
+type GroupLister interface {
+	// ListGroups returns the name of every group, including empty ones, in the
+	// same form as Account.Groups. If there are none, the list is empty, not nil.
+	ListGroups(ctx context.Context) ([]string, error)
+}
+
 // Connector reads and changes a target directory.
 type Connector interface {
 	Reader

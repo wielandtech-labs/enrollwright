@@ -36,12 +36,16 @@ const (
 	// ReviewAccountDisabled means the account of a student who should have one
 	// is off, and Enrollwright did not turn it off.
 	ReviewAccountDisabled rules.ReviewKind = "account_disabled"
+	// ReviewMissingGroup means students should be added to a group that the
+	// target doesn't have. The item has no student number.
+	ReviewMissingGroup rules.ReviewKind = "missing_group"
 )
 
 // Existing is what a target holds now.
 type Existing struct {
 	Accounts     []core.Account // every account
 	OUs          []string       // from core.OULister; not nil if the target can create OUs
+	Groups       []string       // from core.GroupLister; nil if the target can't list groups, empty if it has none
 	Capabilities core.Capabilities
 }
 
@@ -124,6 +128,7 @@ func Make(in Input) (Plan, error) {
 			p.compare(want)
 		}
 	}
+	p.reviewGroups()
 
 	rank := make(map[config.Target]int, len(in.Targets))
 	for i, target := range in.Targets {
@@ -174,6 +179,16 @@ type linkKey struct {
 	studentNumber string
 }
 
+type groupKey struct {
+	target config.Target
+	name   string // folded with core.FoldCase
+}
+
+type missingGroup struct {
+	name     string // as the settings first gave it
+	students int
+}
+
 type planner struct {
 	linked     map[linkKey][]core.Account
 	duplicated map[string]bool // student numbers with two accounts in one target
@@ -182,6 +197,10 @@ type planner struct {
 	password   map[string]bool
 	reasons    map[string]string
 	ous        map[config.Target]*ouTree // only targets that can create OUs
+	// existing holds each group's spelling in the directory. A target that
+	// can't list groups is not in it.
+	existing map[config.Target]map[string]string // the inner key is folded
+	missing  map[groupKey]*missingGroup
 
 	steps  []Step
 	review []rules.ReviewItem
@@ -196,6 +215,8 @@ func newPlanner(in Input) (*planner, error) {
 		password:   set(in.SetPassword),
 		reasons:    in.Reasons,
 		ous:        map[config.Target]*ouTree{},
+		existing:   map[config.Target]map[string]string{},
+		missing:    map[groupKey]*missingGroup{},
 		review:     slices.Clone(in.Review),
 	}
 	if len(in.Targets) == 0 {
@@ -227,6 +248,14 @@ func newPlanner(in Input) (*planner, error) {
 				return nil, fmt.Errorf("the OUs in %s are missing, so every one of them would look new", target)
 			}
 			p.ous[target] = newOUTree(target, existing.OUs)
+		}
+		if existing.Groups != nil {
+			names := make(map[string]string, len(existing.Groups))
+			// Sorted, so that the order of the list makes no difference.
+			for _, name := range slices.Sorted(slices.Values(existing.Groups)) {
+				names[core.FoldCase(name)] = name
+			}
+			p.existing[target] = names
 		}
 	}
 	for _, name := range in.Groups {
@@ -358,13 +387,14 @@ func (p *planner) compare(want core.DesiredAccount) {
 		}
 		return
 	}
-	// Only now, so that an account that isn't touched creates no OUs.
+	// Only now, so that an account that isn't touched creates no OUs and isn't
+	// counted for a missing group.
 	for i := range e.steps {
 		if c := &e.steps[i].Change; c.Kind == core.ChangeMove {
 			c.After[core.KeyPlacement] = p.needOU(target, c.After[core.KeyPlacement])
 		}
 	}
-	p.steps = append(p.steps, e.steps...)
+	p.steps = append(p.steps, p.checkGroups(target, e.steps)...)
 }
 
 func (p *planner) create(target config.Target, want core.DesiredAccount) {
@@ -385,7 +415,41 @@ func (p *planner) create(target config.Target, want core.DesiredAccount) {
 	e := edit{planner: p, target: target, account: core.Account{StudentNumber: want.StudentNumber}}
 	e.add(core.ChangeCreate, nil, after, fmt.Sprintf("The student has no account in %s.", target))
 	e.groups(want)
-	p.steps = append(p.steps, e.steps...)
+	p.steps = append(p.steps, p.checkGroups(target, e.steps)...)
+}
+
+// checkGroups leaves out each add_group for a group that doesn't exist, and
+// counts it. The others get the spelling of the group that exists.
+func (p *planner) checkGroups(target config.Target, steps []Step) []Step {
+	existing, ok := p.existing[target]
+	if !ok {
+		return steps
+	}
+	return slices.DeleteFunc(steps, func(s Step) bool {
+		if s.Change.Kind != core.ChangeAddGroup {
+			return false
+		}
+		name := s.Change.After[core.KeyGroup]
+		key := groupKey{target, core.FoldCase(name)}
+		if spelling, ok := existing[key.name]; ok {
+			s.Change.After[core.KeyGroup] = spelling
+			return false
+		}
+		if p.missing[key] == nil {
+			p.missing[key] = &missingGroup{name: name}
+		}
+		p.missing[key].students++
+		return true
+	})
+}
+
+// reviewGroups reports each missing group once, however many students need it.
+func (p *planner) reviewGroups() {
+	for key, group := range p.missing {
+		p.flag("", ReviewMissingGroup,
+			"group %q does not exist in %s, and Enrollwright never creates groups; students waiting to be added: %d",
+			group.name, key.target, group.students)
+	}
 }
 
 // needOU plans the OUs that are missing for a placement. It returns the
