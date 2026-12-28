@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,9 +55,11 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
 
-	source := root.section("source", "type", "path")
-	required(source, "type", "oneroster-csv or mapped-csv", &out.Source.Type, oneOf(SourceOneRoster, SourceMapped))
-	required(source, "path", "the folder where the SIS puts its exports, in 'single quotes'", &out.Source.Path, parseText)
+	c.source(root, &out.Source)
+	var extra []string // the names that templates may use after .Extra
+	if out.Source.Mapping != nil {
+		extra = slices.Sorted(maps.Keys(out.Source.Mapping.Extra))
+	}
 
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)
@@ -67,14 +70,14 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	for _, item := range username.list("templates", templates, true) {
 		if text, ok := value(c, item.node, item.path, "a template, in quotes", parseText); ok {
 			out.Username.Templates = append(out.Username.Templates, text)
-			c.template(item.node.Line, item.path, text, tmpl.Scope{})
+			c.template(item.node.Line, item.path, text, tmpl.Scope{Extra: extra})
 		}
 	}
 	optional(username, "on_collision", "append_number", &out.Username.OnCollision, oneOf(CollisionAppendNumber))
 	optional(username, "on_name_change", "keep or flag", &out.Username.OnNameChange, oneOf(NameChangeKeep, NameChangeFlag))
 
 	required(root, "email", "a template, such as '{{ .Username }}@students.example.org'", &out.Email, parseText)
-	root.template("email", out.Email, tmpl.Scope{Username: true})
+	root.template("email", out.Email, tmpl.Scope{Username: true, Extra: extra})
 
 	password := root.section("password", "initial", "force_change_from_grade")
 	optional(password, "initial",
@@ -82,20 +85,20 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 			"For a connector's password, "+secretsHint,
 		&out.Password.Initial, parseInitialPassword)
 	if out.Password.Initial != PasswordPassphrase {
-		password.template("initial", out.Password.Initial, tmpl.Scope{Username: true, Password: true})
+		password.template("initial", out.Password.Initial, tmpl.Scope{Username: true, Extra: extra, Password: true})
 	}
 	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
 
 	placement := root.section("placement", "mode", "ou")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
 	required(placement, "ou", "a template, such as '/Students/{{ .School }}'", &out.Placement.OU, parseText)
-	placement.template("ou", out.Placement.OU, tmpl.Scope{Username: true})
+	placement.template("ou", out.Placement.OU, tmpl.Scope{Username: true, Extra: extra})
 
 	for _, item := range root.list("groups", "a list of groups, each with a name", false) {
 		var group Group
 		entry := c.section(item.node, item.path, item.node.Line, "name")
 		required(entry, "name", "a template, such as 'students-{{ .School }}'", &group.Name, parseText)
-		entry.template("name", group.Name, tmpl.Scope{Username: true})
+		entry.template("name", group.Name, tmpl.Scope{Username: true, Extra: extra})
 		out.Groups = append(out.Groups, group)
 	}
 

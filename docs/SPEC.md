@@ -104,9 +104,21 @@ Every importer produces the same record, so the rest of the system never sees a 
 ### Import rules
 
 - An export is all or nothing. A missing file, a bad header or a duplicate `student_number` rejects the whole import.
+- A blank or unknown grade also rejects the import, like any other required field. One blank grade holds up every student until the SIS is fixed.
 - Files must stop changing before they are read, so a half-written export is never used.
+- If several files match `source.file`, the import stops and lists them. Picking the newest would be a guess.
+- Files may be UTF-8 or Windows-1252, separated by commas or tabs. A file that mixes the two encodings is rejected, because its names would be garbled.
+- Errors give the row and column, never what the cell holds. The header is row 1.
+- A file is skipped if both it and the column mapping are the same as in the latest import. A corrected mapping can therefore be used on the same file.
+- A file that is cut off inside its last column, or exactly between two rows, looks complete. Only the limit on dropped students can catch it.
 - A student who disappears is not the same as one marked inactive. Some OneRoster exports [contain only active students](https://help.schoolday.com/knowledge/supported-data-standards-oneroster), so Enrollwright waits for three good imports in a row before treating a missing student as inactive.
 - Exports are deleted or archived after import, as the district chooses. Enrollwright keeps only the student record above, and the name each student had when their [username](#usernames) was made.
+
+### Import command
+
+`enrollwright import --config PATH [--db PATH]` reads the export and saves the students. It changes no account. A rejected file stays where it is, and the students from the last good import are kept. If the file can’t be deleted or archived after a good import, the students stay saved, and the next run tries again.
+
+The exit code is 0 if the export was imported or skipped, 2 if it was rejected or the settings are not valid, and 1 for anything else.
 
 ## Account rules
 
@@ -118,6 +130,9 @@ district:
 source:
   type: oneroster-csv          # or mapped-csv
   path: 'D:\enrollwright\incoming'
+  settle_for: 60s
+  after_import: archive        # or delete
+  archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
 username:
   templates:                   # tried in order until one is free
@@ -154,6 +169,11 @@ limits:
 | `district.timezone` | Required | An IANA time zone, such as `America/Detroit` |
 | `source.type` | Required | `oneroster-csv` or `mapped-csv` |
 | `source.path` | Required | A folder. It is not checked to exist |
+| `source.settle_for` | `60s` | Whole seconds, `10s` to `3600s`. How long a file must stay unchanged before it is read |
+| `source.after_import` | Required | `delete` or `archive`. There is no default: deleting can’t be undone, and an archive builds up files of student names |
+| `source.archive_path` | Required for `archive` | A folder other than `source.path`. It is created if it does not exist |
+| `source.file` | Required for `mapped-csv` | A file name without a folder. `*` and `?` stand for other characters, and letter case is ignored |
+| `source.columns`, `source.values`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
@@ -175,6 +195,41 @@ limits:
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
+
+### Column mapping
+
+With `type: mapped-csv`, the settings say which column holds each field of the student record.
+
+```yaml
+source:
+  type: mapped-csv
+  path: 'D:\enrollwright\incoming'
+  file: 'students*.csv'
+  after_import: delete
+  date_format: MM/DD/YYYY
+  columns:
+    student_number: Student_Number
+    status: Enroll_Status
+    first_name: First_Name
+    middle_name: Middle_Name
+    last_name: Last_Name
+    grade: Grade_Level
+    school_code: SchoolID
+    exit_date: ExitDate
+    exit_reason: ExitCode
+  values:
+    status: { '0': active, '-1': pre_enrolled, '1': inactive, '2': inactive, '3': inactive }
+    grade: { '-1': PK }
+    exit_reason: { 'G1': graduated }
+  extra:
+    homeroom: Home_Room        # templates can then use .Extra.homeroom
+```
+
+- `columns` needs every required field of the student record. The others are optional, except that a column named here must be in the file.
+- `values` translates cells of `status`, `grade`, `school_code` and `exit_reason`. A cell that is not listed is used as it is, so an unknown status or grade rejects the import.
+- `extra` gives a column a name of letters, digits and `_`, starting with a letter. Names that look like a credential, such as `password`, are refused.
+- `date_format` is `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
+- Column names and values must match exactly, including letter case. Spaces around a cell are removed.
 
 ### Templates
 
@@ -259,7 +314,7 @@ Rollover is its own run that a person approves, not a side effect of the nightly
 
 1. **Window opens.** Nightly runs keep creating accounts and hold every grade move.
 2. **SIS rolls over.** Enrollwright notices when most students’ grades have gone up by one and reports that the export looks ready.
-3. **Preview.** The dashboard shows moves by school and grade, plus exceptions: retained students, skipped grades, missing grades and graduates.
+3. **Preview.** The dashboard shows moves by school and grade, plus exceptions: retained students, skipped grades and graduates.
 4. **Approve and apply.** New OUs are created first, then students move, then any password resets run.
 5. **Window closes.** Nightly runs handle grade changes normally again. If nobody approved a rollover, Enrollwright alerts the district instead of running it.
 
@@ -319,7 +374,7 @@ New installs start in preview mode. A person turns on writes for each target sep
 
 ### Credentials
 
-- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP.
+- **AD:** a managed service account with rights only on the student OUs, over encrypted LDAP. Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
 - **Google:** a service account with a custom admin role limited to student OUs where possible.
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
@@ -371,6 +426,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 ### Database file
 
 - `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
+- `enrollwright import` refuses a database that does not exist, because a mistyped path would look like a district with no students. Add `--create-db` for the first import.
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
 - Reading and backing up need no lock.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
@@ -395,6 +451,10 @@ file_targets:
 The repository includes a small fictional district with spring, transfer and rollover exports, plus two broken ones. Real test tenants are needed only to check each connector before release, because files cannot reproduce rate limits, delays or permission errors.
 
 For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left on its own, active students would drop by more than the 5% limit.
+
+### Testing with Active Directory
+
+`make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
 
 ### Hosted options
 

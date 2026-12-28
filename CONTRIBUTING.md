@@ -40,6 +40,16 @@ make licenses      # dependency licenses; run it when go.mod changes
 
 On Windows, run `go test ./...`. CI runs the rest for you.
 
+Changes to the Active Directory connector also need a test domain. It runs in Docker, holds only made-up accounts, and gets new passwords each time:
+
+```sh
+make ad-up         # start it, or replace it with a new one
+make test-ad       # run the Active Directory tests
+make ad-down       # remove it
+```
+
+[`docs/dev/windows-ad.md`](docs/dev/windows-ad.md) explains how to run the same tests on Windows Server, and where Samba behaves differently.
+
 Start every new Go file with `// SPDX-License-Identifier: AGPL-3.0-or-later`. The allowed dependency licenses are listed in the [`Makefile`](Makefile).
 
 ## Sign your commits off
