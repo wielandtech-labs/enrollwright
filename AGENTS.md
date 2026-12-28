@@ -153,7 +153,7 @@ type Connector interface {
 }
 ```
 
-Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused` and `RetryableError`.
+Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused`, `ErrNewPlan` and `RetryableError`.
 
 Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister` or a `GroupLister`, which only read.
 

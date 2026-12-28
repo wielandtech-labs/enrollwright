@@ -306,6 +306,10 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 			return nil
 		}
 		r.skip(step, reasonFor(err), err)
+		if errors.Is(err, core.ErrNewPlan) {
+			r.report.Stopped = fmt.Sprintf("the plan no longer fits %s. Make a new plan", step.Target)
+			return nil
+		}
 		if step.Change.Kind == core.ChangeCreateOU {
 			r.failedOUs[step.Target] = append(r.failedOUs[step.Target], step.Change.After[core.KeyPlacement])
 		}
@@ -383,6 +387,8 @@ func reasonFor(err error) string {
 	switch {
 	case errors.Is(err, core.ErrStaleVersion):
 		return "it changed after the plan was made"
+	case errors.Is(err, core.ErrNewPlan):
+		return "the plan no longer fits the directory"
 	case errors.Is(err, core.ErrNotFound):
 		return "it no longer exists"
 	case errors.Is(err, core.ErrRefused):
