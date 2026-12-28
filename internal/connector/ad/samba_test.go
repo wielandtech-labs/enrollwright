@@ -14,6 +14,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/ad/adtest"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/contracttest"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -354,4 +355,40 @@ func TestEmailChangesTheSignInName(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = student.Close()
+}
+
+// The service account of the test domain has every right, but only below Students.
+func TestCheck(t *testing.T) {
+	c, _ := openDomain(t)
+	mustApply(t, c, newAccount(newPrefix(), true)) // a user to look at
+	states := func(ou string) map[string]connector.CheckState {
+		t.Helper()
+		c.options.ManagedOUs = []string{ou}
+		checks, err := c.Check(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]connector.CheckState{}
+		for _, check := range checks {
+			t.Logf("%+v", check)
+			found[check.Permission] = check.State
+		}
+		return found
+	}
+	const ok, missing = connector.CheckOK, connector.CheckMissing
+	for ou, want := range map[string]map[string]connector.CheckState{
+		"OU=Students": {
+			"Sign in and read users": ok, "Create users in OU=Students": ok, "Create OUs in OU=Students": ok, "Change users in OU=Students": ok,
+			"Change the members of groups": ok, "Move users and reset their passwords": connector.CheckUnconfirmed,
+		},
+		"OU=Staff":   {"Create users in OU=Staff": missing, "Create OUs in OU=Staff": missing, "Change users in OU=Staff": missing},
+		"OU=Nowhere": {"The managed OU OU=Nowhere": missing},
+	} {
+		got := states(ou)
+		for permission, state := range want {
+			if got[permission] != state {
+				t.Errorf("%s: %s is %q, want %q", ou, permission, got[permission], state)
+			}
+		}
+	}
 }

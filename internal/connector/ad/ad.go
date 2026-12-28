@@ -28,6 +28,8 @@ type Options struct {
 	Password   core.Secret
 	Controller string // a domain controller's full name; empty to ask DNS
 	CAFile     string // a PEM file; empty to trust what the operating system does
+
+	ManagedOUs []string // as in core.Account.Placement; only for Check
 }
 
 type domain struct {

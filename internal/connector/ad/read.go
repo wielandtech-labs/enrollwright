@@ -287,7 +287,7 @@ func (r *Reader) get(ctx context.Context, targetID string) (found, error) {
 	}
 	tokens := e.GetRawAttributeValues("tokenGroups")
 	if len(tokens) == 0 { // everyone is in at least one group
-		return found{}, errors.New("the service account may not read tokenGroups, so nothing shows whether the account has an admin role. See docs/setup/active-directory.md")
+		return found{}, errors.New("the service account may not read tokenGroups, so nothing shows whether the account has an admin role. See docs/active-directory-setup.md")
 	}
 	for _, raw := range tokens {
 		sid, err := sidText(raw)

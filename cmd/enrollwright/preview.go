@@ -17,6 +17,10 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/ad"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
@@ -33,8 +37,8 @@ there is no new export, the preview uses the last import.
 
   --config PATH       The settings file
   --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH      The folder with the directories' passwords (default "` + defaultSecrets + `"
-                      in the current folder). Not needed for CSV files
+  --secrets PATH      The folder with the credentials of real directories
+                      (default "` + defaultSecrets + `" in the current folder)
   --create-db         Create the database if it does not exist. Use it only for
                       the first import, so that a mistyped path is noticed later
   --details           List every change, not only how many there are
@@ -56,13 +60,16 @@ var previewCodes = map[preview.Status]int{
 }
 
 type previewOptions struct {
-	settings, database string
-	secrets            string
-	create             bool
-	details, showNames bool
-	schoolYear         int
-	format, out        string
+	settings, database, secrets string
+	create                      bool
+	details, showNames          bool
+	schoolYear                  int
+	format, out                 string
 }
+
+// errNoConnector means the settings name a real directory that has no connector, or
+// don't say how to reach it.
+var errNoConnector = errors.New("can't connect to a real directory of this kind")
 
 // errWrongSchoolYear means a plan was not saved because of --school-year.
 var errWrongSchoolYear = errors.New("no plan was saved")
@@ -214,12 +221,51 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 			_, _ = fmt.Fprintf(stderr, "Warning: %s: %s\n", reader.Name(), p.Notice())
 		}
 	}
+	pending := make([]store.PendingDisable, len(made.Waiting))
+	for i, w := range made.Waiting {
+		pending[i] = store.PendingDisable{StudentNumber: w.StudentNumber, Due: w.Due, Reason: w.Reason}
+	}
+	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
+		return nil, "", err
+	}
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
 	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
 		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
 			opts.schoolYear, year, opts.schoolYear)
 	}
 	return made, yearProblem, nil
+}
+
+// openReaders prepares every target in a way that can't write. The credentials of
+// real directories come from the secrets folder. Call closeReaders in the end.
+func openReaders(settings *config.Settings, secretsFolder string) (map[config.Target]core.Reader, error) {
+	readers := map[config.Target]core.Reader{}
+	for _, target := range settings.Targets {
+		var reader core.Reader
+		var err error
+		path, isFile := settings.FileTargets[target]
+		switch {
+		case isFile:
+			reader, err = file.OpenReader(string(target), path)
+		case target == config.TargetGoogle:
+			var options google.Options
+			if options, err = googleOptions(settings, secretsFolder); err == nil {
+				reader, err = google.OpenReader(options)
+			}
+		case target == config.TargetAD:
+			var options ad.Options
+			if options, err = adOptions(settings, secretsFolder); err == nil {
+				reader, err = ad.OpenReader(options)
+			}
+		default:
+			err = fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
+		}
+		if err != nil {
+			return nil, err
+		}
+		readers[target] = reader
+	}
+	return readers, nil
 }
 
 func writePreview(made *preview.Preview, opts previewOptions, stdout, stderr io.Writer) error {

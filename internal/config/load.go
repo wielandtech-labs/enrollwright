@@ -50,7 +50,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -129,11 +129,12 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	}
 
 	const days = "whole days, such as 0d or 60d, up to 9999d"
-	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive")
+	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive", "create_pre_enrolled")
 	optional(lifecycle, "inactive_disable_after", days, &out.Lifecycle.InactiveDisableAfter, parseDays)
 	optional(lifecycle, "graduate_disable_after", days, &out.Lifecycle.GraduateDisableAfter, parseDays)
 	optional(lifecycle, "missing_imports_before_inactive", "a whole number, 1 or more",
 		&out.Lifecycle.MissingImportsBeforeInactive, parseCount)
+	optional(lifecycle, "create_pre_enrolled", "true or false", &out.Lifecycle.CreatePreEnrolled, parseBool)
 
 	c.rollover(root, out)
 
@@ -148,6 +149,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 		})
 
 	c.dashboard(root, out)
+	c.google(root, out)
 }
 
 // template reports every mistake in a template that has been read. An empty one
@@ -267,6 +269,31 @@ func (c *checker) fileTargets(root *section, out *Settings) {
 			out.FileTargets = map[Target]string{}
 		}
 		out.FileTargets[target] = path
+	}
+}
+
+var customerIDPattern = regexp.MustCompile(`^C[0-9A-Za-z]{3,40}$`)
+
+func (c *checker) google(root *section, out *Settings) {
+	s := root.section("google", "customer_id", "group_domain")
+	pattern := func(p *regexp.Regexp) func(string) (string, bool) {
+		return func(text string) (string, bool) { return text, p.MatchString(text) }
+	}
+	const (
+		id     = "the customer ID, such as C01abc234, from Account > Account settings in the Google Admin console"
+		domain = "the domain of the groups' addresses in lower case, such as students.example.org"
+	)
+	_, isFile := out.FileTargets[TargetGoogle]
+	isReal := !isFile && slices.Contains(out.Targets, TargetGoogle)
+	if isReal {
+		required(s, "customer_id", id, &out.Google.CustomerID, pattern(customerIDPattern))
+	} else {
+		optional(s, "customer_id", id, &out.Google.CustomerID, pattern(customerIDPattern))
+	}
+	if isReal && len(out.Groups) > 0 {
+		required(s, "group_domain", domain, &out.Google.GroupDomain, pattern(domainPattern))
+	} else {
+		optional(s, "group_domain", domain, &out.Google.GroupDomain, pattern(domainPattern))
 	}
 }
 

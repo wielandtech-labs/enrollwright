@@ -17,6 +17,9 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/ad"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
@@ -158,6 +161,75 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright plan create\", then approve that one", err)
 	}
 	return report, settings, err
+}
+
+// openConnectors opens the targets that are turned on, for writing. Servers holds
+// those that the plan was made with. CloseAll must be called even if there is an
+// error.
+func openConnectors(settings *config.Settings, secretsFolder string, enabled []store.EnabledTarget, servers map[config.Target]string) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
+	connectors = map[config.Target]core.Connector{}
+	var open []io.Closer
+	closeAll = func() error {
+		var err error
+		for _, c := range open {
+			err = errors.Join(err, c.Close())
+		}
+		return err
+	}
+	readers, err := openReaders(settings, secretsFolder)
+	if err != nil {
+		return nil, closeAll, err
+	}
+	names := map[config.Target]string{}
+	for target, reader := range readers {
+		names[target] = reader.Name()
+	}
+	on := apply.TargetsOn(enabled, names)
+	for _, target := range settings.Targets {
+		if !on[target] {
+			continue
+		}
+		conn, closer, err := openConnector(settings, secretsFolder, target)
+		if err != nil {
+			return nil, closeAll, err
+		}
+		if closer != nil {
+			open = append(open, closer)
+		}
+		if p, ok := conn.(pinned); ok {
+			if err := p.Require(servers[target]); err != nil {
+				return nil, closeAll, fmt.Errorf("%w: %w", err, core.ErrNewPlan)
+			}
+		}
+		connectors[target] = conn
+	}
+	return connectors, closeAll, nil
+}
+
+// openConnector opens one target for writing. The closer is nil if there is nothing
+// to close.
+func openConnector(settings *config.Settings, secretsFolder string, target config.Target) (core.Connector, io.Closer, error) {
+	path, isFile := settings.FileTargets[target]
+	switch {
+	case isFile:
+		dir, err := file.Open(string(target), path)
+		return dir, dir, err
+	case target == config.TargetGoogle:
+		options, err := googleOptions(settings, secretsFolder)
+		if err != nil {
+			return nil, nil, err
+		}
+		dir, err := google.Open(options)
+		return dir, nil, err
+	case target == config.TargetAD:
+		options, err := adOptions(settings, secretsFolder)
+		if err != nil {
+			return nil, nil, err
+		}
+		domain, err := ad.Open(options)
+		return domain, domain, err
+	}
+	return nil, nil, fmt.Errorf("%w: %s", errNoConnector, target)
 }
 
 func printApplied(r *apply.Report, settings *config.Settings, opts applyOptions, stdout, stderr io.Writer) error {

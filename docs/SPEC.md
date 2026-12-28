@@ -105,7 +105,7 @@ These review items come from comparing with the directory. Those under [Username
 | Review item | Meaning |
 | --- | --- |
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
-| `account_disabled` | The student should have an active account, but someone else turned it off |
+| `account_disabled` | The student should have an active account, but it is off, and Enrollwright may not turn it on. Someone else turned it off, or the student came back and needs a new password first |
 | `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported |
 | `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
@@ -120,10 +120,10 @@ These review items come from comparing with the directory. Those under [Username
 - **Files:** `--format json --out FILE` or `--format csv --out FILE` also writes every change to a file. It never replaces one. In a CSV file, a cell that a spreadsheet could run as a formula starts with `'`.
 - **Names:** the output has student numbers. Usernames, email addresses and name fields are named, but their values are left out. OUs and groups are shown, unless a template for them uses a name, the username or an extra column. The OU that an account is in now is shown as the directory has it. `--show-names` shows everything and prints a privacy reminder.
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
-- **Who is disabled:** an inactive student once `lifecycle.inactive_disable_after` has passed since the exit date, and one with the exit reason `graduated` once `lifecycle.graduate_disable_after` has. Without an exit date, a student is due at once if the delay is `0d`, and otherwise is listed as waiting. An active student who is missing from the last import is only reported. One who was last seen as inactive stays inactive.
-- **Not covered yet:** counting missing imports, holds, the grade 12 rule for graduates, turning returning students’ accounts on again, and holding back grade moves during the rollover window. Later releases add these.
-- **Targets:** Active Directory, once it is [set up](setup/active-directory.md), and CSV files under [`file_targets`](#testing-with-flat-files). Entra and Google can’t be connected yet, and are refused before anything is imported. `--secrets` is needed only for a real directory.
-- **Domain controller:** a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
+- **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
+- **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, the holding OU, and holding back grade moves during the rollover window. Later releases add these.
+- **Targets:** [Active Directory](active-directory-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). A real Entra is refused before anything is imported, until a later release adds it. `--secrets` names the folder with the credentials.
+- **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -176,13 +176,14 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 
 `enrollwright apply PLAN_ID --config PATH [--db PATH] [--secrets PATH]` carries out a plan that is `ready` or `approved`. For one that is `applying` or `partial`, it goes on with what is left.
 
-**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. `target check NAME` connects to a target and reads it, without changing anything, to test the settings. All four take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory.
+**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. `target check NAME` tests the sign-in to a real directory and names each permission that is missing. They take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory, and neither does a test tenant’s once the settings name the real one.
 
 1. The plan must still be [usable](#saved-plans). If every target with changes left is off, nothing happens.
 2. The [limits and refusals](#limits-on-every-run) are checked again, with the accounts as they are now. If the changes need approval and the plan has none, nothing is changed and the plan stays as it was. Make a new plan and approve that one.
 3. The changes are made in order, each with two events in the audit log. What was made is saved after each change.
 
 - **Targets that are off** are left out, and the plan ends as `partial`. Turn them on and apply the plan again for the rest.
+- **Holds** are read again. If a student was put on [hold](#account-lifecycle) after the plan was made, the disable is left out, and the plan ends as `partial`. The rest of the plan and its approval stay valid.
 - **When a change fails,** the later changes to the same account are left out. Everything else goes on, including changes for the same student in other targets. If an OU can’t be created, the accounts that need it are left out too.
 - **If an account changed after the plan was made,** its change is not made. Applying the plan again doesn’t help, so make a new plan.
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
@@ -192,7 +193,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
 - **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
 - **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
-- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. If a person had already turned the account off, it isn’t one of them.
+- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. The ones that were created turned off are turned on already, once the student is active. If a person had already turned the account off, it isn’t one of them.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
 
 The output uses student numbers and gives reasons in Enrollwright’s own words. `--show-names` adds the directory’s own error messages, which can contain names.
@@ -284,6 +285,9 @@ targets: [active_directory, google]
 active_directory:
   domain: ad.example.org
   user: enrollwright@ad.example.org
+google:
+  customer_id: C01abc234       # Admin console: Account > Account settings
+  group_domain: students.example.org    # of the groups' addresses
 username:
   templates:                   # tried in order until one is free
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
@@ -304,6 +308,7 @@ lifecycle:
   inactive_disable_after: 0d
   graduate_disable_after: 60d
   missing_imports_before_inactive: 3
+  create_pre_enrolled: false
 rollover:
   opens: '07-01'
   closes: '08-31'
@@ -332,10 +337,12 @@ limits:
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
-| `active_directory.domain`, `active_directory.user` | Needed to connect to AD | The domain’s DNS name, and the service account as `name@domain`. See [Set up Active Directory](setup/active-directory.md) |
+| `active_directory.domain`, `active_directory.user` | Needed to connect to AD | The domain’s DNS name, and the service account as `name@domain`. See [Set up Active Directory](active-directory-setup.md) |
 | `active_directory.controller` | Found through DNS | The full name of one domain controller, without a port. The connection is always LDAPS, on port 636 |
 | `active_directory.ca_file` | The certificates that the operating system trusts | A PEM file with the certificate of the authority that issued the domain controllers’ certificates |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
+| `google.customer_id` | Required if Google is a real directory | The ID that the Google Admin console shows under Account > Account settings, such as `C01abc234`. Google’s shortcut `my_customer` doesn’t work for a service account |
+| `google.group_domain` | Required if Google is a real directory and there are `groups` | A domain. A name under `groups` is the part of a group’s address before `@` in this domain |
 | `username.templates` | Required | One or more templates |
 | `username.on_collision` | `append_number` | `append_number` |
 | `username.on_name_change` | `keep` | `keep` or `flag` |
@@ -349,7 +356,8 @@ limits:
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
 | `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
-| `lifecycle.missing_imports_before_inactive` | `3` | 1 or more |
+| `lifecycle.missing_imports_before_inactive` | `3` | 1 or more. See [Account lifecycle](#account-lifecycle) |
+| `lifecycle.create_pre_enrolled` | `false` | `true` or `false` |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
 | `rollover.reset_passwords` | `false` | `true` or `false` |
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
@@ -546,7 +554,28 @@ The SIS status decides what happens; the district’s rules decide when.
 
 A student counts as a graduate if the SIS says so, as PowerSchool does with status 3. If the export does not say, a student who was last seen in grade 12 and leaves between May 1 and the end of rollover counts too. Districts can change those dates.
 
-Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery. Holds need a reason and an end date.
+**When a disable is due.** Days follow `district.timezone`, and each run works the dates out again from the saved students and the current settings. A changed delay therefore counts from the next run, and a disable that came due while Enrollwright was off is in the next plan.
+
+- **Inactive:** `lifecycle.inactive_disable_after` counts from the exit date. If there is none, it counts from the first import that showed the student as inactive. A student who goes missing after that stays inactive.
+- **Exit reason `graduated`:** `lifecycle.graduate_disable_after` counts from the exit date. Without one, the student is listed as waiting, unless the delay is `0d`.
+- **Exit date of an active student:** it has no effect.
+- **Missing:** a student counts as inactive after `lifecycle.missing_imports_before_inactive` imports without them, from the day of the last of these. At most one import a day counts, and never the same file twice, so trying an export several times in an afternoon doesn’t use up the wait. An export that never changes adds nothing to the count. Rejected exports don’t count. If the student appears again, the count starts over.
+- **Missing seniors:** until the grade 12 rule above is built, a student last seen in grade 12 who goes missing between May 1 and the end of the rollover window is only reported.
+- **Active again:** the pending disable is gone.
+
+**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run turns the account on, because it was never in use. If staff turned it on and off again in between, Enrollwright can’t tell. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
+
+**Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
+
+| Command | What it does |
+| --- | --- |
+| `hold add STUDENT_NUMBER --until DATE --reason TEXT` | Keeps the student’s accounts from being disabled through that day, at most a year from now |
+| `hold list` | Lists the holds that have not ended |
+| `hold remove STUDENT_NUMBER --reason TEXT` | Ends a hold now |
+
+All three take `--config`, `--db` and `--secrets`. A student has one hold at a time. A hold only stops a disable and never turns an account on. The [audit log](#audit-log) records who added or removed it, and why.
+
+**Not built yet.** Accounts are disabled where they are. The holding OU comes with turning on the accounts of returning students. Until then, a returning student whose account is off is a review item, and a person turns it on.
 
 ## Year rollover
 
@@ -639,9 +668,9 @@ This imports that one export. The ID no longer works once the file, the settings
 
 ### Credentials
 
-- **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](setup/active-directory.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
+- **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](active-directory-setup.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
-- **Google:** a service account with a custom admin role limited to student OUs where possible.
+- **Google:** a service account that holds two custom admin roles, without domain-wide delegation. See [Google Workspace](#google-workspace).
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
 
 Credentials are stored on the server that runs Enrollwright, one file each.
@@ -663,6 +692,32 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
+
+### Active Directory
+
+[The setup guide](active-directory-setup.md) lists the rights that the service account needs. The connection is always LDAPS, on port 636, and the controller’s certificate is checked.
+
+- **Student number:** `employeeID`, which holds at most 16 characters. The username is `sAMAccountName` and, in a new account, also its name in the OU (CN).
+- **Sign-in name:** the UPN is the student’s email address, and changes with it.
+- **Groups:** a group’s name is its `sAMAccountName`. Only direct members count.
+- **Refused:** accounts in one of Microsoft’s protected groups, directly or through other groups, and those with `adminCount` set to 1. An account in a group that can’t be read counts as one of them. This is checked again right before each change. Students are also never added to a group that gives such rights.
+- **Version:** worked out from the values read, because AD’s own change number also goes up when a student signs in, and doesn’t when they join a group.
+- **Passwords:** AD doesn’t show a password. If the answer to a `set_password` was lost, Enrollwright signs in once as the student to see whether it was made. “Must change at the next sign-in” is `pwdLastSet`, which is sent with every password.
+- **`target check active_directory`** asks AD which rights the service account has, and sends nothing that could change something. AD doesn’t say whether the rights to delete a user, which moves need, and to reset a password are there.
+
+### Google Workspace
+
+[The setup guide](google-setup.md) lists the roles and scopes. [Decision 0002](decisions/0002-google-access.md) says why there is no domain-wide delegation. The service account’s key file is stored with `enrollwright secrets set google-service-account`.
+
+- **Student number:** an external ID of the custom type `enrollwright_student_number`. The username is next to it, as `enrollwright_username`, because Google has no field for one. Without it, the username is the part of the email before the `@`. An account with two different student numbers is not touched. All other external IDs are kept.
+- **Fields:** the department, title, office and company are the department, title, location and name of the primary organization of the user, or of the first one if none is primary.
+- **Groups:** a group’s name is its address without `@` and `google.group_domain`. A group in another domain needs its whole address in `groups`. Display names are not used, because several groups can have the same one. Only direct members count.
+- **On and off:** disabling sets `suspended`. An archived account counts as off. Enrollwright never changes `archived`, so it refuses to turn such an account on.
+- **Refused:** accounts with `isAdmin` or `isDelegatedAdmin`, and guests. This is checked again right before each change. If Google shows only part of an account, reading stops, because the admin flags could be missing too.
+- **Passwords:** Google doesn’t show whether a password changed. A repeated `set_password` therefore sets the same password again, and a password that someone else set after the plan was made is not noticed. “Must change at the next sign-in” is `changePasswordAtNextLogin`, which is sent with every password, on or off.
+- **Speed:** at most 10 new accounts and 1 new OU per second, and 35 requests per second in all. Members are read group by group, so thousands of groups, such as those of Google Classroom, make a preview take minutes.
+- **Tried again:** 429, every 5xx, and 403 with the reason `userRateLimitExceeded`, `rateLimitExceeded` or `quotaExceeded`. Any other 403 is an error. If Google still shows an account as it was before Enrollwright’s own last change, the next one waits.
+- **`target check google`** tests reading by reading. To test writing it sends requests that can’t succeed, such as a new account without a name, and looks at how Google refuses them. The result is `ok`, `missing` or `not confirmed`. The exit code is 1 if anything is missing. That Google checks permissions before the request itself has not been confirmed on a real tenant yet.
 
 ### Student data
 

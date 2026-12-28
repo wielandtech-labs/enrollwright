@@ -23,6 +23,11 @@ Commands:
   config check --config PATH   Check a settings file and print every problem
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
+  hold add STUDENT_NUMBER --until DATE --reason TEXT --config PATH
+                               Keep a student's accounts from being disabled
+  hold list --config PATH      List the holds
+  hold remove STUDENT_NUMBER --reason TEXT --config PATH
+                               End a hold now
   import --config PATH         Read the SIS export and save its students
   import accept ID --reason TEXT --config PATH
                                Import an export that was rejected for having too
@@ -84,6 +89,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "devdata" {
 		return runDevdata(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "hold" {
+		return runHold(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:], stdout, stderr)

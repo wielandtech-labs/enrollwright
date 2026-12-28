@@ -1,9 +1,9 @@
 # Set up Active Directory
 
 > [!WARNING]
-> **Not yet run on Windows.** The connector passes its tests on a Samba domain, which behaves like Active Directory in most ways but not all. Nobody has run it against a Windows domain controller yet. Don’t use it on a district’s domain until [the Windows tests](../dev/windows-ad.md) have passed.
+> **Not yet run on Windows.** The connector passes its tests on a Samba domain, which behaves like Active Directory in most ways but not all. Nobody has run it against a Windows domain controller yet. Don’t use it on a district’s domain until [the Windows tests](dev/windows-ad.md) have passed.
 
-Enrollwright signs in to one domain controller with a service account that may change only students. It can update, move, turn off and turn on accounts, and change their groups. It can’t create accounts in a real directory yet, because [first passwords](../SPEC.md#applying-a-plan) come in a later release.
+Enrollwright signs in to one domain controller with a service account that may change only students. It can update, move, turn off and turn on accounts, and change their groups. It can’t create accounts in a real directory yet, because [first passwords](SPEC.md#applying-a-plan) come in a later release.
 
 ## What you need
 
@@ -58,7 +58,7 @@ Run this as the user that Enrollwright runs as. It asks for the password without
 enrollwright secrets set active-directory-password
 ```
 
-See [Credentials](../SPEC.md#credentials) for how it is protected.
+See [Credentials](SPEC.md#credentials) for how it is protected.
 
 ## 4. Fill in the settings
 
@@ -81,7 +81,7 @@ enrollwright target check active_directory --config enrollwright.yaml
 enrollwright preview --config enrollwright.yaml --details
 ```
 
-The first command connects and counts what it can see. It changes nothing, and can’t tell whether the rights to change accounts are there. Once some previews look right, [turn the target on](../SPEC.md#applying-a-plan).
+The first command signs in and asks AD what the service account may do. It names each right that is missing, and changes nothing. AD doesn’t say whether the rights to delete a user and to reset a password are there, so those are always `not confirmed`: compare them with the table above. Once some previews look right, [turn the target on](SPEC.md#applying-a-plan).
 
 ## Good to know
 

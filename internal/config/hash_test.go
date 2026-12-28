@@ -22,6 +22,7 @@ username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: '/Students/{{ .School }}', managed_ous: [/Students]}
 password: {force_change_from_grade: 3}
+google: {customer_id: C0test}
 `
 
 func hashOf(t *testing.T, text string) string {
@@ -46,6 +47,7 @@ func TestHash(t *testing.T) {
 		{"America/Detroit", "America/Chicago"},
 		{"force_change_from_grade: 3", "force_change_from_grade: 4"},
 		{"file: a.csv", "file: b.csv"},
+		{"C0test", "C0other"},
 		{"[/Students]", "[/Students, /Other]"},
 		{"s{{ .StudentNumber }}", "t{{ .StudentNumber }}"},
 		{"targets: [google]", "targets: [google]\nlimits: {max_disable_percent: 3}"},
