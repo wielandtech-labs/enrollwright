@@ -38,18 +38,29 @@ func input(t *testing.T, n int) Input {
 	return in
 }
 
+// step returns a change with everything that its kind needs. The placement is
+// used only by the kinds that set one.
 func step(target config.Target, kind core.ChangeKind, i int, placement string) plan.Step {
 	c := core.Change{Kind: kind, StudentNumber: number(i), TargetID: "id-" + number(i)}
-	if kind == core.ChangeCreate {
-		c.TargetID = ""
-	}
-	if kind == core.ChangeCreateOU {
+	switch kind {
+	case core.ChangeCreateOU:
 		c.TargetID, c.StudentNumber = "", ""
-	}
-	if placement != "" {
-		if kind == core.ChangeCreate || kind == core.ChangeCreateOU || kind == core.ChangeMove {
-			c.After = map[string]string{core.KeyPlacement: placement}
+		c.After = map[string]string{core.KeyPlacement: placement}
+	case core.ChangeCreate:
+		c.TargetID = ""
+		c.After = map[string]string{
+			core.KeyStudentNumber: number(i), core.KeyUsername: "user" + number(i), core.KeyEnabled: "true", core.KeyPlacement: placement,
 		}
+	case core.ChangeMove:
+		c.After = map[string]string{core.KeyPlacement: placement}
+	case core.ChangeAddGroup:
+		c.After = map[string]string{core.KeyGroup: "new"}
+	case core.ChangeRemoveGroup:
+		c.Before = map[string]string{core.KeyGroup: "old"}
+	case core.ChangeEnable:
+		c.After = map[string]string{core.KeyEnabled: "true"}
+	case core.ChangeDisable:
+		c.After = map[string]string{core.KeyEnabled: "false"}
 	}
 	return plan.Step{Target: target, Change: c}
 }
@@ -113,11 +124,11 @@ func TestPlanLimits(t *testing.T) {
 	} {
 		in := input(t, tt.active)
 		in.MaxDisablePercent = tt.percent
-		first, placement := 0, ""
+		first := 0
 		if tt.kind == core.ChangeCreate {
-			first, placement = 50_000, "/Students/300"
+			first = 50_000
 		}
-		in.add(google, tt.kind, first, tt.count, placement)
+		in.add(google, tt.kind, first, tt.count, "/Students/300")
 		c := check(t, in)
 		if c.NeedsApproval() != tt.trips || len(c.Trips()) > 1 {
 			t.Errorf("%s %d of %d at %v%%: trips %v, want %v", tt.kind, tt.count, tt.active, tt.percent, c.Trips(), tt.trips)
@@ -391,34 +402,111 @@ func TestDuplicateAccounts(t *testing.T) {
 	}
 }
 
-// Otherwise an update could turn accounts off without counting as a disable.
-func TestChangesThatDoMoreThanTheirKind(t *testing.T) {
+var everyKind = []core.ChangeKind{
+	core.ChangeCreateOU, core.ChangeCreate, core.ChangeUpdate, core.ChangeMove, core.ChangeAddGroup,
+	core.ChangeRemoveGroup, core.ChangeSetPassword, core.ChangeEnable, core.ChangeDisable,
+}
+
+// checkEdited checks a plan of one change, after an edit.
+func checkEdited(t *testing.T, kind core.ChangeKind, edit func(*core.Change)) error {
+	t.Helper()
+	in := input(t, 1)
+	first := 0
+	if kind == core.ChangeCreate {
+		first = 1
+	}
+	in.add(google, kind, first, 1, "/Students/300")
+	c := &in.Plan.Steps[0].Change
+	if c.After == nil {
+		c.After = map[string]string{}
+	}
+	edit(c)
+	_, err := Check(in)
+	return err
+}
+
+// Otherwise an update could turn accounts off without counting as a disable, or
+// give an account to another student.
+func TestValuesThatEachKindMaySet(t *testing.T) {
+	own := map[core.ChangeKind][]string{
+		core.ChangeCreateOU:    {core.KeyPlacement},
+		core.ChangeCreate:      {core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement, core.KeyEmail, "field.first_name", "field.office"},
+		core.ChangeUpdate:      {core.KeyEmail, "field.first_name", "field.office"},
+		core.ChangeMove:        {core.KeyPlacement},
+		core.ChangeAddGroup:    {core.KeyGroup},
+		core.ChangeRemoveGroup: {},
+		core.ChangeSetPassword: {},
+		core.ChangeEnable:      {core.KeyEnabled},
+		core.ChangeDisable:     {core.KeyEnabled},
+	}
+	good := map[string]string{core.KeyStudentNumber: number(1), core.KeyPlacement: "/Students/300"}
+	for _, kind := range everyKind {
+		for _, key := range []string{
+			core.KeyStudentNumber, core.KeyUsername, core.KeyEmail, core.KeyEnabled, core.KeyPlacement, core.KeyGroup,
+			"field.first_name", "field.office", "field.is_admin", "field.", "first_name", "aliases", "privileged", "",
+		} {
+			err := checkEdited(t, kind, func(c *core.Change) {
+				if c.After[key] == "" {
+					c.After[key] = good[key]
+				}
+				if c.After[key] == "" {
+					c.After[key] = "secret value"
+				}
+			})
+			if want := slices.Contains(own[kind], key); (err == nil) != want {
+				t.Errorf("%s that sets %q: %v, want it allowed: %v", kind, key, err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "secret value") {
+				t.Errorf("%s: the error repeats the value: %v", kind, err)
+			}
+		}
+	}
+}
+
+func TestValuesThatAreWrong(t *testing.T) {
+	set := func(key, value string) func(*core.Change) {
+		return func(c *core.Change) { c.After[key] = value }
+	}
 	for _, tt := range []struct {
-		kind       core.ChangeKind
-		key, value string
-		ok         bool
+		name string
+		kind core.ChangeKind
+		edit func(*core.Change)
+		ok   bool
 	}{
-		{core.ChangeUpdate, core.KeyEnabled, "false", false},
-		{core.ChangeEnable, core.KeyEnabled, "false", false},
-		{core.ChangeDisable, core.KeyEnabled, "true", false},
-		{core.ChangeEnable, core.KeyEnabled, "true", true},
-		{core.ChangeDisable, core.KeyEnabled, "false", true},
-		{core.ChangeUpdate, core.KeyPlacement, "/Staff", false},
-		{core.ChangeDisable, core.KeyPlacement, "/Staff", false},
-		{core.ChangeMove, core.KeyPlacement, "/Students", true},
-		// A new account can be on or off.
-		{core.ChangeCreate, core.KeyEnabled, "true", true},
-		{core.ChangeCreate, core.KeyEnabled, "false", true},
-		{core.ChangeCreate, core.KeyEnabled, "", false},
-		{core.ChangeEnable, core.KeyEnabled, "", false},
-		{core.ChangeDisable, core.KeyEnabled, "False", false},
-		{core.ChangeMove, core.KeyEnabled, "true", false},
+		{"create, off", core.ChangeCreate, set(core.KeyEnabled, "false"), true},
+		{"create, no status", core.ChangeCreate, set(core.KeyEnabled, ""), false},
+		{"create, odd status", core.ChangeCreate, set(core.KeyEnabled, "True"), false},
+		{"create, no username", core.ChangeCreate, set(core.KeyUsername, ""), false},
+		{"create, no OU", core.ChangeCreate, set(core.KeyPlacement, ""), false},
+		{"create, no student number", core.ChangeCreate, func(c *core.Change) { delete(c.After, core.KeyStudentNumber) }, false},
+		{"create for another student", core.ChangeCreate, set(core.KeyStudentNumber, number(0)), false},
+		{"create of an account that exists", core.ChangeCreate, func(c *core.Change) { c.TargetID = "id-" + number(0) }, false},
+		{"enable that disables", core.ChangeEnable, set(core.KeyEnabled, "false"), false},
+		{"enable without a status", core.ChangeEnable, func(c *core.Change) { c.After = nil }, false},
+		{"disable that enables", core.ChangeDisable, set(core.KeyEnabled, "true"), false},
+		{"disable, odd status", core.ChangeDisable, set(core.KeyEnabled, "False"), false},
+		{"move to nowhere", core.ChangeMove, set(core.KeyPlacement, ""), false},
+		{"add to no group", core.ChangeAddGroup, set(core.KeyGroup, ""), false},
+		{"remove from no group", core.ChangeRemoveGroup, func(c *core.Change) { c.Before = nil }, false},
+		{"update that clears a field", core.ChangeUpdate, set("field.office", ""), true},
+		{"OU for a student", core.ChangeCreateOU, func(c *core.Change) { c.StudentNumber = number(0) }, false},
+		{"OU for an account", core.ChangeCreateOU, func(c *core.Change) { c.TargetID = "id-" + number(0) }, false},
 	} {
-		in := input(t, 1)
-		in.add(google, tt.kind, 0, 1, "")
-		in.Plan.Steps[0].Change.After = map[string]string{tt.key: tt.value}
-		if _, err := Check(in); (err == nil) != tt.ok {
-			t.Errorf("%s with %s=%s: %v", tt.kind, tt.key, tt.value, err)
+		if err := checkEdited(t, tt.kind, tt.edit); (err == nil) != tt.ok {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+	}
+}
+
+func TestPasswordsOnlyWhereTheyBelong(t *testing.T) {
+	const password = "correct-horse-42"
+	for _, kind := range everyKind {
+		err := checkEdited(t, kind, func(c *core.Change) { c.Password = core.NewSecret(password) })
+		if want := kind == core.ChangeCreate || kind == core.ChangeSetPassword; (err == nil) != want {
+			t.Errorf("%s with a password: %v, want it allowed: %v", kind, err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), password) {
+			t.Errorf("%s: the error has the password in it", kind)
 		}
 	}
 }
@@ -468,15 +556,14 @@ func TestCheckAgainBeforeApplying(t *testing.T) {
 // values that the planner gives it.
 func TestPlannedChangesAreAllowed(t *testing.T) {
 	in := input(t, 4)
-	kinds := []core.ChangeKind{
-		core.ChangeCreateOU, core.ChangeCreate, core.ChangeUpdate, core.ChangeMove, core.ChangeAddGroup,
-		core.ChangeRemoveGroup, core.ChangeSetPassword, core.ChangeEnable, core.ChangeDisable,
-	}
 	accounts := in.Existing[google].Accounts[1:] // student 0 has no account yet
 	accounts[0].Groups = []string{"old"}
 	accounts[1].Enabled = false
+	for i := range accounts {
+		accounts[i].Username = "user" + accounts[i].StudentNumber
+	}
 	in.Existing[google] = plan.Existing{
-		Accounts: accounts, OUs: []string{"/Students", "/Students/300"}, Capabilities: core.Capabilities{Changes: kinds},
+		Accounts: accounts, OUs: []string{"/Students", "/Students/300"}, Capabilities: core.Capabilities{Changes: everyKind},
 	}
 	compare := plan.Input{
 		Targets: []config.Target{google}, Existing: in.Existing, Students: in.Students, Groups: []string{"old"},
@@ -484,7 +571,8 @@ func TestPlannedChangesAreAllowed(t *testing.T) {
 	}
 	for i := range 4 {
 		compare.Desired = append(compare.Desired, core.DesiredAccount{
-			Target: string(google), StudentNumber: number(i), Email: number(i) + "@students.example.org",
+			Target: string(google), StudentNumber: number(i), Username: "user" + number(i), Email: number(i) + "@students.example.org",
+			Fields:  map[string]string{core.FieldFirstName: "Alex", core.FieldOffice: "300"},
 			Enabled: i != 3, Placement: "/Students/400", Groups: []string{"new"},
 		})
 	}
@@ -492,7 +580,7 @@ func TestPlannedChangesAreAllowed(t *testing.T) {
 	if in.Plan, err = plan.Make(compare); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range kinds {
+	for _, kind := range everyKind {
 		if !slices.ContainsFunc(in.Plan.Steps, func(s plan.Step) bool { return s.Change.Kind == kind }) {
 			t.Errorf("the plan has no %s, so the test shows nothing about it", kind)
 		}
