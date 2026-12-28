@@ -37,6 +37,12 @@ func TestSaveImportRoundTrip(t *testing.T) {
 	changed := student("1003")
 	changed.Grade = mustGrade("10")
 	second := saveTestImport(t, s, changed)
+	if got, err := s.Import(t.Context(), first.ID); err != nil || got != first {
+		t.Errorf("Import = %+v, %v, want %+v", got, err, first)
+	}
+	if _, err := s.Import(t.Context(), second.ID+1); err == nil {
+		t.Error("an unknown import gave no error")
+	}
 
 	got, err := s.Students(t.Context())
 	if err != nil {

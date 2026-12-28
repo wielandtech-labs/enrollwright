@@ -123,6 +123,34 @@ func TestRenderStudentFailures(t *testing.T) {
 	}
 }
 
+func TestRenderStudentChecksResultsAsARunDoes(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "google", "email: '{{ .Username }}@{{ .School }}'")
+	settings.Username.Templates = []string{"{{ .First | slug }}{{ .Last | slug }}"}
+	settings.Groups[0].Name = "{{ .School }} "
+	r, byKey := mustRenderStudent(t, StudentInput{Settings: settings, Student: pupil("1", "Maximiliana", "Featherstonehaugh"), SchoolYearEnd: 2027})
+	if want := "maximilianafeatherst"; r.Username != want || byKey["username.templates[0]"].Value != want {
+		t.Errorf("username = %q, want it cut to %q", r.Username, want)
+	}
+	for _, key := range []string{"email", "groups[0].name"} {
+		if byKey[key].Err == nil {
+			t.Errorf("%s = %+v, want an error", key, byKey[key])
+		}
+	}
+}
+
+func TestRenderStudentWithADAndEntra(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "active_directory, entra", "")
+	s := pupil("1", "Alex", "Smith")
+	s.School = "A/B"
+	if accounts := mustAccounts(t, accountInput(settings, s)).Accounts; len(accounts) != 1 || accounts[0].Target != "active_directory" {
+		t.Fatalf("a run gives %+v, want one account in AD", accounts)
+	}
+	r, byKey := mustRenderStudent(t, StudentInput{Settings: settings, Student: s, SchoolYearEnd: 2027})
+	if ou := byKey["placement.ou"]; !r.Complete() || ou.Value != "/Students/A/B/Grade 9" || !strings.Contains(ou.Note, "entra") {
+		t.Errorf("placement.ou = %+v, complete %v", ou, r.Complete())
+	}
+}
+
 func TestRenderStudentNeverShowsThePassword(t *testing.T) {
 	const more = "password: {initial: 'Hunter-{{ .StudentNumber }}-{{ .School | replace \"3\" \"x\" }}{{ .Username }}'}"
 	settings := district(t, "grade", gradeOU, "google", more)
@@ -151,6 +179,21 @@ func TestRenderStudentGraduationYear(t *testing.T) {
 	settings.Username.Templates = []string{"{{ .StudentNumber }}"}
 	if r, _ := mustRenderStudent(t, StudentInput{Settings: settings, Student: s}); r.Username != "1" {
 		t.Errorf("username = %q, though no template needs the year", r.Username)
+	}
+	// A saved username means only the username templates lack the year.
+	named := district(t, "grade", gradeOU, "google", "")
+	r, byKey := mustRenderStudent(t, StudentInput{Settings: named, Student: s, SavedUsernames: []string{"30asmith"}})
+	if !r.Complete() || byKey["username.templates[0]"].Err == nil {
+		t.Errorf("with a saved username: %+v", r)
+	}
+	cohort := district(t, "cohort", "/Students/{{ .GradYear }}", "google", "")
+	if _, err := RenderStudent(StudentInput{Settings: cohort, Student: s, SavedUsernames: []string{"a"}}); !errors.Is(err, ErrSchoolYearUnknown) {
+		t.Errorf("an OU with .GradYear gave the error %v, want ErrSchoolYearUnknown", err)
+	}
+	grouped := district(t, "grade", gradeOU, "google", "")
+	grouped.Groups[0].Name = "class-{{ .GradYear }}"
+	if _, err := RenderStudent(StudentInput{Settings: grouped, Student: s, SavedUsernames: []string{"a"}}); !errors.Is(err, ErrSchoolYearUnknown) {
+		t.Errorf("a group with .GradYear gave the error %v, want ErrSchoolYearUnknown", err)
 	}
 	for _, more := range []string{
 		"fields: {title: '{{ .GradYear }}'}", "password: {initial: '{{ .GradYear }}{{ .StudentNumber }}'}",

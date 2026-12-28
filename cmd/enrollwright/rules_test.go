@@ -59,16 +59,20 @@ func TestRulesTest(t *testing.T) {
 	december := time.Date(2026, time.December, 28, 12, 0, 0, 0, time.UTC)
 
 	saveStudents(t, "empty.db", december)
-	saveStudents(t, "e.db", december.AddDate(0, 0, -1), student("9", "Gone", "Away", core.StatusActive))
+	// April is in the school year before, so the same grade gives another year.
+	saveStudents(t, "e.db", december.AddDate(0, -8, 0), student("9", "Gone", "Away", core.StatusActive))
+	saveStudents(t, "e.db", december.AddDate(0, -5, 0), student("5", "Summer", "Uncertain", core.StatusActive))
 	saveStudents(t, "e.db", december, alex, student("2", "明", "李", core.StatusActive),
 		student("3", "Riley", "Stone", core.StatusInactive), student("4", "Theo", "Marsh", core.StatusPreEnrolled))
-	saveStudents(t, "summer.db", december.AddDate(0, -5, 0), alex)
+	saveStudents(t, "summer.db", december.AddDate(0, -5, 0), alex, student("2", "Mei", "Li", core.StatusActive))
 
 	db, err := store.OpenExisting(context.Background(), "summer.db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.ReserveUsernames(t.Context(), []store.Reservation{
+		{Username: "wrong", StudentNumber: "2", First: "Mei", Last: "Li", ReservedAt: december},
+		{Username: "several", StudentNumber: "2", First: "Mei", Last: "Li", ReservedAt: december},
 		{Username: "30asmith2", StudentNumber: "001002", First: "Alex", Last: "Smith", ReservedAt: december},
 	}); err != nil {
 		t.Fatal(err)
@@ -100,12 +104,18 @@ It has not been checked against other accounts.
 		{"--student-number 3 --db e.db", 0, "the student is inactive", ""},
 		{"--student-number 4 --db e.db", 0, "pre-enrolled, so a run would not create an account yet", ""},
 		{"--student-number 9 --db e.db", 0, "not in the latest import", ""},
+		{"--student-number 9 --db e.db", 0, "username.templates[0]  29gaway\n", ""},
 		{"--student-number 1002 --db e.db", 2, "", `no imported student has the number "1002". Include any zeros`},
 		{"--student-number 001002 --db empty.db", 2, "", "no students have been imported"},
 		{"--student-number 001002 --db missing.db", 1, "", "open the database"},
-		{"--student-number 001002 --db summer.db", 2, "", "add --school-year"},
+		{"--student-number 001002 --db summer.db", 0, "FAILED: the student has no value for .GradYear", ""},
+		{"--student-number 5 --db e.db", 2, "", "add --school-year"},
+		{"--student-number 5 --db e.db --school-year 2027", 0, "30suncertain", ""},
+		{"--student-number 2 --db summer.db --school-year 2027", 2, "several saved usernames", ""},
 		{"--student-number 001002 --db summer.db --school-year 2027", 0, "saved username, 30asmith2", ""},
 		{"--student-number 001002 --db summer.db --school-year 27", 2, "", "four-digit year"},
+		{"--student-number 001002 --db e.db --school-year 0", 2, "", "four-digit year"},
+		{"--student-number 001002 --db e.db --school-year 20270", 2, "", "four-digit year"},
 		{"--db e.db", 2, "", rulesUsage},
 		{"--student-number 001002 extra", 2, "", rulesUsage},
 	} {

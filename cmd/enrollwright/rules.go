@@ -32,8 +32,9 @@ not escaped here.
   --config PATH        The settings file
   --student-number N   The student, with any zeros at the start
   --db PATH            The database (default "` + defaultDatabase + `" in the current folder)
-  --school-year YEAR   The year the import's school year ends in, such as 2027.
-                       Needed only if the import's date does not show it
+  --school-year YEAR   The year in which the school year of the student's last
+                       import ends, such as 2027. Needed only if the date of
+                       that import does not show it
 `
 
 // errStudentUnknown means the database has no such student.
@@ -61,7 +62,9 @@ func runRules(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	if *schoolYear != 0 && (*schoolYear < 1000 || *schoolYear > 9999) {
+	yearGiven := false
+	flags.Visit(func(f *flag.Flag) { yearGiven = yearGiven || f.Name == "school-year" })
+	if yearGiven && (*schoolYear < 1000 || *schoolYear > 9999) {
 		_, _ = fmt.Fprintln(stderr, "enrollwright: --school-year must be a four-digit year, such as 2027")
 		return 2
 	}
@@ -122,8 +125,13 @@ func testRules(ctx context.Context, settingsPath, database, number string, schoo
 		}
 	}
 	if schoolYear == 0 {
-		// The grade is as old as the import, so today's date could be wrong.
-		schoolYear, _ = rules.SchoolYearEnd(latest.ImportedAt, settings)
+		// The grade is as old as the last import that had the student, so
+		// today's date, or that of a later import, could give a wrong year.
+		imp, err := db.Import(ctx, student.LastImportID)
+		if err != nil {
+			return "", false, err
+		}
+		schoolYear, _ = rules.SchoolYearEnd(imp.ImportedAt, settings)
 	}
 	result, err := rules.RenderStudent(rules.StudentInput{
 		Settings: settings, Student: student.Student, SchoolYearEnd: schoolYear, SavedUsernames: saved,

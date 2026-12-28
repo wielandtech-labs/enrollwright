@@ -353,10 +353,10 @@ During that time a run stops with an error if it needs a year it can't work out,
 `enrollwright rules test --config PATH --student-number N [--db PATH]` shows what each template gives for one imported student, or why it fails. It only reads the settings and the database, and saves nothing.
 
 - `.Username` is the student's saved username, or else the result of the first username template that works. The command reads no accounts, so it can't tell whether a username is taken or which of several saved ones is right. An existing account also keeps its email, whatever the template gives.
-- The results pass the same checks as in a run. The OU is shown as a plain path, but fails if any target can't have it.
+- The results pass the same checks as in a run. The OU is shown as a plain path, but fails if a target can't have it. With both AD and Entra, a problem in Entra is only a note, because new students get no account there.
 - The password is always `[redacted]`. A password template is still tried, so that a failure shows.
 - Students who are inactive, pre-enrolled or missing from the latest import are shown with a note.
-- The [graduation year](#graduation-year) follows the date of the latest import, because the grades are from then. If that date does not settle the school year, add `--school-year 2027`, the year it ends in.
+- The [graduation year](#graduation-year) follows the date of the last import that had the student, because the grade is from then. If that date does not settle the school year, add `--school-year 2027`, the year it ends in. It is not needed for a student with a saved username, unless a template other than the username ones uses `.GradYear`.
 - The output can contain the student's name, for example in the email. It goes only to the screen.
 
 The exit code is 0 if the student gets a username and every other template works. It is 2 if not, or if the student is unknown, the school year is needed but not certain, or the settings or arguments are wrong. It is 1 for anything else.

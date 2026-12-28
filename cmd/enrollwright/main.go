@@ -17,7 +17,8 @@ Commands:
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
   import --config PATH         Read the SIS export and save its students
-  rules test --config PATH     Show what the templates give for one student
+  rules test --config PATH --student-number N
+                               Show what the templates give for one student
   secrets set NAME             Store a credential for a directory
   secrets list                 Print the names of the stored credentials
   secrets delete NAME          Remove a stored credential

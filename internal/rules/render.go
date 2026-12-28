@@ -85,9 +85,14 @@ func RenderStudent(in StudentInput) (StudentResult, error) {
 		student.GradYear = year
 	} else {
 		const field = "GradYear"
-		all := slices.Concat(usernames, templates.Groups, slices.Collect(maps.Values(templates.Fields)), []*tmpl.Template{templates.Email})
+		all := slices.Concat(templates.Groups, slices.Collect(maps.Values(templates.Fields)), []*tmpl.Template{templates.Email})
 		if password != nil {
 			all = append(all, password)
+		}
+		if len(in.SavedUsernames) == 0 {
+			// With a saved username, a run doesn't need these. They are still
+			// listed, and say what is missing.
+			all = append(all, usernames...)
 		}
 		if templates.OU.Uses(field) || slices.ContainsFunc(all, func(t *tmpl.Template) bool { return t.Uses(field) }) {
 			return StudentResult{}, err
@@ -129,8 +134,8 @@ func RenderStudent(in StudentInput) (StudentResult, error) {
 		add("password.initial", secret.String(), "", err)
 	}
 
-	ou, err := renderOU(templates.OU, data, in.Settings.Targets)
-	add("placement.ou", ou, "", err)
+	ou, note, err := renderOU(templates.OU, data, in.Settings.Targets)
+	add("placement.ou", ou, note, err)
 
 	for i, t := range templates.Groups {
 		name, err := renderChecked(t, data, checkText)
@@ -152,20 +157,26 @@ func RenderStudent(in StudentInput) (StudentResult, error) {
 }
 
 // renderOU returns the path without escaping, but fails if a target can't have
-// such an OU.
-func renderOU(t *tmpl.PathTemplate, data tmpl.Data, targets []config.Target) (string, error) {
+// such an OU. If the district writes to both AD and Entra, a new student gets no
+// account in Entra, so a problem there is only a note.
+func renderOU(t *tmpl.PathTemplate, data tmpl.Data, targets []config.Target) (ou, note string, err error) {
 	names, err := t.Render(data)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var problems []string
 	for _, target := range targets {
-		if _, err := Placement(target, names); err != nil {
+		_, err := Placement(target, names)
+		switch {
+		case err == nil:
+		case target == config.TargetEntra && slices.Contains(targets, config.TargetAD):
+			note = fmt.Sprintf("a student with an account in %s would be held back there: %v", target, err)
+		default:
 			problems = append(problems, fmt.Sprintf("in %s: %v", target, err))
 		}
 	}
 	if len(problems) > 0 {
-		return "", errors.New(strings.Join(problems, "; "))
+		return "", "", errors.New(strings.Join(problems, "; "))
 	}
-	return "/" + strings.Join(names, "/"), nil
+	return "/" + strings.Join(names, "/"), note, nil
 }
