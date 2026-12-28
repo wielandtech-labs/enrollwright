@@ -3,9 +3,11 @@
 package preview
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -42,9 +44,9 @@ type Preview struct {
 	// Waiting holds the students with an account that is due to be disabled
 	// later, in student number order.
 	Waiting []Waiting
-	// Missing holds the numbers of students who were active, but are not in the
-	// last import. Nothing changes for them.
-	Missing []string
+	// Missing holds the students who were active, but are not in the last import.
+	// Nothing changes for them yet.
+	Missing []Missing
 
 	// TargetNames holds the name that each connector gives its target.
 	TargetNames map[config.Target]string
@@ -61,6 +63,12 @@ type Waiting struct {
 	StudentNumber string
 	Due           time.Time // zero if there is no exit date to count from
 	Reason        string
+}
+
+// Missing is a student who is not in the last import.
+type Missing struct {
+	StudentNumber string
+	Imports       int // how many count toward lifecycle.missing_imports_before_inactive
 }
 
 // Make works out a preview. It fails with ErrNoStudents before the first import,
@@ -108,15 +116,19 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: in.SchoolYearEnd,
 		SavedUsernames: usernames, Accounts: accounts,
 	}
+	records, err := history(ctx, in, saved)
+	if err != nil {
+		return nil, err
+	}
 	var everyone []core.Student
-	var numbers, later []string
+	var numbers, later, createOff []string
 	var waiting []Waiting
 	reasons := map[string]string{}
 	mustChange := map[config.Target][]string{}
-	for _, s := range saved {
+	for i, s := range saved {
 		everyone, numbers = append(everyone, s.Student), append(numbers, s.StudentNumber)
 		p.students[s.StudentNumber] = s.Student
-		d := lifecycle.Decide(s.Student, s.LastImportID != latest.ID, in.Settings, in.Today)
+		d := lifecycle.Decide(records[i], in.Settings, in.Today)
 		switch d.State {
 		case lifecycle.StateOn:
 			want.Enable = append(want.Enable, s.Student)
@@ -132,7 +144,9 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			later = append(later, s.StudentNumber)
 			waiting = append(waiting, Waiting{s.StudentNumber, d.Due, d.Reason})
 		case lifecycle.StateMissing:
-			p.Missing = append(p.Missing, s.StudentNumber)
+			p.Missing = append(p.Missing, Missing{s.StudentNumber, d.Missed})
+		case lifecycle.StateCreateOff:
+			want.CreateOff, createOff = append(want.CreateOff, s.Student), append(createOff, s.StudentNumber)
 		case lifecycle.StateNone:
 		}
 	}
@@ -158,12 +172,18 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		return nil, err
 	}
 	groups = append(groups, earlier...)
+	neverOn, returning, err := p.turnedOff(ctx, in, existing)
+	if err != nil {
+		return nil, err
+	}
 	check := func(result rules.AccountResult) (guard.Checked, error) {
-		// Enable and SetPassword stay empty until returning students get a new
-		// password, so an account that is off is only reported.
+		// An account that was never on gets a fresh password when it is turned on,
+		// because the one from its creation may be erased and was never printed.
+		// Accounts that were on before are only reported.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
 			Students: numbers, Groups: groups, Reasons: reasons, MustChange: mustChange,
+			Enable: neverOn, SetPassword: neverOn, Returning: returning, CreateOff: createOff,
 		})
 		if err != nil {
 			return guard.Checked{}, err
@@ -179,7 +199,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 
 	// Plan the later disables on their own, to find the accounts that would
 	// really be disabled. The rest are off already or must not be touched.
-	want.Enable, want.Disable = nil, later
+	want.Enable, want.CreateOff, want.Disable = nil, nil, later
 	if desired, err = rules.DesiredAccounts(want); err != nil {
 		return nil, err
 	}
@@ -193,6 +213,69 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	p.Waiting = slices.DeleteFunc(waiting, func(w Waiting) bool { return !disabled[w.StudentNumber] })
 	return p, nil
+}
+
+// history returns what is known about each saved student, in the same order.
+func history(ctx context.Context, in Input, saved []store.SavedStudent) ([]lifecycle.Record, error) {
+	holds, err := in.Students.Holds(ctx, lifecycle.Day(in.Today.In(in.Settings.District.Timezone)))
+	if err != nil {
+		return nil, err
+	}
+	until := make(map[string]time.Time, len(holds))
+	for _, h := range holds {
+		until[h.StudentNumber] = h.Until
+	}
+	oldest := int64(math.MaxInt64)
+	for _, s := range saved {
+		oldest = min(oldest, s.LastImportID)
+	}
+	newer, err := in.Students.ImportsAfter(ctx, oldest)
+	if err != nil {
+		return nil, err
+	}
+	imports := make([]lifecycle.Import, len(newer))
+	for i, imp := range newer {
+		imports[i] = lifecycle.Import{At: imp.ImportedAt, FileHash: imp.FileHash}
+	}
+	records := make([]lifecycle.Record, len(saved))
+	for i, s := range saved {
+		missed, _ := slices.BinarySearchFunc(newer, s.LastImportID+1, func(imp store.Import, id int64) int { return cmp.Compare(imp.ID, id) })
+		records[i] = lifecycle.Record{
+			Student: s.Student, InactiveSince: s.InactiveSince, Missed: imports[missed:], HeldUntil: until[s.StudentNumber],
+		}
+	}
+	return records, nil
+}
+
+// turnedOff returns the students whose account Enrollwright created turned off and
+// never turned on, and those whose account it turned off, for each target. Accounts
+// that are on are left out.
+func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.Target]plan.Existing) (neverOn, returning map[config.Target][]string, err error) {
+	off, err := in.Students.TurnedOff(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	type account struct{ connector, id, number string }
+	created := make(map[account]bool, len(off))
+	for _, a := range off {
+		created[account{a.Connector, a.TargetID, a.StudentNumber}] = a.Created
+	}
+	neverOn, returning = map[config.Target][]string{}, map[config.Target][]string{}
+	for target, e := range existing {
+		for _, a := range e.Accounts {
+			if a.Enabled {
+				continue // a person turned it on, so its password is in use
+			}
+			isNew, ours := created[account{p.TargetNames[target], a.TargetID, a.StudentNumber}]
+			switch {
+			case isNew:
+				neverOn[target] = append(neverOn[target], a.StudentNumber)
+			case ours:
+				returning[target] = append(returning[target], a.StudentNumber)
+			}
+		}
+	}
+	return neverOn, returning, nil
 }
 
 // read lists what every target holds now.

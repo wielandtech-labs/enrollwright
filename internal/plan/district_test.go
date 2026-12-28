@@ -348,7 +348,10 @@ func TestReturningStudent(t *testing.T) {
 		students[0].Status = status
 		in, usernames := s.input(t, students, day)
 		if i == 2 {
-			in.SetPassword = []string{students[0].StudentNumber}
+			in.SetPassword = map[config.Target][]string{}
+			for _, target := range in.Targets {
+				in.SetPassword[target] = []string{students[0].StudentNumber}
+			}
 		}
 		p := mustMake(t, in)
 		if i > 0 {

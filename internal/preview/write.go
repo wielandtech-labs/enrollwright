@@ -67,7 +67,7 @@ func (r Report) WriteCSV(w io.Writer) error {
 		}
 	}
 	for _, s := range r.Missing {
-		if err := write("missing", "", s, "", "", missingReason); err != nil {
+		if err := write("missing", "", s.Student, "", s.count(), missingReason); err != nil {
 			return err
 		}
 	}
@@ -102,6 +102,8 @@ func orBlank(value string) string {
 	}
 	return value
 }
+
+func (m MissReport) count() string { return fmt.Sprintf("missed imports: %d", m.Imports) }
 
 func (w WaitReport) when() string {
 	if w.Due == "" {
@@ -153,7 +155,7 @@ func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 		line("\nStudents whose accounts are due to be disabled later: %d", n)
 	}
 	if len(r.Missing) > 0 {
-		line("\nActive students who are not in the last import: %d. Their accounts stay as they are.", len(r.Missing))
+		line("\nActive students who are not in the last import: %d. Their accounts stay as they are for now.", len(r.Missing))
 	}
 
 	if details {
@@ -233,9 +235,9 @@ func (r Report) writeDetails(b *strings.Builder) {
 		t.flush()
 	}
 	if len(r.Missing) > 0 {
-		t := section("Not in the last import", append(who("STUDENT", "NAME"), "SCHOOL"))
+		t := section("Not in the last import", append(who("STUDENT", "NAME"), "SCHOOL", "MISSED IMPORTS"))
 		for _, s := range r.Missing {
-			t.row(append(who(s.Number, s.Name), s.School)...)
+			t.row(append(who(s.Number, s.Name), s.School, strconv.Itoa(s.Imports))...)
 		}
 		t.flush()
 	}

@@ -129,11 +129,12 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	}
 
 	const days = "whole days, such as 0d or 60d, up to 9999d"
-	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive")
+	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive", "create_pre_enrolled")
 	optional(lifecycle, "inactive_disable_after", days, &out.Lifecycle.InactiveDisableAfter, parseDays)
 	optional(lifecycle, "graduate_disable_after", days, &out.Lifecycle.GraduateDisableAfter, parseDays)
 	optional(lifecycle, "missing_imports_before_inactive", "a whole number, 1 or more",
 		&out.Lifecycle.MissingImportsBeforeInactive, parseCount)
+	optional(lifecycle, "create_pre_enrolled", "true or false", &out.Lifecycle.CreatePreEnrolled, parseBool)
 
 	c.rollover(root, out)
 

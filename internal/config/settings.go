@@ -260,6 +260,7 @@ type Lifecycle struct {
 	InactiveDisableAfter         Days
 	GraduateDisableAfter         Days
 	MissingImportsBeforeInactive int // at least 1
+	CreatePreEnrolled            bool
 }
 
 // Days is a number of calendar days in the district's time zone. It is not a

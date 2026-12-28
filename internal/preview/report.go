@@ -54,7 +54,7 @@ type Report struct {
 	Changes     []ChangeReport `json:"changes"` // in the order they would be made
 	Review      []ReviewReport `json:"review"`
 	Waiting     []WaitReport   `json:"waiting"`
-	Missing     []Student      `json:"missing"` // active before, but not in the last import
+	Missing     []MissReport   `json:"missing"` // active before, but not in the last import
 	NamesHidden bool           `json:"names_hidden"`
 }
 
@@ -114,8 +114,14 @@ type ReviewReport struct {
 // WaitReport is a student whose accounts will be disabled later.
 type WaitReport struct {
 	Student
-	Due    string `json:"due"` // such as 2027-08-03; empty if there is no exit date
+	Due    string `json:"due"` // such as 2027-08-03; empty if there is no date to count from
 	Reason string `json:"reason"`
+}
+
+// MissReport is an active student who is not in the last import.
+type MissReport struct {
+	Student
+	Imports int `json:"missed_imports"` // how many count toward the setting
 }
 
 // kinds is every kind of change, in the order of a plan.
@@ -143,7 +149,7 @@ type Contents struct {
 	Review      []rules.ReviewItem
 	Limits      []LimitReport // not nil
 	Waiting     []Waiting
-	Missing     []string
+	Missing     []Missing
 }
 
 // Report prepares the preview for output. ShowNames puts in names, usernames and
@@ -167,7 +173,7 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 		Status: status(len(in.Limits), len(in.Steps)),
 		Import: ImportReport{in.Import.Source, in.Import.ImportedAt, in.Import.StudentCount, in.Import.ActiveCount},
 		Limits: in.Limits, Summary: []Count{}, Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
-		Missing: []Student{}, NamesHidden: !showNames,
+		Missing: []MissReport{}, NamesHidden: !showNames,
 	}
 	student := func(number string) Student {
 		s, known := in.Students[number]
@@ -242,8 +248,8 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 		}
 		r.Waiting = append(r.Waiting, line)
 	}
-	for _, number := range in.Missing {
-		r.Missing = append(r.Missing, student(number))
+	for _, m := range in.Missing {
+		r.Missing = append(r.Missing, MissReport{student(m.StudentNumber), m.Imports})
 	}
 	return r, nil
 }

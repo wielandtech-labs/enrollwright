@@ -145,13 +145,13 @@ func TestEachChange(t *testing.T) {
 		{"already disabled", func(e edit) { e.want.Enabled, e.have.Enabled = false, false }, nil, nil},
 		{"enable with a new password", func(e edit) {
 			e.have.Enabled = false
-			e.in.Enable, e.in.SetPassword = map[config.Target][]string{google: {"1"}}, []string{"1"}
+			e.in.Enable, e.in.SetPassword = map[config.Target][]string{google: {"1"}}, map[config.Target][]string{google: {"1"}}
 		}, []string{
 			"google set_password 1 >",
 			"google enable 1 enabled=false>enabled=true",
 		}, nil},
 		{"a password that must be changed", func(e edit) {
-			e.in.SetPassword = []string{"1"}
+			e.in.SetPassword = map[config.Target][]string{google: {"1"}}
 			e.in.MustChange = map[config.Target][]string{google: {"1"}}
 		}, []string{"google set_password 1 >must_change_password=true"}, nil},
 		{"must change, but gets no password", func(e edit) {
@@ -160,7 +160,7 @@ func TestEachChange(t *testing.T) {
 		{"turned off by someone else", func(e edit) { e.have.Enabled, e.want.Placement = false, "/Students/400" },
 			nil, []string{"1:account_disabled"}},
 		{"no password for an account that goes off", func(e edit) {
-			e.want.Enabled, e.in.SetPassword = false, []string{"1"}
+			e.want.Enabled, e.in.SetPassword = false, map[config.Target][]string{google: {"1"}}
 		}, []string{"google disable 1 enabled=true>enabled=false"}, nil},
 		{"admin", func(e edit) { e.have.Privileged, e.want.Placement = true, "/Students/400" },
 			nil, []string{"1:protected_account"}},
@@ -240,7 +240,7 @@ func TestOrder(t *testing.T) {
 	in.Desired[2].Fields[core.FieldFirstName] = "Sam"
 	in.Desired[2].Groups = []string{"students-400"}
 	in.Existing[google].Accounts[1].Enabled = false
-	in.Enable, in.SetPassword = map[config.Target][]string{google: {"2"}}, []string{"2"}
+	in.Enable, in.SetPassword = map[config.Target][]string{google: {"2"}}, map[config.Target][]string{google: {"2"}}
 
 	forAD := desired("9")
 	forAD.Target, forAD.Placement = string(ad), "OU=300,OU=Students"
@@ -556,6 +556,38 @@ func TestWrongInput(t *testing.T) {
 		edit(&in)
 		if p, err := Make(in); err == nil || len(p.Steps) > 0 {
 			t.Errorf("%s: got %d steps and error %v", name, len(p.Steps), err)
+		}
+	}
+}
+
+func TestCreateOff(t *testing.T) {
+	want := desired("1")
+	want.Enabled, want.Fields = false, nil
+	in := input([]core.DesiredAccount{want})
+	in.CreateOff = []string{"1"}
+	expect(t, mustMake(t, in), []string{
+		"google create 1 >email=u1@students.example.org enabled=false placement=/Students/300 student_number=1 username=u1",
+		"google add_group 1 >group=students-300",
+	}, nil)
+	// Never a disable, even if someone else made an account in the meantime.
+	in = input([]core.DesiredAccount{want}, matching("1"))
+	in.CreateOff = []string{"1"}
+	expect(t, mustMake(t, in), nil, nil)
+}
+
+func TestReturning(t *testing.T) {
+	off := matching("1")
+	off.Enabled = false
+	in := input([]core.DesiredAccount{desired("1")}, off)
+	for returning, text := range map[bool]string{true: "a person has to turn it on", false: "Enrollwright did not turn it off"} {
+		in.Returning = nil
+		if returning {
+			in.Returning = map[config.Target][]string{google: {"1"}}
+		}
+		p := mustMake(t, in)
+		expect(t, p, nil, []string{"1:account_disabled"})
+		if !strings.Contains(p.Review[0].Detail, text) {
+			t.Errorf("returning is %t: %q", returning, p.Review[0].Detail)
 		}
 	}
 }

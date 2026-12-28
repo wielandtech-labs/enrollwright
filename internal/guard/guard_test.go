@@ -613,7 +613,7 @@ func TestPlannedChangesAreAllowed(t *testing.T) {
 	}
 	compare := plan.Input{
 		Targets: []config.Target{google}, Existing: in.Existing, Students: in.Students, Groups: []string{"old"},
-		Enable: map[config.Target][]string{google: {number(2)}}, SetPassword: []string{number(2)},
+		Enable: map[config.Target][]string{google: {number(2)}}, SetPassword: map[config.Target][]string{google: {number(2)}},
 	}
 	for i := range 4 {
 		compare.Desired = append(compare.Desired, core.DesiredAccount{

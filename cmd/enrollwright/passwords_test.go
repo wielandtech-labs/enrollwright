@@ -187,3 +187,59 @@ func TestGuessablePasswordWarning(t *testing.T) {
 		}
 	})
 }
+
+// An account that was created turned off gets another password when it is turned
+// on. If only one target can be changed that day, the other gets the same one
+// later, and the first is left alone.
+func TestPasswordOfPreEnrolledStudent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSchool(t, "create_pre_enrolled: true")
+		ad := s.addAD()
+		sleepUntil(2027, time.March, 1)
+		const number = "000099"
+		s.rows[number] = "-1,Theo,,Marsh,9,300,,"
+		s.export()
+		s.plan(10, "create", "--create-db")
+		s.target(0, "enable", "google")
+		s.target(0, "enable", "active_directory")
+		s.applyPlan(0, "1")
+		sheet := func(name string) (password, works string) {
+			t.Helper()
+			out := filepath.Join(s.folder, name)
+			s.passwords(0, "--school", "300", "--out", out)
+			for _, m := range slip.FindAllStringSubmatch(readFile(t, out), -1) {
+				if m[1] == "s"+number {
+					return m[3], m[2]
+				}
+			}
+			return "", ""
+		}
+
+		// Later than the first password lasts.
+		sleepUntil(2027, time.March, 20)
+		s.rows[number] = "0,Theo,,Marsh,9,300,,"
+		s.rows["000098"] = active // so that there is something to print
+		s.export()
+		s.plan(10, "create", "--details")
+		s.wantOutput("set_password")
+		s.target(0, "disable", "active_directory")
+		s.applyPlan(12, "2")
+		password, works := sheet("one.html")
+		if works != "Google" || !signsIn(t, s.directory, "s"+number, password) || signsIn(t, ad, "s"+number, password) {
+			t.Fatalf("the password works in %q", works)
+		}
+		sleepUntil(2027, time.March, 23)
+		s.target(0, "enable", "active_directory")
+		before := readFile(t, s.directory)
+		s.plan(10, "create")
+		s.applyPlan(0, "3")
+		if readFile(t, s.directory) != before {
+			t.Error("the account that was on already was changed")
+		}
+		again, works := sheet("two.html")
+		if again != password || works != "school computers, Google" || !signsIn(t, ad, "s"+number, password) {
+			t.Errorf("the same password: %v, works in %q", again == password, works)
+		}
+		s.plan(0, "create")
+	})
+}
