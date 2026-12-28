@@ -13,6 +13,9 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
+  audit search                 Show who changed an account, when and why
+  audit verify                 Check that nobody edited the audit log
+  audit new-key --reason TEXT  Go on after the audit log's key was lost
   config init --sis powerschool --config PATH
                                Write a commented settings file to fill in (experimental)
   config check --config PATH   Check a settings file and print every problem
@@ -38,6 +41,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if len(args) > 0 && args[0] == "audit" {
+		return runAudit(args[1:], stdout, stderr)
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)

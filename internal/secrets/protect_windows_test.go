@@ -82,7 +82,7 @@ func TestFolderAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"", "before", "after", dataKeyName} {
+	for _, name := range []string{"", "before", "after", dataKeyName, auditKeyName} {
 		got := access(t, filepath.Join(folder, name))
 		if strings.Contains(got, ";;;BU)") {
 			t.Errorf("%q: ordinary users have access: %s", name, got)
