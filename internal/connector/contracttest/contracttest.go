@@ -61,6 +61,13 @@ type Target struct {
 	// checks of what was stored are skipped.
 	CheckPassword func(ctx context.Context, targetID string, password core.Secret) (bool, error)
 
+	// PasswordHidden says that the target can't show that a password changed. Then
+	// set_password may leave the version as it was.
+	PasswordHidden bool
+
+	// NewFields are fields that the target needs for a new account, besides Field.
+	NewFields map[string]string
+
 	// Protected lists accounts that already exist and must be refused, such as
 	// admins and accounts managed by another system. Without any, that test is
 	// skipped.
@@ -503,7 +510,7 @@ func (tg Target) expectOUs(ctx context.Context, want map[string]int) error {
 // create returns a change that makes the nth student's account.
 func (tg Target) create(n int) core.Change {
 	id := fmt.Sprintf("%s%04d", tg.Prefix, n)
-	return core.Change{
+	c := core.Change{
 		ID:            "create-" + id,
 		Kind:          core.ChangeCreate,
 		StudentNumber: id,
@@ -518,6 +525,10 @@ func (tg Target) create(n int) core.Change {
 		Password: core.NewSecret("Quiet-Maple-Lantern-41"),
 		Reason:   "contract test",
 	}
+	for name, value := range tg.NewFields {
+		c.After[core.FieldKey(name)] = value
+	}
+	return c
 }
 
 // start creates an account that a change of this kind would alter. Each kind
@@ -591,7 +602,7 @@ func (tg Target) applyAndExpect(ctx context.Context, c core.Change, want core.Ac
 	if res.TargetID != c.TargetID {
 		return fmt.Errorf("%s: got target ID %q, want %q", c.Kind, res.TargetID, c.TargetID)
 	}
-	if res.Version == c.BaseVersion {
+	if res.Version == c.BaseVersion && (c.Kind != core.ChangeSetPassword || !tg.PasswordHidden) {
 		return fmt.Errorf("%s: the version did not change", c.Kind)
 	}
 	want.Version = res.Version

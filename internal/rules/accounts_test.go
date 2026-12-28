@@ -35,6 +35,7 @@ source:
   columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
   extra: {homeroom: g}
 targets: [%s]
+google: {customer_id: C0test, group_domain: students.example.org}
 allow_ad_and_entra: true
 username:
   templates: ['%s', '%s']
