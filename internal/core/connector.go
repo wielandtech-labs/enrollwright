@@ -29,6 +29,14 @@ type Reader interface {
 	Get(ctx context.Context, targetID string) (Account, error)
 }
 
+// OULister is implemented by a Reader whose target has OUs. A Reader without
+// them, such as a flat file, leaves it out.
+type OULister interface {
+	// ListOUs returns the path of every OU, including empty ones, in the same
+	// form as Account.Placement.
+	ListOUs(ctx context.Context) ([]string, error)
+}
+
 // Connector reads and changes a target directory.
 type Connector interface {
 	Reader

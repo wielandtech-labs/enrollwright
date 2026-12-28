@@ -129,6 +129,13 @@ type Reader interface {
 	Get(ctx context.Context, targetID string) (Account, error)
 }
 
+// OULister is implemented by a Reader whose target has OUs.
+type OULister interface {
+	// ListOUs returns the path of every OU, including empty ones, in the
+	// same form as Account.Placement.
+	ListOUs(ctx context.Context) ([]string, error)
+}
+
 type Connector interface {
 	Reader
 	// Apply must be safe to call twice with the same Change.
@@ -138,7 +145,9 @@ type Connector interface {
 
 Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused` and `RetryableError`.
 
-Preview and rehearsal code accepts `Reader`, so it cannot write.
+Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister`, which only reads.
+
+A connector that supports `create_ou` must implement `OULister`. One `create_ou` makes one OU, and fails if the parent OU is missing.
 
 ## Finishing an issue
 

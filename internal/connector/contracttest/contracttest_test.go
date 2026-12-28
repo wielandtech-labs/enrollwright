@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,6 +84,24 @@ func (b broken) Capabilities() core.Capabilities {
 	return b.Connector.Capabilities()
 }
 
+// brokenOUs is a broken connector that can still list OUs. Without it, a broken
+// connector can't, because embedding core.Connector hides ListOUs.
+type brokenOUs struct {
+	broken
+	list func(ous []string, accounts []core.Account) []string
+}
+
+func (b brokenOUs) ListOUs(ctx context.Context) ([]string, error) {
+	ous, err := b.Connector.(core.OULister).ListOUs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := b.Connector.List(ctx)
+	return b.list(ous, accounts), err
+}
+
+func sameOUs(ous []string, _ []core.Account) []string { return ous }
+
 // pretend reports success for one kind of change without making it.
 func pretend(kind core.ChangeKind) broken {
 	return broken{apply: func(ctx context.Context, conn core.Connector, c core.Change) (core.Result, error) {
@@ -151,22 +170,73 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 		{"fails a repeated change", failsRepeats(), "repeated change"},
 		{"hides refusals", hide(core.ErrRefused), "protected account"},
 	}
+	ouTests := []struct {
+		name     string
+		broken   broken
+		list     func([]string, []core.Account) []string // nil if it can't list OUs
+		caughtBy string
+	}{
+		{"creates OUs but can't list them", broken{}, nil, "capabilities"},
+		{"leaves out empty OUs", broken{}, func(ous []string, accounts []core.Account) []string {
+			return slices.DeleteFunc(ous, func(path string) bool {
+				return !slices.ContainsFunc(accounts, func(a core.Account) bool { return a.Placement == path })
+			})
+		}, "OUs"},
+		{"leaves out OUs it didn't create", broken{}, func(ous []string, _ []core.Account) []string {
+			return slices.DeleteFunc(ous, func(path string) bool { return path == "/Students/B" })
+		}, "OUs"},
+		{"lists an OU twice", broken{}, func(ous []string, _ []core.Account) []string {
+			return append(ous, ous[len(ous)-1])
+		}, "OUs"},
+		{"ignores a missing parent OU", pretend(core.ChangeCreateOU), sameOUs, "OUs"},
+		{"creates missing parent OUs", broken{apply: func(ctx context.Context, conn core.Connector, c core.Change) (core.Result, error) {
+			if c.Kind == core.ChangeCreateOU {
+				parent := c
+				parent.After = map[string]string{core.KeyPlacement: path.Dir(c.After[core.KeyPlacement])}
+				if _, err := conn.Apply(ctx, parent); err != nil {
+					return core.Result{}, err
+				}
+			}
+			return conn.Apply(ctx, c)
+		}}, sameOUs, "OUs"},
+		{"fails a repeated create_ou", failsRepeats(), sameOUs, "OUs"},
+		{"spells an account's OU differently", broken{get: func(a core.Account, err error) (core.Account, error) {
+			a.Placement = strings.TrimPrefix(a.Placement, "/")
+			return a, err
+		}}, sameOUs, "OUs"},
+	}
 	covered := map[string]bool{}
+	expectCaught := func(t *testing.T, tg Target, caughtBy string) {
+		t.Helper()
+		i := slices.IndexFunc(cases, func(c testCase) bool { return c.name == caughtBy })
+		if i < 0 {
+			t.Fatalf("no case named %q", caughtBy)
+		}
+		err := cases[i].run(t.Context(), tg)
+		if err == nil || errors.Is(err, errSkipped) {
+			t.Fatalf("the suite did not catch it: %v", err)
+		}
+		t.Logf("caught: %v", err)
+	}
 	for _, tt := range tests {
 		covered[tt.caughtBy] = true
 		t.Run(tt.name, func(t *testing.T) {
 			tg := openFile(t)
 			tt.broken.Connector = tg.Connector
 			tg.Connector = tt.broken
-			i := slices.IndexFunc(cases, func(c testCase) bool { return c.name == tt.caughtBy })
-			if i < 0 {
-				t.Fatalf("no case named %q", tt.caughtBy)
+			expectCaught(t, tg, tt.caughtBy)
+		})
+	}
+	for _, tt := range ouTests {
+		covered[tt.caughtBy] = true
+		t.Run(tt.name, func(t *testing.T) {
+			tg := openMemory(t)
+			tt.broken.Connector = tg.Connector
+			tg.Connector = tt.broken
+			if tt.list != nil {
+				tg.Connector = brokenOUs{tt.broken, tt.list}
 			}
-			err := cases[i].run(t.Context(), tg)
-			if err == nil || errors.Is(err, errSkipped) {
-				t.Fatalf("the suite did not catch it: %v", err)
-			}
-			t.Logf("caught: %v", err)
+			expectCaught(t, tg, tt.caughtBy)
 		})
 	}
 	for _, tc := range cases {
@@ -241,6 +311,43 @@ func TestRunSkipsWhatTheTargetCannotShow(t *testing.T) {
 		if err := run(t.Context(), tg); !errors.Is(err, errSkipped) {
 			t.Errorf("got %v, want a skip", err)
 		}
+	}
+}
+
+func TestOUsNeedPaths(t *testing.T) {
+	tg := openMemory(t)
+	tg.NewOUs = [2]string{}
+	if err := testOUs(t.Context(), tg); err == nil || errors.Is(err, errSkipped) {
+		t.Errorf("got %v, want a failure", err)
+	}
+}
+
+func TestFileHasNoOUs(t *testing.T) {
+	tg := openFile(t)
+	if tg.Connector.Capabilities().Supports(core.ChangeCreateOU) {
+		t.Error("the file supports create_ou")
+	}
+	if _, ok := tg.Connector.(core.OULister); ok {
+		t.Error("the file lists OUs")
+	}
+	if err := testOUs(t.Context(), tg); !errors.Is(err, errSkipped) {
+		t.Errorf("got %v, want a skip", err)
+	}
+}
+
+func TestFaultyListsOUsOnlyIfTheConnectorDoes(t *testing.T) {
+	if _, ok := NewFaulty(openFile(t).Connector).(core.OULister); ok {
+		t.Error("a faulty file lists OUs")
+	}
+
+	boom := errors.New("boom")
+	tg := openMemory(t)
+	tg.Connector = NewFaulty(tg.Connector, Fail(boom))
+	if _, err := tg.Connector.Apply(t.Context(), tg.createOU(tg.NewOUs[0])); !errors.Is(err, boom) {
+		t.Errorf("got error %v, want the fault", err)
+	}
+	if err := testOUs(t.Context(), tg); err != nil {
+		t.Errorf("after the fault: %v", err)
 	}
 }
 

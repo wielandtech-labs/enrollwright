@@ -61,21 +61,28 @@ func ChangeFirst(after map[string]string) Fault {
 	}}
 }
 
-// Faulty wraps a connector and makes it fail on purpose.
-type Faulty struct {
+// faulty wraps a connector and makes it fail on purpose.
+type faulty struct {
 	core.Connector
 	mu     sync.Mutex
 	faults []Fault
 }
 
 // NewFaulty returns a connector whose first calls to Apply meet these faults,
-// one each. Later calls work normally.
-func NewFaulty(conn core.Connector, faults ...Fault) *Faulty {
-	return &Faulty{Connector: conn, faults: faults}
+// one each. Later calls work normally. It lists OUs only if conn does.
+func NewFaulty(conn core.Connector, faults ...Fault) core.Connector {
+	f := &faulty{Connector: conn, faults: faults}
+	if lister, ok := conn.(core.OULister); ok {
+		return struct {
+			*faulty
+			core.OULister
+		}{f, lister}
+	}
+	return f
 }
 
 // Apply applies the change, with the next fault if any are left.
-func (f *Faulty) Apply(ctx context.Context, c core.Change) (core.Result, error) {
+func (f *faulty) Apply(ctx context.Context, c core.Change) (core.Result, error) {
 	f.mu.Lock()
 	var fault Fault
 	if len(f.faults) > 0 {
