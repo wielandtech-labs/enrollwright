@@ -40,6 +40,18 @@ const (
 	KeyGroup         = "group"     // one group for each change
 )
 
+// Names for Account.Fields and DesiredAccount.Fields. Each connector maps them
+// to the attributes of its own directory.
+const (
+	FieldFirstName   = "first_name"
+	FieldLastName    = "last_name"
+	FieldDisplayName = "display_name"
+	FieldDepartment  = "department"
+	FieldTitle       = "title"
+	FieldOffice      = "office"
+	FieldCompany     = "company"
+)
+
 // FieldKey returns the Before and After key for a name in Account.Fields. The
 // prefix keeps a district's own field, such as "email", apart from the keys
 // above.

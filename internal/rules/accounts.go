@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package rules
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/rules/tmpl"
+)
+
+// Templates holds the checked templates for everything but usernames and
+// passwords. Their results are not escaped for any directory.
+type Templates struct {
+	Email  *tmpl.Template
+	OU     *tmpl.PathTemplate
+	Groups []*tmpl.Template          // in the order of the settings
+	Fields map[string]*tmpl.Template // by name, such as core.FieldDepartment
+}
+
+// ParseTemplates reads the templates in the settings.
+func ParseTemplates(settings *config.Settings) (*Templates, error) {
+	scope := tmpl.Scope{Username: true, Extra: settings.Source.ExtraNames()}
+	t := &Templates{Fields: map[string]*tmpl.Template{}}
+	var err error
+	if t.Email, err = tmpl.Parse(settings.Email, scope); err != nil {
+		return nil, fmt.Errorf("email: %w", err)
+	}
+	if t.OU, err = tmpl.ParsePath(settings.Placement.OU, scope); err != nil {
+		return nil, fmt.Errorf("placement.ou: %w", err)
+	}
+	for i, group := range settings.Groups {
+		parsed, err := tmpl.Parse(group.Name, scope)
+		if err != nil {
+			return nil, fmt.Errorf("groups[%d]: %w", i, err)
+		}
+		t.Groups = append(t.Groups, parsed)
+	}
+	for name, text := range settings.Fields {
+		if t.Fields[name], err = tmpl.Parse(text, scope); err != nil {
+			return nil, fmt.Errorf("fields.%s: %w", name, err)
+		}
+	}
+	return t, nil
+}
+
+// AccountInput is what desired accounts are worked out from.
+type AccountInput struct {
+	Settings *config.Settings
+	Today    time.Time
+	// SchoolYearEnd is the year the export's school year ends in, such as 2027.
+	// Zero means to work it out from Today.
+	SchoolYearEnd int
+
+	// Enable holds the students whose accounts should exist and be on.
+	Enable []core.Student
+	// Disable holds the numbers of students whose accounts should be off. Leave
+	// out a student whose account should stay as it is for now.
+	Disable []string
+
+	// SavedUsernames and Accounts are as in UsernameInput.
+	SavedUsernames []Username
+	Accounts       map[config.Target][]core.Account
+}
+
+// AccountResult is the outcome of DesiredAccounts. A student who is held back is
+// in Review and has no account in Accounts for the targets concerned. Never read
+// a missing account as one to disable.
+type AccountResult struct {
+	// Accounts are in student number order, then in the order of the targets
+	// in the settings.
+	Accounts []core.DesiredAccount
+	// Usernames holds the username of each enabled student in Accounts.
+	Usernames []AssignedUsername
+	Review    []ReviewItem // in student number order
+}
+
+// DesiredAccounts works out the account each student should have in each target.
+//
+//   - An enabled student gets an account in every target. If one target has a
+//     problem, a student without any account waits for all of them, so that new
+//     accounts start out together.
+//   - A disabled student's accounts keep everything but Enabled. No account is
+//     created for them.
+//   - In Fields, an empty value means the field should be blank. A field that is
+//     not there is not Enrollwright's to change.
+//   - If one target has two accounts for a student, neither is returned.
+//
+// It fails only if the input itself is wrong, or with ErrSchoolYearUnknown.
+func DesiredAccounts(in AccountInput) (AccountResult, error) {
+	b, err := newBuilder(in)
+	if err != nil {
+		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
+	}
+	students, err := b.withGradYears(in)
+	if err != nil {
+		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
+	}
+	assigned, review, err := AssignUsernames(UsernameInput{
+		Settings: in.Settings.Username,
+		Extra:    in.Settings.Source.ExtraNames(),
+		Targets:  in.Settings.Targets,
+		Students: students,
+		Saved:    in.SavedUsernames,
+		Accounts: in.Accounts,
+	})
+	if err != nil {
+		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
+	}
+	b.review = review
+
+	byNumber := make(map[string]core.Student, len(students))
+	for _, s := range students {
+		byNumber[s.StudentNumber] = s
+	}
+	drafts := make([]*draft, 0, len(assigned))
+	for _, username := range assigned {
+		drafts = append(drafts, b.enable(byNumber[username.StudentNumber], username))
+	}
+	b.holdSharedEmails(drafts)
+
+	var result AccountResult
+	for _, d := range drafts {
+		if d.held && !d.hasAccount {
+			continue
+		}
+		if len(d.accounts) > 0 {
+			result.Accounts = append(result.Accounts, d.accounts...)
+			result.Usernames = append(result.Usernames, d.username)
+		}
+	}
+	seen := map[string]bool{}
+	for _, number := range in.Disable {
+		if _, enabled := byNumber[number]; enabled || number == "" || seen[number] {
+			return AccountResult{}, fmt.Errorf("work out accounts: student number %q to disable is blank, repeated or also enabled", number)
+		}
+		seen[number] = true
+		result.Accounts = append(result.Accounts, b.disable(number)...)
+	}
+	slices.SortStableFunc(result.Accounts, func(x, y core.DesiredAccount) int {
+		return cmp.Compare(x.StudentNumber, y.StudentNumber)
+	})
+	result.Review = b.review
+	slices.SortStableFunc(result.Review, func(x, y ReviewItem) int {
+		return cmp.Compare(x.StudentNumber, y.StudentNumber)
+	})
+	return result, nil
+}
+
+// draft is what one enabled student should have, before students are compared.
+type draft struct {
+	username   AssignedUsername
+	accounts   []core.DesiredAccount
+	hasAccount bool            // in any target
+	emails     map[string]bool // folded addresses already on their accounts
+	held       bool            // a problem in at least one target
+}
+
+type linkKey struct {
+	target        config.Target
+	studentNumber string
+}
+
+type nameKey struct {
+	target config.Target
+	name   string // folded with core.FoldCase
+}
+
+type builder struct {
+	settings  *config.Settings
+	templates *Templates
+	linked    map[linkKey][]core.Account
+	saved     map[string]bool // student numbers with a saved username
+
+	// These give the student numbers of the accounts that use a name, or an
+	// empty number for an account that isn't linked.
+	names  map[nameKey][]string
+	emails map[nameKey][]string
+
+	review []ReviewItem
+}
+
+func newBuilder(in AccountInput) (*builder, error) {
+	templates, err := ParseTemplates(in.Settings)
+	if err != nil {
+		return nil, err
+	}
+	b := &builder{
+		settings:  in.Settings,
+		templates: templates,
+		linked:    map[linkKey][]core.Account{},
+		saved:     map[string]bool{},
+		names:     map[nameKey][]string{},
+		emails:    map[nameKey][]string{},
+	}
+	for _, u := range in.SavedUsernames {
+		b.saved[u.StudentNumber] = true
+	}
+	for _, target := range in.Settings.Targets {
+		for _, a := range in.Accounts[target] {
+			if a.StudentNumber != "" {
+				key := linkKey{target, a.StudentNumber}
+				b.linked[key] = append(b.linked[key], a)
+			}
+			for _, name := range append([]string{a.Username, a.Email}, a.Aliases...) {
+				local, _, isAddress := strings.Cut(name, "@")
+				if isAddress {
+					key := nameKey{target, core.FoldCase(name)}
+					b.emails[key] = append(b.emails[key], a.StudentNumber)
+				}
+				key := nameKey{target, core.FoldCase(local)}
+				b.names[key] = append(b.names[key], a.StudentNumber)
+			}
+		}
+	}
+	return b, nil
+}
+
+func (b *builder) flag(number string, kind ReviewKind, format string, args ...any) {
+	b.review = append(b.review, ReviewItem{number, kind, fmt.Sprintf(format, args...)})
+}
+
+// withGradYears returns the students with their graduation years filled in. A
+// year that can't be worked out stops the run only if a template needs it.
+func (b *builder) withGradYears(in AccountInput) ([]core.Student, error) {
+	yearEnd := in.SchoolYearEnd
+	if yearEnd == 0 {
+		yearEnd, _ = SchoolYearEnd(in.Today, in.Settings)
+	}
+	usernameUses := false
+	for i, text := range in.Settings.Username.Templates {
+		t, err := tmpl.Parse(text, tmpl.Scope{Extra: in.Settings.Source.ExtraNames()})
+		if err != nil {
+			return nil, fmt.Errorf("username template %d: %w", i+1, err)
+		}
+		usernameUses = usernameUses || t.Uses("GradYear")
+	}
+	const field = "GradYear"
+	uses := func(t *tmpl.Template) bool { return t.Uses(field) }
+	always := b.templates.OU.Uses(field) || slices.ContainsFunc(b.templates.Groups, uses)
+	for _, t := range b.templates.Fields {
+		always = always || uses(t)
+	}
+
+	students := slices.Clone(in.Enable)
+	for i := range students {
+		s := &students[i]
+		year, err := GraduationYear(*s, yearEnd)
+		if err != nil {
+			hasUsername, hasEmail := b.saved[s.StudentNumber], false
+			for _, target := range b.settings.Targets {
+				for _, a := range b.linked[linkKey{target, s.StudentNumber}] {
+					hasUsername = hasUsername || a.Username != ""
+					hasEmail = hasEmail || a.Email != ""
+				}
+			}
+			if always || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail {
+				return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
+			}
+			continue
+		}
+		s.GradYear = year
+	}
+	return students, nil
+}
+
+// account returns the student's account in a target. It returns false if there
+// is none, and also if there are several.
+func (b *builder) account(target config.Target, number string) (core.Account, bool) {
+	accounts := b.linked[linkKey{target, number}]
+	if len(accounts) != 1 {
+		return core.Account{}, false
+	}
+	return accounts[0], true
+}
+
+func (b *builder) disable(number string) []core.DesiredAccount {
+	var result []core.DesiredAccount
+	for _, target := range b.settings.Targets {
+		if a, ok := b.account(target, number); ok {
+			result = append(result, core.DesiredAccount{
+				Target: string(target), StudentNumber: number, Username: a.Username, Email: a.Email,
+				Placement: a.Placement, Groups: slices.Clone(a.Groups),
+			})
+		}
+	}
+	return result
+}
+
+func (b *builder) enable(s core.Student, username AssignedUsername) *draft {
+	d := &draft{username: username, emails: map[string]bool{}}
+	var emails []string
+	for _, target := range b.settings.Targets {
+		for _, a := range b.linked[linkKey{target, s.StudentNumber}] {
+			d.hasAccount = true
+			if a.Email != "" {
+				d.emails[core.FoldCase(a.Email)] = true
+				emails = append(emails, a.Email)
+			}
+		}
+	}
+
+	data := tmpl.Data{Student: s, Username: username.Username.Username}
+	// New accounts copy the email the student already has.
+	email := ""
+	var problems []string
+	if len(emails) > 0 {
+		email = emails[0]
+	} else {
+		var err error
+		if email, err = b.templates.Email.Render(data); err == nil {
+			err = checkEmail(email)
+		}
+		if err != nil {
+			problems = append(problems, "email: "+err.Error())
+		}
+	}
+	shared, more := b.render(data)
+	problems = append(problems, more...)
+	if len(problems) > 0 {
+		b.flag(s.StudentNumber, ReviewTemplateFailed, "%s", strings.Join(problems, "; "))
+		d.held = true
+		return d
+	}
+
+	for _, target := range b.targetsFor(s.StudentNumber, d) {
+		account, exists := b.account(target, s.StudentNumber)
+		if !exists && len(b.linked[linkKey{target, s.StudentNumber}]) > 0 {
+			d.held = true // two accounts; the plan reports them
+			continue
+		}
+		want := core.DesiredAccount{
+			Target: string(target), StudentNumber: s.StudentNumber, Username: data.Username,
+			Email: email, Enabled: true, Groups: slices.Clone(shared.groups), Fields: maps.Clone(shared.fields),
+		}
+		if exists && account.Email != "" {
+			want.Email = account.Email
+		}
+		var err error
+		if want.Placement, err = Placement(target, shared.ous); err != nil {
+			b.flag(s.StudentNumber, ReviewTemplateFailed, "placement.ou in %s: %v", target, err)
+			d.held = true
+			continue
+		}
+		if !b.canUseNames(d, want, exists, account.Email) {
+			d.held = true
+			continue
+		}
+		d.accounts = append(d.accounts, want)
+	}
+	return d
+}
+
+// canUseNames reports whether the target would accept the username and email.
+func (b *builder) canUseNames(d *draft, want core.DesiredAccount, exists bool, current string) bool {
+	target, number := config.Target(want.Target), want.StudentNumber
+	isOther := func(owner string) bool { return owner != number }
+	if !exists && slices.ContainsFunc(b.names[nameKey{target, core.FoldCase(want.Username)}], isOther) {
+		return false // AssignUsernames has reported it as username_in_use
+	}
+	if current != "" {
+		return true // nothing changes
+	}
+	if len(d.emails) > 1 {
+		b.flag(number, ReviewEmailsDisagree, "the student's accounts have different email addresses, so %s can't be given one", target)
+		return false
+	}
+	owners := b.emails[nameKey{target, core.FoldCase(want.Email)}]
+	if i := slices.IndexFunc(owners, isOther); i >= 0 {
+		owner := "an account that is not linked to a student"
+		if owners[i] != "" {
+			owner = fmt.Sprintf("the account of student number %q", owners[i])
+		}
+		b.flag(number, ReviewEmailInUse, "the email address for student number %q is already on %s in %s", number, owner, target)
+		return false
+	}
+	return true
+}
+
+// targetsFor returns the targets a student belongs in. That is every target,
+// unless the district writes to both AD and Entra. AD syncs its accounts to
+// Entra, so there a student gets a new account only in AD, and a student who
+// has just an Entra account stays there.
+func (b *builder) targetsFor(number string, d *draft) []config.Target {
+	targets := b.settings.Targets
+	if !slices.Contains(targets, config.TargetAD) || !slices.Contains(targets, config.TargetEntra) {
+		return targets
+	}
+	inAD := len(b.linked[linkKey{config.TargetAD, number}]) > 0
+	inEntra := b.linked[linkKey{config.TargetEntra, number}]
+	synced := slices.ContainsFunc(inEntra, func(a core.Account) bool { return a.ReadOnly })
+
+	skip := config.TargetEntra
+	switch {
+	case synced && !inAD:
+		b.flag(number, ReviewAccountMayExist,
+			"the student's account in entra is synced from AD, but no account in active_directory is linked to them")
+		d.held = true
+		skip = config.TargetAD
+		targets = without(targets, config.TargetEntra)
+	case len(inEntra) > 0 && !synced && !inAD:
+		skip = config.TargetAD
+	case len(inEntra) > 0 && !synced:
+		return targets // they have both
+	}
+	return without(targets, skip)
+}
+
+func without(targets []config.Target, skip config.Target) []config.Target {
+	return slices.DeleteFunc(slices.Clone(targets), func(t config.Target) bool { return t == skip })
+}
+
+// rendered holds what is the same in every target, apart from its spelling.
+type rendered struct {
+	ous    []string
+	groups []string
+	fields map[string]string
+}
+
+func (b *builder) render(data tmpl.Data) (rendered, []string) {
+	var problems []string
+	fail := func(key string, err error) { problems = append(problems, key+": "+err.Error()) }
+
+	// Classmates may see the directory, so a legal first name that differs from
+	// the preferred one is left out.
+	first := data.Student.First
+	if strings.TrimSpace(data.Student.Preferred) != "" {
+		first = data.Student.Preferred
+	}
+	r := rendered{fields: map[string]string{
+		core.FieldFirstName:   first,
+		core.FieldLastName:    data.Student.Last,
+		core.FieldDisplayName: first + " " + data.Student.Last,
+	}}
+
+	var err error
+	if r.ous, err = b.templates.OU.Render(data); err != nil {
+		fail("placement.ou", err)
+	}
+	seen := map[string]bool{}
+	for i, t := range b.templates.Groups {
+		name, err := t.Render(data)
+		if err == nil {
+			err = checkText(name)
+		}
+		if err != nil {
+			fail(fmt.Sprintf("groups[%d]", i), err)
+			continue
+		}
+		// An empty name means the student is not in this group.
+		if key := core.FoldCase(name); name != "" && !seen[key] {
+			seen[key] = true
+			r.groups = append(r.groups, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.templates.Fields)) {
+		text, err := b.templates.Fields[name].Render(data)
+		if err == nil {
+			err = checkText(text)
+		}
+		if err != nil {
+			fail("fields."+name, err)
+			continue
+		}
+		r.fields[name] = text
+	}
+	return r, problems
+}
+
+func checkText(s string) error {
+	if strings.ContainsFunc(s, unicode.IsControl) {
+		return errors.New("the result has a control character in it")
+	}
+	if strings.TrimSpace(s) != s {
+		return errors.New("the result starts or ends with a space")
+	}
+	return nil
+}
+
+// Google allows no other characters before the @.
+var allowedEmail = regexp.MustCompile(`^[A-Za-z0-9_'-]+(\.[A-Za-z0-9_'-]+)*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+
+func checkEmail(email string) error {
+	if local, _, _ := strings.Cut(email, "@"); !allowedEmail.MatchString(email) || len(local) > 64 || len(email) > 254 {
+		return errors.New("the result is not an email address that every target accepts")
+	}
+	return nil
+}
+
+// holdSharedEmails holds back students who would get the same email address. A
+// student who already has the address on an account keeps it.
+func (b *builder) holdSharedEmails(drafts []*draft) {
+	users := map[string][]*draft{}
+	for _, d := range drafts {
+		if d.held && !d.hasAccount {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, a := range d.accounts {
+			if key := core.FoldCase(a.Email); !seen[key] {
+				seen[key] = true
+				users[key] = append(users[key], d)
+			}
+		}
+	}
+	for _, email := range slices.Sorted(maps.Keys(users)) {
+		sharing := users[email]
+		if len(sharing) < 2 {
+			continue
+		}
+		for i, d := range sharing {
+			// Naming everyone would get very long if a template gives the
+			// whole district one address.
+			other, others := sharing[0], ""
+			if i == 0 {
+				other = sharing[1]
+			}
+			if n := len(sharing) - 2; n > 0 {
+				others = fmt.Sprintf(", and so do %d more", n)
+			}
+			b.flag(d.username.StudentNumber, ReviewEmailInUse, "student numbers %q and %q get the same email address%s",
+				d.username.StudentNumber, other.username.StudentNumber, others)
+			if !d.emails[email] {
+				d.held = true
+				d.accounts = slices.DeleteFunc(d.accounts, func(a core.DesiredAccount) bool { return core.FoldCase(a.Email) == email })
+			}
+		}
+	}
+}

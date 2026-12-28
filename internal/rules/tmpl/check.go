@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"text/template/parse"
 )
 
@@ -14,12 +15,14 @@ import (
 type checker struct {
 	username bool
 	password bool // leave names out of problems: one could be a password
+	path     bool // the text is an OU path
 	extra    map[string]bool
+	used     map[string]bool // fields anywhere in the template
 	problems []error
 }
 
 func newChecker(scope Scope) *checker {
-	c := &checker{username: scope.Username, password: scope.Password, extra: map[string]bool{}}
+	c := &checker{username: scope.Username, password: scope.Password, extra: map[string]bool{}, used: map[string]bool{}}
 	for _, name := range scope.Extra {
 		c.extra[name] = true
 	}
@@ -46,6 +49,9 @@ func (c *checker) list(list *parse.ListNode) {
 	for _, node := range list.Nodes {
 		switch node := node.(type) {
 		case *parse.TextNode:
+			if c.path && strings.Contains(string(node.Text), "//") {
+				c.problem("an OU path can't have an empty part between two slashes")
+			}
 		case *parse.ActionNode:
 			c.pipe(node.Pipe)
 			appendCall(node.Pipe, outputFunc)
@@ -176,6 +182,7 @@ func (c *checker) text(node parse.Node) {
 
 func (c *checker) field(node *parse.FieldNode) {
 	name := node.Ident[0]
+	c.used[name] = true
 	switch {
 	case name == "Extra":
 		if len(node.Ident) != 2 {

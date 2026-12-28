@@ -49,11 +49,20 @@ type Data struct {
 type Template struct {
 	tmpl  *template.Template
 	extra []string
+	used  map[string]bool
 }
+
+// Uses reports whether a field, such as "GradYear", is anywhere in the
+// template, including after if.
+func (t *Template) Uses(field string) bool { return t.used[field] }
 
 // Parse checks a template and prepares it for use. If there are several
 // problems it reports them all, joined with errors.Join.
 func Parse(text string, scope Scope) (*Template, error) {
+	return parseWith(text, newChecker(scope), scope, functions)
+}
+
+func parseWith(text string, c *checker, scope Scope, funcs template.FuncMap) (*Template, error) {
 	const name = "template"
 	tree := parse.New(name)
 	tree.Mode = parse.SkipFuncCheck // the checker reports unknown functions
@@ -65,7 +74,6 @@ func Parse(text string, scope Scope) (*Template, error) {
 		return nil, errors.New("define and block are not allowed")
 	}
 
-	c := newChecker(scope)
 	c.list(tree.Root)
 	if len(c.problems) > 0 {
 		return nil, errors.Join(c.problems...)
@@ -74,11 +82,11 @@ func Parse(text string, scope Scope) (*Template, error) {
 		return nil, errors.New("a password template must always include a field that every student has, such as .StudentNumber, so that no password is fixed text")
 	}
 
-	t, err := template.New(name).Funcs(functions).AddParseTree(name, tree)
+	t, err := template.New(name).Funcs(funcs).AddParseTree(name, tree)
 	if err != nil {
 		return nil, syntaxError(err)
 	}
-	return &Template{tmpl: t, extra: append([]string(nil), scope.Extra...)}, nil
+	return &Template{tmpl: t, extra: append([]string(nil), scope.Extra...), used: c.used}, nil
 }
 
 // syntaxError keeps the reason text/template gives, unless it quotes the

@@ -158,6 +158,9 @@ func TestAllowedValues(t *testing.T) {
 		{"password template", "password: {initial: 'School-{{ .StudentNumber }}'}", func(s *Settings) bool { return s.Password.Initial == "School-{{ .StudentNumber }}" }},
 		{"flag name changes", "username: {templates: ['{{ .Last }}'], on_name_change: flag}", func(s *Settings) bool { return s.Username.OnNameChange == NameChangeFlag }},
 		{"no groups", "groups: []", func(s *Settings) bool { return len(s.Groups) == 0 }},
+		{"account fields", "fields: {department: '{{ .School }}', office: a}", func(s *Settings) bool {
+			return len(s.Fields) == 2 && s.Fields["department"] == "{{ .School }}" && s.Fields["office"] == "a"
+		}},
 		{"mixed district", "targets: [active_directory, entra]\nallow_ad_and_entra: true", func(s *Settings) bool { return len(s.Targets) == 2 && s.AllowADAndEntra }},
 		{"file target", "file_targets: {google: 'testdata/directory/google.csv'}", func(s *Settings) bool {
 			return len(s.FileTargets) == 1 && s.FileTargets[TargetGoogle] == "testdata/directory/google.csv"
@@ -242,7 +245,14 @@ func TestProblems(t *testing.T) {
 		{"rename", "username:\n  templates: [a]\n  on_name_change: rename", 3, "username.on_name_change", "keep or flag"},
 		{"email with no value", "email:", 1, "email", "has no value; use a template"},
 		{"grade", "password:\n  force_change_from_grade: 13", 2, "password.force_change_from_grade", "PK, K or 1 to 12"},
-		{"placement mode", "placement:\n  mode: school\n  ou: a", 2, "placement.mode", "grade or cohort"},
+		{"placement mode", "placement:\n  mode: school\n  ou: /a", 2, "placement.mode", "grade or cohort"},
+		{"OU without a slash", "placement:\n  mode: grade\n  ou: Students", 3, "placement.ou", "start with a slash"},
+		{"OU with an empty part", "placement:\n  mode: grade\n  ou: /Students//A", 3, "placement.ou", "empty part"},
+		{"grade in a cohort OU", "placement:\n  mode: cohort\n  ou: '/{{ .Grade }}'", 3, "placement.ou", "use .GradYear"},
+		{"cohort in a grade OU", "placement:\n  mode: grade\n  ou: '/{{ .GradYear }}'", 3, "placement.ou", "use .Grade"},
+		{"unknown account field", "fields:\n  memberOf: a", 2, "fields.memberOf", "allowed here: department, title, office, company"},
+		{"field with a bad template", "fields:\n  title: '{{ .Nope }}'", 2, "fields.title", "unknown field"},
+		{"field with no value", "fields:\n  title:", 2, "fields.title", "a template"},
 		{"group without a name", "groups:\n  - {}", 2, "groups[0].name", "required"},
 		{"group as text", "groups:\n  - students", 2, "groups[0]", "these keys: name"},
 		{"section as text", "limits: none", 1, "limits", "these keys: max_disable_percent"},

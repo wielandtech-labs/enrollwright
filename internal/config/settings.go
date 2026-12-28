@@ -22,6 +22,7 @@ type Settings struct {
 	Password  Password
 	Placement Placement
 	Groups    []Group
+	Fields    map[string]string // core.FieldDepartment and so on, to template
 	Lifecycle Lifecycle
 	Rollover  Rollover
 	Limits    Limits

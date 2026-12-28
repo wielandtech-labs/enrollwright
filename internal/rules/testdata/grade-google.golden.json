@@ -1,0 +1,183 @@
+[
+  {
+    "Target": "google",
+    "StudentNumber": "001001",
+    "Username": "30asmith",
+    "Email": "30asmith@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 9",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Alex Smith",
+      "first_name": "Alex",
+      "last_name": "Smith",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001002",
+    "Username": "30ajsmith",
+    "Email": "30ajsmith@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 9",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Alex Smith",
+      "first_name": "Alex",
+      "last_name": "Smith",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001003",
+    "Username": "31jobriennune",
+    "Email": "31jobriennune@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/#2 O'Hara; <North>/Grade 8",
+    "Groups": [
+      "students-#2 O'Hara; <North>"
+    ],
+    "Fields": {
+      "department": "#2 O'Hara; <North>",
+      "display_name": "Pepe O'Brien-Núñez",
+      "first_name": "Pepe",
+      "last_name": "O'Brien-Núñez",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001004",
+    "Username": "39mli",
+    "Email": "39mli@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/Elm + Oak, \"Lower\"/Grade K",
+    "Groups": [
+      "students-Elm + Oak, \"Lower\"",
+      "homeroom-12B"
+    ],
+    "Fields": {
+      "department": "Elm + Oak, \"Lower\"",
+      "display_name": "Mei Li",
+      "first_name": "Mei",
+      "last_name": "Li",
+      "office": "12B"
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001005",
+    "Username": "28praghunatha",
+    "Email": "28praghunatha@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 11",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Priya Raghunathan-Venkataraman",
+      "first_name": "Priya",
+      "last_name": "Raghunathan-Venkataraman",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001006",
+    "Username": "27scarter",
+    "Email": "27scarter@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 12",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Sam Carter",
+      "first_name": "Sam",
+      "last_name": "Carter",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001007",
+    "Username": "27dfox",
+    "Email": "27dfox@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 12",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Dana Fox",
+      "first_name": "Dana",
+      "last_name": "Fox",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001008",
+    "Username": "34ohaddad",
+    "Email": "34ohaddad@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/Elm + Oak, \"Lower\"/Grade 5",
+    "Groups": [
+      "students-Elm + Oak, \"Lower\""
+    ],
+    "Fields": {
+      "department": "Elm + Oak, \"Lower\"",
+      "display_name": "Omar Haddad",
+      "first_name": "Omar",
+      "last_name": "Haddad",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001010",
+    "Username": "36nbeck",
+    "Email": "36nbeck@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/Elm + Oak, \"Lower\"/Grade 3",
+    "Groups": [
+      "students-Elm + Oak, \"Lower\""
+    ],
+    "Fields": {
+      "department": "Elm + Oak, \"Lower\"",
+      "display_name": "Nora Beck",
+      "first_name": "Nora",
+      "last_name": "Beck",
+      "office": ""
+    }
+  },
+  {
+    "Target": "google",
+    "StudentNumber": "001012",
+    "Username": "29idunn",
+    "Email": "29idunn@students.example.org",
+    "Enabled": true,
+    "Placement": "/Students/300/Grade 10",
+    "Groups": [
+      "students-300"
+    ],
+    "Fields": {
+      "department": "300",
+      "display_name": "Ivy Dunn",
+      "first_name": "Ivy",
+      "last_name": "Dunn",
+      "office": ""
+    }
+  }
+]
