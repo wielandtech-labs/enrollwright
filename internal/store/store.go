@@ -26,7 +26,8 @@ type View struct {
 	db *sql.DB
 }
 
-// Store reads and writes the database. Only one can be open at a time.
+// Store reads and writes the database. Only one can be open at a time. SignIns
+// is the only other way to write.
 type Store struct {
 	View
 	lock *flock.Flock
@@ -89,7 +90,18 @@ func openForWriting(ctx context.Context, path string, create int) (*sql.DB, erro
 	if err := file.Close(); err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
-	db, err := sql.Open("sqlite", dsn(path, url.Values{
+	db, err := sql.Open("sqlite", dsn(path, writeOptions()))
+	if err != nil {
+		return nil, fmt.Errorf("open the database: %w", err)
+	}
+	if err := prepare(ctx, db); err != nil {
+		return nil, errors.Join(fmt.Errorf("open the database %s: %w", path, err), db.Close())
+	}
+	return db, nil
+}
+
+func writeOptions() url.Values {
+	return url.Values{
 		"_txlock": {"immediate"},
 		"_pragma": {
 			"busy_timeout(5000)",
@@ -99,14 +111,7 @@ func openForWriting(ctx context.Context, path string, create int) (*sql.DB, erro
 			// forbid deleting.
 			"recursive_triggers(1)",
 		},
-	}))
-	if err != nil {
-		return nil, fmt.Errorf("open the database: %w", err)
 	}
-	if err := prepare(ctx, db); err != nil {
-		return nil, errors.Join(fmt.Errorf("open the database %s: %w", path, err), db.Close())
-	}
-	return db, nil
 }
 
 func prepare(ctx context.Context, db *sql.DB) error {
@@ -137,17 +142,33 @@ func OpenReadOnly(ctx context.Context, path string) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	if version < latestVersion() {
-		return nil, errors.Join(errors.New(
-			"this database is from an older version of Enrollwright: the next command that writes to it will update it"),
-			view.Close())
+	if err := checkLatest(view, version); err != nil {
+		return nil, err
 	}
 	return view, nil
+}
+
+// checkLatest closes the view if the database is from an older version.
+func checkLatest(view *View, version int) error {
+	if version == latestVersion() {
+		return nil
+	}
+	return errors.Join(errors.New(
+		"this database is from an older version of Enrollwright: the next command that writes to it will update it"),
+		view.Close())
 }
 
 // openView also accepts a database from an older version, and returns its
 // version.
 func openView(ctx context.Context, path string) (*View, int, error) {
+	return openAs(ctx, path, url.Values{
+		"mode":    {"ro"},
+		"_pragma": {"busy_timeout(5000)"},
+	})
+}
+
+// openAs opens an existing database without changing it.
+func openAs(ctx context.Context, path string, options url.Values) (*View, int, error) {
 	path, err := resolve(path)
 	if err != nil {
 		return nil, 0, err
@@ -155,10 +176,7 @@ func openView(ctx context.Context, path string) (*View, int, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, 0, fmt.Errorf("open the database: %w", err)
 	}
-	db, err := sql.Open("sqlite", dsn(path, url.Values{
-		"mode":    {"ro"},
-		"_pragma": {"busy_timeout(5000)"},
-	}))
+	db, err := sql.Open("sqlite", dsn(path, options))
 	if err != nil {
 		return nil, 0, fmt.Errorf("open the database: %w", err)
 	}

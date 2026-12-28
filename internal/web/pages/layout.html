@@ -1,0 +1,30 @@
+{{ define "top" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ .Title }} - Enrollwright</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+<a class="name" href="/">Enrollwright</a>
+{{ if .Visitor.Name }}<form method="post" action="/sign-out">
+<span>{{ .Visitor.Name }} ({{ .Visitor.Role }})</span>
+<button>Sign out</button>
+</form>{{ end }}
+</header>
+<main>
+<h1>{{ .Title }}</h1>
+{{ if .Note }}<p role="status">{{ .Note }}</p>{{ end }}
+{{ end }}
+
+{{ define "bottom" }}
+</main>
+<footer>
+<p>Enrollwright {{ .Version }}, free software under the GNU AGPL.
+<a href="{{ .SourceURL }}" rel="noreferrer">Source code of this version</a></p>
+</footer>
+</body>
+</html>
+{{ end }}

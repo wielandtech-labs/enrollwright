@@ -81,9 +81,15 @@ var (
 	errPassword = errors.New("refused to write a password to the audit log")
 )
 
+// book is the part of a database that holds the log.
+type book interface {
+	LastAuditEvent(context.Context) (*store.AuditEvent, error)
+	AppendAuditEvent(context.Context, func(last *store.AuditEvent) (store.AuditEvent, error)) error
+}
+
 // Log adds events to the audit log.
 type Log struct {
-	store *store.Store
+	store book
 	key   []byte
 	now   func() time.Time
 }
@@ -92,6 +98,26 @@ type Log struct {
 // log. If the log's key is lost, it fails, and nothing can be changed until
 // someone runs NewKey.
 func Open(ctx context.Context, db *store.Store, keys *secrets.Store, now func() time.Time) (*Log, error) {
+	return open(ctx, db, keys, now)
+}
+
+// SignInLog adds events about signing in to the dashboard. It can't make changes
+// to accounts, which need the store's lock.
+type SignInLog struct{ log *Log }
+
+// OpenSignIns is like Open, but works while a run holds the store's lock.
+func OpenSignIns(ctx context.Context, db *store.SignIns, keys *secrets.Store, now func() time.Time) (*SignInLog, error) {
+	l, err := open(ctx, db, keys, now)
+	if err != nil {
+		return nil, err
+	}
+	return &SignInLog{l}, nil
+}
+
+// Record is like Log.Record.
+func (l *SignInLog) Record(ctx context.Context, e Event) error { return l.log.Record(ctx, e) }
+
+func open(ctx context.Context, db book, keys *secrets.Store, now func() time.Time) (*Log, error) {
 	last, err := db.LastAuditEvent(ctx)
 	if err != nil {
 		return nil, err

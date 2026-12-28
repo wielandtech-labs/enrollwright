@@ -46,7 +46,13 @@ func scanAuditEvent(scan func(...any) error) (AuditEvent, error) {
 // AppendAuditEvent adds the event that next returns. It passes next the newest
 // event, or nil if the log is empty, and nothing can be added in between.
 func (s *Store) AppendAuditEvent(ctx context.Context, next func(last *AuditEvent) (AuditEvent, error)) error {
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	return appendAuditEvent(ctx, s.db, next)
+}
+
+// The transaction takes SQLite's own write lock before it reads the newest
+// event. So it is safe even from SignIns, which does not hold the Store's lock.
+func appendAuditEvent(ctx context.Context, db *sql.DB, next func(last *AuditEvent) (AuditEvent, error)) error {
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
 		last, err := lastAuditEvent(ctx, tx)
 		if err != nil {
 			return err

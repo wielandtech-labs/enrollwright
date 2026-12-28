@@ -32,7 +32,10 @@ Commands:
   secrets set NAME             Store a credential for a directory
   secrets list                 Print the names of the stored credentials
   secrets delete NAME          Remove a stored credential
+  serve --config PATH          Serve the dashboard
   version                      Print the version, commit and build date
+  web local-login --config PATH
+                               Make an emergency link to the dashboard
 `
 
 func main() {
@@ -73,6 +76,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "secrets" {
 		return runSecrets(args[1:], os.Stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		return runServe(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "web" {
+		return runWeb(args[1:], stdout, stderr)
 	}
 	// Nothing useful can be done if writing to stderr fails.
 	_, _ = fmt.Fprint(stderr, usage)
