@@ -42,6 +42,7 @@ func TestSecretsCommands(t *testing.T) {
 		{"", []string{"set", "google", "--secrets", folder}, 1, "", "empty"},
 		{strings.Repeat("x", maxSecretSize+1), []string{"set", "google", "--secrets", folder}, 1, "", "64 KiB"},
 		{"x", []string{"set", "data-key", "--secrets", folder}, 1, "", "itself"},
+		{"x", []string{"set", "audit-key", "--secrets", folder}, 1, "", "itself"},
 		// Credentials typed in the wrong place.
 		{"", []string{"set", "google", madeUpSecret, "--secrets", folder}, 2, "", "command history"},
 		{"", []string{"set", "google", "-" + madeUpSecret}, 2, "", secretsUsage},
