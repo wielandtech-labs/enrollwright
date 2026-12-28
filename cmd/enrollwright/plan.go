@@ -60,9 +60,8 @@ The other commands return 0, 2 for rejected settings or arguments, or 1.
 
 type planOptions struct {
 	previewOptions
-	secrets string
-	id      int64
-	reason  string
+	id     int64
+	reason string
 }
 
 func runPlan(args []string, stdout, stderr io.Writer) int {
@@ -185,7 +184,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
-	made, yearProblem, err := previewIn(ctx, db, settings, opts.schoolYear, stdout, stderr)
+	made, yearProblem, err := previewIn(ctx, db, settings, opts.previewOptions, stdout, stderr)
 	if err != nil {
 		return 0, err
 	}

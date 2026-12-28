@@ -18,6 +18,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
@@ -25,8 +26,9 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
-const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--create-db] [--details]
-           [--show-names] [--school-year YEAR] [--format json|csv --out FILE]
+const previewUsage = `Usage: enrollwright preview --config PATH [--db PATH] [--secrets PATH]
+           [--create-db] [--details] [--show-names] [--school-year YEAR]
+           [--format json|csv --out FILE]
 
 Shows what a run would change in each directory. No account is changed, and no
 username is saved. The SIS export is imported first, just as "import" does it. If
@@ -34,6 +36,8 @@ there is no new export, the preview uses the last import.
 
   --config PATH       The settings file
   --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
+  --secrets PATH      The folder with the credentials of real directories
+                      (default "` + defaultSecrets + `" in the current folder)
   --create-db         Create the database if it does not exist. Use it only for
                       the first import, so that a mistyped path is noticed later
   --details           List every change, not only how many there are
@@ -55,15 +59,15 @@ var previewCodes = map[preview.Status]int{
 }
 
 type previewOptions struct {
-	settings, database string
-	create             bool
-	details, showNames bool
-	schoolYear         int
-	format, out        string
+	settings, database, secrets string
+	create                      bool
+	details, showNames          bool
+	schoolYear                  int
+	format, out                 string
 }
 
-// errNoConnector means the settings name a real directory.
-var errNoConnector = errors.New("this version can't connect to real directories")
+// errNoConnector means the settings name a real directory that has no connector.
+var errNoConnector = errors.New("this version can't connect to a real directory of this kind")
 
 // errWrongSchoolYear means a plan was not saved because of --school-year.
 var errWrongSchoolYear = errors.New("no plan was saved")
@@ -84,6 +88,7 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	var opts previewOptions
 	flags.StringVar(&opts.settings, "config", "", "")
 	flags.StringVar(&opts.database, "db", defaultDatabase, "")
+	flags.StringVar(&opts.secrets, "secrets", defaultSecrets, "")
 	flags.BoolVar(&opts.create, "create-db", false, "")
 	flags.BoolVar(&opts.details, "details", false, "")
 	flags.BoolVar(&opts.showNames, "show-names", false, "")
@@ -158,7 +163,7 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	made, yearProblem, err := previewIn(ctx, db, settings, opts.schoolYear, stdout, stderr)
+	made, yearProblem, err := previewIn(ctx, db, settings, opts, stdout, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -172,9 +177,9 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 
 // previewIn does the work of makePreview in an open database. YearProblem is not
 // empty if the school year does not match the date of the import.
-func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, schoolYear int, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
+func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, opts previewOptions, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
 	// Before the import, because that can delete the export.
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, opts.secrets)
 	if err != nil {
 		return nil, "", err
 	}
@@ -200,7 +205,7 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 		return nil, "", err
 	}
 	made, err = preview.Make(ctx, preview.Input{
-		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: schoolYear,
+		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
 	})
 	if err != nil {
 		return nil, "", err
@@ -212,6 +217,7 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
 		return nil, "", err
 	}
+	schoolYear := opts.schoolYear
 	year, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings)
 	if schoolYear != 0 && certain && year != schoolYear {
 		yearProblem = fmt.Sprintf("--school-year is %d, but the date of the import points to %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",
@@ -220,15 +226,25 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	return made, yearProblem, nil
 }
 
-// openReaders connects to every target in a way that can't write.
-func openReaders(settings *config.Settings) (map[config.Target]core.Reader, error) {
+// openReaders prepares every target in a way that can't write. The credentials of
+// real directories come from the secrets folder.
+func openReaders(settings *config.Settings, secretsFolder string) (map[config.Target]core.Reader, error) {
 	readers := map[config.Target]core.Reader{}
 	for _, target := range settings.Targets {
+		var reader core.Reader
+		var err error
 		path, isFile := settings.FileTargets[target]
-		if !isFile {
-			return nil, fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
+		switch {
+		case isFile:
+			reader, err = file.OpenReader(string(target), path)
+		case target == config.TargetGoogle:
+			var options google.Options
+			if options, err = googleOptions(settings, secretsFolder); err == nil {
+				reader, err = google.OpenReader(options)
+			}
+		default:
+			err = fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
 		}
-		reader, err := file.OpenReader(string(target), path)
 		if err != nil {
 			return nil, err
 		}

@@ -184,6 +184,7 @@ source:
   after_import: delete
   columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
 targets: [active_directory, google]
+google: {customer_id: C0test, group_domain: students.example.org}
 file_targets: {active_directory: '%s', google: '%s'}
 username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@example.org'

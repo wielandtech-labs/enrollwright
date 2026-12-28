@@ -19,6 +19,7 @@ func powerSchool(t *testing.T, more string) *config.Mapping {
 	t.Helper()
 	settings, err := config.Parse("e.yaml", []byte(`district: {timezone: America/Detroit}
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username: {templates: ['{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: /Students, managed_ous: [/Students]}
