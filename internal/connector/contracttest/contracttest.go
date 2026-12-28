@@ -13,6 +13,8 @@
 //   - set_password: Password only.
 //   - add_group: After holds group.
 //   - remove_group: Before holds group.
+//   - create and set_password: After can also hold must_change_password, always
+//     with the value "true". Without it, a set_password turns the flag off.
 //   - create_ou: After holds placement, the path of one new OU. It fails if the
 //     parent OU is missing. The suite ignores the Result.
 //
@@ -61,6 +63,10 @@ type Target struct {
 	// checks of what was stored are skipped.
 	CheckPassword func(ctx context.Context, targetID string, password core.Secret) (bool, error)
 
+	// CheckMustChange reports whether the student must choose a new password at
+	// the next sign-in. Without it, that test is skipped.
+	CheckMustChange func(ctx context.Context, targetID string) (bool, error)
+
 	// Protected lists accounts that already exist and must be refused, such as
 	// admins and accounts managed by another system. Without any, that test is
 	// skipped.
@@ -100,6 +106,7 @@ var cases = []testCase{
 	{"move", testMove},
 	{"disable and enable", testDisableEnable},
 	{"set password", testSetPassword},
+	{"must change password", testMustChange},
 	{"groups", testGroups},
 	{"paging", testPaging},
 	{"missing account", testMissing},
@@ -214,6 +221,57 @@ func testSetPassword(ctx context.Context, tg Target) error {
 		return err
 	}
 	return tg.expectPassword(ctx, acct.TargetID, tg.create(1).Password, false)
+}
+
+func testMustChange(ctx context.Context, tg Target) error {
+	if tg.CheckMustChange == nil {
+		return errSkipped
+	}
+	expect := func(when, id string, want bool) error {
+		got, err := tg.CheckMustChange(ctx, id)
+		if err != nil {
+			return fmt.Errorf("check must change: %w", err)
+		}
+		if got != want {
+			return fmt.Errorf("must change after %s: got %t, want %t", when, got, want)
+		}
+		return nil
+	}
+	for i, want := range []bool{false, true} {
+		c := tg.create(i + 1)
+		if want {
+			c.After[core.KeyMustChangePassword] = "true"
+		}
+		res, err := tg.Connector.Apply(ctx, c)
+		if err != nil {
+			return fmt.Errorf("create: %w", err)
+		}
+		if err := expect("create", res.TargetID, want); err != nil {
+			return err
+		}
+		// The flag that the create left must not stay.
+		acct, err := tg.Connector.Get(ctx, res.TargetID)
+		if err != nil {
+			return err
+		}
+		set := tg.edit(core.ChangeSetPassword, acct)
+		if !want {
+			set.After = map[string]string{core.KeyMustChangePassword: "true"}
+		}
+		if err := tg.applyAndExpect(ctx, set, acct); err != nil {
+			return err
+		}
+		if err := expect("set_password", res.TargetID, !want); err != nil {
+			return err
+		}
+		if _, err := tg.Connector.Apply(ctx, set); err != nil {
+			return fmt.Errorf("repeat set_password: %w", err)
+		}
+		if err := expect("a repeated set_password", res.TargetID, !want); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func testGroups(ctx context.Context, tg Target) error {

@@ -23,8 +23,9 @@ const (
 	colGroups        = "groups"
 	colPrivileged    = "privileged"
 	colPasswordHash  = "password_hash"
-	colAliases       = "aliases"   // optional
-	colReadOnly      = "read_only" // optional
+	colAliases       = "aliases"              // optional
+	colReadOnly      = "read_only"            // optional
+	colMustChange    = "must_change_password" // optional
 
 	fieldPrefix = "field." // optional, one column for each of Account.Fields
 )
@@ -34,7 +35,7 @@ var requiredColumns = []string{
 	colPlacement, colGroups, colPrivileged, colPasswordHash,
 }
 
-var optionalColumns = []string{colAliases, colReadOnly}
+var optionalColumns = []string{colAliases, colReadOnly, colMustChange}
 
 var byteOrderMark = []byte("\xef\xbb\xbf")
 
@@ -153,8 +154,8 @@ func (t *table) checkRows() error {
 		}
 		ids[id], usernames[username] = true, true
 
-		for _, col := range []string{colEnabled, colPrivileged, colReadOnly} {
-			if col == colReadOnly && t.get(rw, col) == "" {
+		for _, col := range []string{colEnabled, colPrivileged, colReadOnly, colMustChange} {
+			if slices.Contains(optionalColumns, col) && t.get(rw, col) == "" {
 				continue
 			}
 			if _, err := parseBool(t.get(rw, col)); err != nil {

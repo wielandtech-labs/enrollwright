@@ -201,14 +201,14 @@ var allowedValues = map[core.ChangeKind]values{
 	core.ChangeCreateOU: {must: []string{core.KeyPlacement}},
 	core.ChangeCreate: {
 		must:   []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement},
-		may:    []string{core.KeyEmail},
+		may:    []string{core.KeyEmail, core.KeyMustChangePassword},
 		fields: true,
 	},
 	core.ChangeUpdate:      {may: []string{core.KeyEmail}, fields: true},
 	core.ChangeMove:        {must: []string{core.KeyPlacement}},
 	core.ChangeAddGroup:    {must: []string{core.KeyGroup}},
 	core.ChangeRemoveGroup: {}, // the group is in Change.Before
-	core.ChangeSetPassword: {},
+	core.ChangeSetPassword: {may: []string{core.KeyMustChangePassword}},
 	core.ChangeEnable:      {must: []string{core.KeyEnabled}},
 	core.ChangeDisable:     {must: []string{core.KeyEnabled}},
 }
@@ -244,6 +244,9 @@ func checkValues(change core.Change) error {
 	}
 	if !change.Password.IsZero() && change.Kind != core.ChangeCreate && change.Kind != core.ChangeSetPassword {
 		return errors.New("the change must not carry a password")
+	}
+	if value, ok := change.After[core.KeyMustChangePassword]; ok && value != "true" {
+		return fmt.Errorf("the change sets %s to something other than true", core.KeyMustChangePassword)
 	}
 
 	enabled := change.After[core.KeyEnabled]
@@ -392,6 +395,8 @@ func alreadyCreated(change core.Change, a core.Account) bool {
 	for key, want := range change.After {
 		var same bool
 		switch key {
+		case core.KeyMustChangePassword:
+			same = true // an Account can't show it
 		case core.KeyStudentNumber:
 			same = a.StudentNumber == want
 		case core.KeyUsername:

@@ -66,15 +66,16 @@ func TestContract(t *testing.T) {
 			"a-1,,itadmin,itadmin@example.org,true,/Staff,,true,,\r\n"+
 			"a-2,000001,synced,synced@example.org,true,/Students/A,,false,,true\r\n"))
 		return contracttest.Target{
-			Connector:     d,
-			Prefix:        "ct",
-			EmailDomain:   "students.example.org",
-			Placements:    [2]string{"/Students/A", "/Students/B"},
-			Groups:        [2]string{"group-a", "group-b"},
-			Field:         "first_name",
-			ManyAccounts:  50,
-			CheckPassword: d.CheckPassword,
-			Protected:     []string{"a-1", "a-2"},
+			Connector:       d,
+			Prefix:          "ct",
+			EmailDomain:     "students.example.org",
+			Placements:      [2]string{"/Students/A", "/Students/B"},
+			Groups:          [2]string{"group-a", "group-b"},
+			Field:           "first_name",
+			ManyAccounts:    50,
+			CheckPassword:   d.CheckPassword,
+			CheckMustChange: d.CheckMustChange,
+			Protected:       []string{"a-1", "a-2"},
 		}
 	})
 }
@@ -246,6 +247,36 @@ func TestPasswordsAreSaltedHashes(t *testing.T) {
 	}
 }
 
+func TestMustChangeColumnAppearsWhenNeeded(t *testing.T) {
+	path := write(t, header+"\r\n")
+	d := open(t, path)
+	first := createChange("1", "a")
+	res, err := d.Apply(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := core.Change{Kind: core.ChangeSetPassword, StudentNumber: "1", TargetID: res.TargetID, BaseVersion: res.Version, Password: core.NewSecret("Brave-Copper-Kettle-87")}
+	if _, err := d.Apply(t.Context(), set); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(read(t, path), "must_change_password") {
+		t.Error("the column was added for nothing")
+	}
+	second := createChange("2", "b")
+	second.After[core.KeyMustChangePassword] = "true"
+	for range 2 { // the second time as a retry
+		if res, err = d.Apply(t.Context(), second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if on, err := d.CheckMustChange(t.Context(), res.TargetID); err != nil || !on {
+		t.Errorf("must change: %v, %v", on, err)
+	}
+	if strings.Count(read(t, path), "must_change_password") != 1 {
+		t.Error("the column is missing")
+	}
+}
+
 func TestApplyRefuses(t *testing.T) {
 	path := write(t, header+",aliases\r\n"+
 		ivy+",ivy; ivy.dunn\r\n"+
@@ -287,6 +318,8 @@ func TestApplyRefuses(t *testing.T) {
 		{"a disable that enables", edit("g-1", "001012", core.ChangeDisable, m{"enabled": "true"}), nil},
 		{"a password on a move", extraPassword, nil},
 		{"an empty password", edit("g-1", "001012", core.ChangeSetPassword, nil), nil},
+		{"a password that need not be changed", create(func(c *core.Change) { c.After["must_change_password"] = "false" }), nil},
+		{"a new password on a move", edit("g-1", "001012", core.ChangeMove, m{"placement": "/X", "must_change_password": "true"}), nil},
 		{"a group with a separator", edit("g-1", "001012", core.ChangeAddGroup, m{"group": "a;b"}), nil},
 		{"a group with a space at the end", edit("g-1", "001012", core.ChangeAddGroup, m{"group": "a "}), nil},
 		{"a line break", edit("g-1", "001012", core.ChangeMove, m{"placement": "/A\r\n/B"}), nil},

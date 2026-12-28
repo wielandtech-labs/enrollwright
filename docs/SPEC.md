@@ -575,6 +575,7 @@ LDAP cannot sync passwords, because AD lets a program set a password but never r
 ### What Enrollwright does itself
 
 - It writes the same first password to every target, so new accounts match from day one.
+- A plan says so when a new account or a new password must be changed at the next sign-in. Otherwise the account doesn’t ask for a change.
 - In AD districts it sets “must change at next sign-in” only in AD. A change forced in Google would not travel back to AD.
 - With single sign-on it sets the flag only in Microsoft, since Google [ignores its own flag](https://developers.google.com/admin-sdk/directory/reference/rest/v1/users) for those users.
 - It checks that each writable domain controller has Password Sync installed and running, and alerts when one does not.

@@ -38,6 +38,11 @@ const (
 	KeyEnabled       = "enabled"   // "true" or "false"
 	KeyPlacement     = "placement" // also the path for create_ou
 	KeyGroup         = "group"     // one group for each change
+
+	// KeyMustChangePassword is only for create and set_password, and only with
+	// the value "true". The student must then choose a new password at the next
+	// sign-in. Without it, the account doesn't ask for one after the change.
+	KeyMustChangePassword = "must_change_password"
 )
 
 // Names for Account.Fields and DesiredAccount.Fields. Each connector maps them

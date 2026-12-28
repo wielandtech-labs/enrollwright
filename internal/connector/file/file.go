@@ -153,6 +153,23 @@ func (r *Reader) CheckPassword(ctx context.Context, targetID string, password co
 	return passwordMatches(t.get(rw, colPasswordHash), password), nil
 }
 
+// CheckMustChange reports whether the student must choose a new password at the
+// next sign-in, for tests.
+func (r *Reader) CheckMustChange(ctx context.Context, targetID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	t, err := r.load()
+	if err != nil {
+		return false, err
+	}
+	rw, err := t.find(targetID)
+	if err != nil {
+		return false, err
+	}
+	return t.mustChange(rw), nil
+}
+
 func (r *Reader) load() (*table, error) {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
@@ -240,6 +257,11 @@ func (t *table) account(rw *row) core.Account {
 		ReadOnly:      readOnly,
 		Version:       t.version(rw),
 	}
+}
+
+func (t *table) mustChange(rw *row) bool {
+	on, _ := parseBool(t.get(rw, colMustChange)) // checkRows has refused anything else
+	return on
 }
 
 // version is a hash of the row's values. It ignores empty cells, because adding
