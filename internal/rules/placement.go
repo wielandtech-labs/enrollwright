@@ -66,3 +66,41 @@ func escapeRDN(value string) string {
 	}
 	return b.String()
 }
+
+// SplitPlacement returns the OUs of a placement from the top down, in the
+// target's spelling, such as OU=Students and OU=Grade 9.
+func SplitPlacement(target config.Target, placement string) []string {
+	if target != config.TargetAD {
+		return strings.FieldsFunc(placement, func(r rune) bool { return r == '/' })
+	}
+	var parts []string
+	start, escaped := 0, false
+	for i, r := range placement {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == ',':
+			parts = append(parts, placement[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(placement) {
+		parts = append(parts, placement[start:])
+	}
+	slices.Reverse(parts)
+	return parts
+}
+
+// JoinPlacement puts one OU from SplitPlacement inside a parent. The parent is
+// empty for an OU at the top.
+func JoinPlacement(target config.Target, parent, ou string) string {
+	switch {
+	case target != config.TargetAD:
+		return parent + "/" + ou
+	case parent == "":
+		return ou
+	}
+	return ou + "," + parent
+}

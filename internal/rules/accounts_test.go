@@ -498,3 +498,49 @@ func TestAccountOrderDoesNotDependOnInput(t *testing.T) {
 		t.Error("the order of the students changed the result")
 	}
 }
+
+func TestGroupNames(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "google", "")
+	settings.Groups = append(settings.Groups,
+		config.Group{Name: "class-{{ .GradYear }}"}, config.Group{Name: "club-{{ .Username }}"})
+	left := pupil("2", "Sam", "Fox") // a student who left still counts
+	left.Status, left.School, left.Extra["homeroom"] = core.StatusInactive, "400", "12B"
+	students := []core.Student{pupil("1", "Alex", "Smith"), left}
+	saved := []Username{{StudentNumber: "1", Username: "30asmith"}}
+
+	want := []string{"class-2030", "club-30asmith", "homeroom-12B", "students-300", "students-400"}
+	got, err := GroupNames(settings, students, saved, december(), 0)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	// In summer the year isn't known. The other names still are.
+	july := time.Date(2027, time.July, 10, 12, 0, 0, 0, time.UTC)
+	got, err = GroupNames(settings, students, saved, july, 0)
+	if err != nil || !slices.Equal(got, want[1:]) {
+		t.Errorf("in summer: got %q, %v, want %q", got, err, want[1:])
+	}
+}
+
+func TestSplitAndJoinPlacement(t *testing.T) {
+	names := []string{"Students", `A/B, "North" \ + #1`, "Grade 9"}
+	for _, target := range []config.Target{config.TargetAD, config.TargetGoogle, config.TargetEntra} {
+		if target != config.TargetAD {
+			names[1] = `A, B\`
+		}
+		full, err := Placement(target, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := SplitPlacement(target, full)
+		if len(parts) != len(names) {
+			t.Fatalf("%s: %q splits into %q", target, full, parts)
+		}
+		path := ""
+		for i, part := range parts {
+			path = JoinPlacement(target, path, part)
+			if want, _ := Placement(target, names[:i+1]); path != want {
+				t.Errorf("%s: level %d is %q, want %q", target, i+1, path, want)
+			}
+		}
+	}
+}

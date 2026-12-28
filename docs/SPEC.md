@@ -77,6 +77,38 @@ Three design rules follow from this.
 
 A connector that can create OUs must also list the ones that exist, including empty ones, so that a plan creates only what is missing. Each change creates one OU and fails if the parent OU is missing. A new school and its first grade are therefore two changes, and a preview shows both.
 
+### Plans
+
+A plan is the ordered list of changes for one run, across every target, plus the review items. Accounts are matched by student number only. The same input always gives the same plan.
+
+Changes run in this order, so that each one finds what it needs:
+
+1. Create OUs, parents first
+2. Create accounts
+3. Update the email and fields
+4. Move accounts
+5. Add to groups, then remove from groups
+6. Set new passwords
+7. Enable accounts
+8. Disable accounts
+
+- Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t.
+- Plans hold no passwords. A password is filled in when the change is applied.
+- A new password comes before the enable, so that a returning student’s old password never works on an open account.
+- A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
+- Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
+- OU, group and user names that differ only in letter case count as the same.
+
+These review items come from comparing with the directory. Those under [Usernames](#usernames) and [Account contents](#account-contents) are repeated in the plan.
+
+| Review item | Meaning |
+| --- | --- |
+| `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
+| `account_disabled` | The student should have an active account, but someone else turned it off |
+| `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported |
+| `unknown_student` | An account has a student number that was never imported |
+| `unlinked_accounts` | How many accounts in a target have no student number, such as those of staff. One item for each target |
+
 ## SIS import
 
 The first importer reads CSV files from a folder, in either OneRoster format or a custom column mapping. OneRoster is the common K-12 roster standard, and [version 1.2](https://www.imsglobal.org/node/204051) is the current final release. The SIS, or an SFTP server the district already runs, drops the files.
