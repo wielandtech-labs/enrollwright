@@ -421,3 +421,39 @@ func TestFilesArePrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenExisting(t *testing.T) {
+	folder := t.TempDir()
+	path := filepath.Join(folder, "typo.db")
+	if _, err := OpenExisting(t.Context(), path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("OpenExisting = %v, want os.ErrNotExist", err)
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("it left %v behind (%v)", entries, err)
+	}
+
+	closeStore(t, open(t, path))
+	s, err := OpenExisting(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeStore(t, s)
+}
+
+func TestMappingHashMigrationKeepsImports(t *testing.T) {
+	all := migrations
+	t.Cleanup(func() { migrations = all })
+	path := filepath.Join(t.TempDir(), "old.db")
+	migrations = all[:1]
+	old := open(t, path)
+	mustExec(t, old.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
+		VALUES ('a.csv', 'abc', '2027-07-01T04:30:00.000Z', 1, 1)`)
+	closeStore(t, old)
+
+	migrations = all
+	got, found, err := open(t, path).LatestImport(t.Context())
+	if err != nil || !found || got.FileHash != "abc" || got.MappingHash != "" {
+		t.Errorf("LatestImport = %+v, %v, %v", got, found, err)
+	}
+}

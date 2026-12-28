@@ -16,12 +16,13 @@ import (
 
 const file = "enrollwright.yaml"
 
-// minimal has only the required keys, on lines 1 to 14.
+// minimal has only the required keys, on lines 1 to 15.
 const minimal = `district:
   timezone: America/Detroit
 source:
-  type: mapped-csv
+  type: oneroster-csv
   path: 'D:\incoming'
+  after_import: delete
 targets:
   - google
 username:
@@ -86,8 +87,11 @@ func TestLoadExample(t *testing.T) {
 	}
 	want := &Settings{
 		District: District{Timezone: detroit},
-		Source:   Source{Type: SourceOneRoster, Path: `D:\enrollwright\incoming`},
-		Targets:  []Target{TargetAD, TargetGoogle},
+		Source: Source{
+			Type: SourceOneRoster, Path: `D:\enrollwright\incoming`, SettleFor: time.Minute,
+			AfterImport: AfterImportArchive, ArchivePath: `D:\enrollwright\archive`,
+		},
+		Targets: []Target{TargetAD, TargetGoogle},
 		Username: Username{
 			Templates: []string{
 				"{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}",
@@ -129,6 +133,7 @@ func TestDefaultsMatchExample(t *testing.T) {
 		t.Error("allow_ad_and_entra is on by default")
 	}
 	if got.Username.OnCollision != example.Username.OnCollision || got.Username.OnNameChange != example.Username.OnNameChange ||
+		got.Source.SettleFor != example.Source.SettleFor ||
 		got.Password != example.Password || got.Lifecycle != example.Lifecycle ||
 		got.Rollover != example.Rollover || got.Limits != example.Limits {
 		t.Errorf("defaults differ from the example:\ngot  %+v\nwant %+v", got, example)
@@ -215,9 +220,9 @@ func TestProblems(t *testing.T) {
 		{"unknown time zone", "district:\n  timezone: Detroit", 2, "district.timezone", "America/Detroit"},
 		{"server time zone", "district:\n  timezone: Local", 2, "district.timezone", "America/Detroit"},
 		{"empty time zone", "district:\n  timezone: ''", 2, "district.timezone", "America/Detroit"},
-		{"unknown source", "source:\n  type: xml\n  path: x", 2, "source.type", "oneroster-csv or mapped-csv"},
-		{"blank path", "source:\n  type: mapped-csv\n  path: ' '", 3, "source.path", "folder"},
-		{"path changed by double quotes", "source:\n  type: mapped-csv\n  path: \"D:\\enrollwright\"", 3, "source.path", "single quotes"},
+		{"unknown source", "source:\n  type: xml\n  path: x\n  after_import: delete", 2, "source.type", "oneroster-csv or mapped-csv"},
+		{"blank path", "source:\n  type: oneroster-csv\n  path: ' '\n  after_import: delete", 3, "source.path", "folder"},
+		{"path changed by double quotes", "source:\n  type: oneroster-csv\n  path: \"D:\\enrollwright\"\n  after_import: delete", 3, "source.path", "single quotes"},
 		{"unknown target", "targets:\n  - google\n  - okta", 3, "targets[1]", "active_directory, entra or google"},
 		{"repeated target", "targets:\n  - google\n  - google", 3, "targets[1]", "already listed on line 2"},
 		{"no targets", "targets: []", 1, "targets", "one or more"},
@@ -278,8 +283,9 @@ func TestTemplatesAreCheckedWhenSettingsLoad(t *testing.T) {
 	text := `district:
   timezone: America/Detroit
 source:
-  type: mapped-csv
+  type: oneroster-csv
   path: 'in'
+  after_import: delete
 targets: [google]
 username:
   templates:
@@ -298,12 +304,12 @@ groups:
 		line         int
 		key, message string
 	}{
-		{10, "username.templates[1]", "not known yet"},
-		{11, "email", "unknown field .Frist"},
-		{11, "email", `unknown function "title"`},
-		{13, "password.initial", "must always include a field"},
-		{16, "placement.ou", "loops"},
-		{18, "groups[0].name", "not valid"},
+		{11, "username.templates[1]", "not known yet"},
+		{12, "email", "unknown field .Frist"},
+		{12, "email", `unknown function "title"`},
+		{14, "password.initial", "must always include a field"},
+		{17, "placement.ou", "loops"},
+		{19, "groups[0].name", "not valid"},
 	}
 	got := problemsOf(t, text)
 	if len(got) != len(want) {
@@ -329,9 +335,9 @@ func TestWholeFileProblems(t *testing.T) {
 		{"empty", "", 1, "empty"},
 		{"only comments", "# nothing here\n", 1, "empty"},
 		{"list", "- a\n", 1, "these keys: district"},
-		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 17, "not valid YAML"},
+		{"bad indentation", minimal + "limits:\n  a: 1\n b: 2\n", 18, "not valid YAML"},
 		{"Windows path in double quotes", "email: x\nsource:\n  path: \"D:\\sis\"\n", 3, "single quotes"},
-		{"two documents", minimal + "---\nemail: x\n", 15, "only one YAML document"},
+		{"two documents", minimal + "---\nemail: x\n", 16, "only one YAML document"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -355,7 +361,7 @@ func TestEveryRequiredKeyIsReported(t *testing.T) {
 	}
 	want := []string{
 		"district.timezone", "targets", "username.templates", "email", "placement.mode", "placement.ou", // line 1
-		"limits.max_disable_percent", "source.type", "source.path",
+		"limits.max_disable_percent", "source.type", "source.path", "source.after_import",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)

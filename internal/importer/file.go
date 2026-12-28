@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package importer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+)
+
+// maxFileSize is far above any real export. 10,000 students take about 1 MB.
+const maxFileSize = 256 << 20
+
+// find returns the one file that the settings name. Choosing between several
+// would be a guess.
+func find(src config.Source) (string, error) {
+	entries, err := os.ReadDir(src.Path)
+	if err != nil {
+		return "", fmt.Errorf("look for the export: %w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		// Windows ignores letter case in file names, so do that everywhere.
+		match, err := path.Match(strings.ToLower(src.File), strings.ToLower(entry.Name()))
+		if err != nil {
+			return "", fmt.Errorf("look for the export: %w", err)
+		}
+		if match && entry.Type().IsRegular() {
+			names = append(names, entry.Name())
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "", reject("no file named %s in %s", src.File, src.Path)
+	case 1:
+		return filepath.Join(src.Path, names[0]), nil
+	default:
+		return "", reject("%d files are named %s in %s; leave only the one to import: %s",
+			len(names), src.File, src.Path, strings.Join(names, ", "))
+	}
+}
+
+// same reports whether a file looks untouched between two checks.
+func same(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// maxWaits is how many settle periods to wait for a file that keeps changing.
+const maxWaits = 10
+
+// waitUntilSettled returns once the file has not changed for the whole period.
+// The modified time alone proves nothing, because a copy can carry an old one.
+func waitUntilSettled(ctx context.Context, name string, period time.Duration) (os.FileInfo, error) {
+	last, err := os.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("check the export: %w", err)
+	}
+	started := time.Now()
+	unchangedSince := started
+	for time.Since(unchangedSince) < period {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(time.Second, period)):
+		}
+		now, err := os.Stat(name)
+		if err != nil {
+			return nil, fmt.Errorf("check the export: %w", err)
+		}
+		if !same(last, now) {
+			last, unchangedSince = now, time.Now()
+			if time.Since(started) >= maxWaits*period {
+				return nil, reject("%s was still changing after %s; try again later", filepath.Base(name), maxWaits*period)
+			}
+		}
+	}
+	return last, nil
+}
+
+// read returns the whole file, if it is still as it was when it settled.
+func read(name string, settled os.FileInfo) (_ []byte, err error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("read the export: %w", err)
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	if settled.Size() > maxFileSize {
+		return nil, reject("%s is larger than %d MB", filepath.Base(name), maxFileSize>>20)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read the export: %w", err)
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read the export: %w", err)
+	}
+	current, err := os.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("read the export: %w", err)
+	}
+	if !same(settled, opened) || !same(settled, current) || int64(len(data)) != settled.Size() {
+		return nil, reject("%s changed while it was being read; try again later", filepath.Base(name))
+	}
+	return data, nil
+}
+
+// prepareArchive creates the archive folder. It runs before anything is saved,
+// so that a wrong path is noticed first.
+func prepareArchive(src config.Source) error {
+	if src.AfterImport != config.AfterImportArchive {
+		return nil
+	}
+	if err := os.MkdirAll(src.ArchivePath, 0o700); err != nil {
+		return fmt.Errorf("create the archive folder: %w", err)
+	}
+	archive, err := os.Stat(src.ArchivePath)
+	if err != nil {
+		return fmt.Errorf("check the archive folder: %w", err)
+	}
+	incoming, err := os.Stat(src.Path)
+	if err != nil {
+		return fmt.Errorf("check the export folder: %w", err)
+	}
+	// The settings can name one folder in two ways, such as through a link.
+	if os.SameFile(archive, incoming) {
+		return errors.New("source.archive_path is the same folder as source.path, so archived files would be imported again")
+	}
+	return nil
+}
+
+// clearAway deletes or archives a file that has been imported. If a newer export has
+// taken its place, that one stays.
+func clearAway(src config.Source, name string, settled os.FileInfo, data []byte, now time.Time) error {
+	current, err := os.Stat(name)
+	if err != nil {
+		return err
+	}
+	if !same(settled, current) {
+		return fmt.Errorf("%s has changed since it was read, so it was left in place", filepath.Base(name))
+	}
+	switch src.AfterImport {
+	case config.AfterImportDelete:
+	case config.AfterImportArchive:
+		// Writing a copy works across disks, never replaces a file, and keeps
+		// other users from reading it.
+		if err := archive(src.ArchivePath, filepath.Base(name), data, now); err != nil {
+			return err
+		}
+	default:
+		return errors.New("source.after_import is not set")
+	}
+	return os.Remove(name)
+}
+
+func archive(folder, name string, data []byte, now time.Time) (err error) {
+	stamp := now.UTC().Format("20060102T150405.000Z")
+	target := filepath.Join(folder, stamp+"-"+name)
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(target)) // not a whole copy
+	}
+	return nil
+}

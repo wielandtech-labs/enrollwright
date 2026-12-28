@@ -158,6 +158,47 @@ func (s *section) list(key, allowed string, isRequired bool) []item {
 	return items
 }
 
+type entry struct {
+	key  string
+	path string
+	node *yaml.Node
+}
+
+// entries reads a mapping whose keys the district chooses. It reports keys that
+// are repeated or that parseKey refuses.
+func (s *section) entries(key, allowed, allowedKeys string, parseKey func(string) (string, bool)) []entry {
+	node := s.fields[key]
+	if node == nil {
+		return nil
+	}
+	path := s.join(key)
+	if node.Kind != yaml.MappingNode {
+		s.c.wrong(node, path, allowed)
+		return nil
+	}
+	var entries []entry
+	lines := map[string]int{}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k, val := node.Content[i], node.Content[i+1]
+		keyPath := path + "." + keyName(k)
+		if k.Kind == yaml.ScalarNode && s.c.credentials(k, val, keyPath) {
+			continue
+		}
+		name, ok := parseKey(k.Value)
+		if k.Kind != yaml.ScalarNode || !ok {
+			s.c.add(k.Line, keyPath, "this name is not allowed; use "+allowedKeys)
+			continue
+		}
+		if first, repeated := lines[name]; repeated {
+			s.c.add(k.Line, keyPath, fmt.Sprintf("already set on line %d; set each key once", first))
+			continue
+		}
+		lines[name] = k.Line
+		entries = append(entries, entry{name, keyPath, val})
+	}
+	return entries
+}
+
 func (s *section) missing(key, allowed string) {
 	if !s.broken {
 		s.c.add(s.line, s.join(key), "required but missing; use "+allowed)

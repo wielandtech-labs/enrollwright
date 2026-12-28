@@ -18,6 +18,7 @@ type Import struct {
 	ID           int64  // set by SaveImport
 	Source       string // where it came from, such as the file name
 	FileHash     string
+	MappingHash  string // of the settings used to read the file
 	ImportedAt   time.Time
 	StudentCount int // set by SaveImport
 	ActiveCount  int // set by SaveImport
@@ -59,9 +60,9 @@ func saveImport(ctx context.Context, tx *sql.Tx, imp Import, students []core.Stu
 		}
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
-		VALUES (?, ?, ?, ?, ?)`,
-		imp.Source, imp.FileHash, formatTime(imp.ImportedAt), imp.StudentCount, imp.ActiveCount)
+		INSERT INTO imports (source, file_hash, mapping_hash, imported_at, student_count, active_count)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		imp.Source, imp.FileHash, imp.MappingHash, formatTime(imp.ImportedAt), imp.StudentCount, imp.ActiveCount)
 	if err != nil {
 		return Import{}, err
 	}
@@ -120,9 +121,9 @@ func (v *View) LatestImport(ctx context.Context) (Import, bool, error) {
 	var imp Import
 	var importedAt string
 	err := v.db.QueryRowContext(ctx, `
-		SELECT id, source, file_hash, imported_at, student_count, active_count
+		SELECT id, source, file_hash, mapping_hash, imported_at, student_count, active_count
 		FROM imports ORDER BY id DESC LIMIT 1`).
-		Scan(&imp.ID, &imp.Source, &imp.FileHash, &importedAt, &imp.StudentCount, &imp.ActiveCount)
+		Scan(&imp.ID, &imp.Source, &imp.FileHash, &imp.MappingHash, &importedAt, &imp.StudentCount, &imp.ActiveCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Import{}, false, nil
 	}
