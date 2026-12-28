@@ -9,6 +9,7 @@
 # Local settings, credentials and state
 /enrollwright.yaml
 /secrets/
+/.ad-test/
 .env
 .env.*
 *.pem

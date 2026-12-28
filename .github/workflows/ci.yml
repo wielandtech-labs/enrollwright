@@ -22,6 +22,20 @@ jobs:
       - run: make check
       - run: make cross-build
 
+  active-directory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      # Fails if the domain takes two minutes or more, image build included.
+      - run: timeout 120 make ad-up
+      - run: make test-ad
+      - if: always()
+        run: make ad-down
+
   windows:
     runs-on: windows-latest
     steps:
