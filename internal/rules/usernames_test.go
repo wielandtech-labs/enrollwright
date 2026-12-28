@@ -285,6 +285,18 @@ func TestTemplateResultsThatDoNotFit(t *testing.T) {
 	check(t, input(noYear), nil, []string{"1:no_username"})
 }
 
+func TestExtraFieldInAUsername(t *testing.T) {
+	alex := student("1", "Alex", "", "Smith")
+	alex.Extra = map[string]string{"badge": "B7"}
+	in := input(alex)
+	in.Settings.Templates = []string{"{{ .Extra.badge | slug }}"}
+	in.Extra = []string{"badge"}
+	assigned, review := mustAssign(t, in)
+	if len(assigned) != 1 || assigned[0].Username.Username != "b7" || len(review) != 0 {
+		t.Errorf("got %+v and %+v, want b7", assigned, review)
+	}
+}
+
 func TestBadInput(t *testing.T) {
 	alex := student("1", "Alex", "", "Smith")
 	tests := map[string]func(*UsernameInput){

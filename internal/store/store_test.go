@@ -239,7 +239,12 @@ func TestOldUsernamesGetTheCurrentName(t *testing.T) {
 	released := migrations
 	setMigrations(t, released[:1])
 	s, path := newStore(t)
-	saveTestImport(t, s, student("1"))
+	// SaveImport can only write to the newest version of the tables.
+	mustExec(t, s.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
+		VALUES ('a.csv', 'abc', ?, 1, 1)`, formatTime(testTime))
+	mustExec(t, s.db, `INSERT INTO students (student_number, status, first_name, middle_name, last_name, preferred_name,
+			grade, school_code, grad_year, exit_reason, extra, last_import_id)
+		VALUES ('1', 'active', 'Alex', '', 'Smith', '', '9', '300', 0, '', '{}', 1)`)
 	mustExec(t, s.db, `INSERT INTO reserved_usernames (username, username_key, student_number, reserved_at) VALUES
 		('a', 'A', '1', ?), ('b', 'B', '1', ?), ('c', 'C', '2', ?)`,
 		formatTime(testTime), formatTime(testTime), formatTime(testTime))
@@ -464,9 +469,8 @@ func TestOpenExisting(t *testing.T) {
 
 func TestMappingHashMigrationKeepsImports(t *testing.T) {
 	all := migrations
-	t.Cleanup(func() { migrations = all })
 	path := filepath.Join(t.TempDir(), "old.db")
-	migrations = all[:1]
+	setMigrations(t, all[:2])
 	old := open(t, path)
 	mustExec(t, old.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
 		VALUES ('a.csv', 'abc', '2027-07-01T04:30:00.000Z', 1, 1)`)
