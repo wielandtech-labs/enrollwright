@@ -75,7 +75,7 @@ func TestParse(t *testing.T) {
 		"blank lines":                 strings.Replace(text, header, header+"\n\n", 1) + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := Parse([]byte(data), testMapping())
+			got, _, err := Parse([]byte(data), testMapping())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,7 +127,7 @@ func TestParseProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			students, err := Parse([]byte(tt.text), testMapping())
+			students, _, err := Parse([]byte(tt.text), testMapping())
 			r := rejection(t, err)
 			if students != nil {
 				t.Error("got students together with an error")
@@ -161,7 +161,7 @@ func TestParseEncodingProblems(t *testing.T) {
 		"another encoding":       {header + "1,0,Jos\x81,B,9,1,,,,,\n", "not in UTF-8 or Windows-1252"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Parse([]byte(tt.data), testMapping())
+			_, _, err := Parse([]byte(tt.data), testMapping())
 			if r := rejection(t, err); len(r.Problems) != 1 || !strings.Contains(r.Error(), tt.want) {
 				t.Errorf("got %v, want %q", err, tt.want)
 			}
@@ -170,7 +170,7 @@ func TestParseEncodingProblems(t *testing.T) {
 }
 
 func TestRejectionIsShort(t *testing.T) {
-	_, err := Parse([]byte(header+strings.Repeat("x\n", 500)), testMapping())
+	_, _, err := Parse([]byte(header+strings.Repeat("x\n", 500)), testMapping())
 	if got := err.Error(); strings.Count(got, "\n") != maxShown+1 || !strings.HasSuffix(got, "and 480 more") {
 		t.Errorf("got %s", got)
 	}
@@ -180,7 +180,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte(header + goodRow))
 	f.Add([]byte("\ufeff\"ID\"\t\"\n\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		students, err := Parse(data, testMapping())
+		students, _, err := Parse(data, testMapping())
 		if (students == nil) == (err == nil) {
 			t.Fatalf("students = %v, err = %v; want exactly one", students, err)
 		}

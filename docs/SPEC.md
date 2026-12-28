@@ -117,7 +117,7 @@ The first importer reads CSV files from a folder, in either OneRoster format or 
 
 | SIS | First route | Watch for |
 | --- | --- | --- |
-| PowerSchool | [Data Export Manager](https://amplifiedlabs.zendesk.com/hc/en-us/articles/4402066448403-Sync-Job-Data-Requirements) on a schedule, custom mapping | Built first. The export must include inactive students. [Status codes](https://powerschool.misd.net/State_Reporting/PowerSchool-State-Reporting-Procedures-for-General-Collections-2023-241.docx) include 0 for active, -1 for pre-registered and 3 for graduated |
+| PowerSchool | [Data Export Manager](https://amplifiedlabs.zendesk.com/hc/en-us/articles/4402066448403-Sync-Job-Data-Requirements) on a schedule, `powerschool` [preset](#powerschool-preset) | Built first, and experimental until a real export confirms it. The export must include inactive students. [Status codes](https://powerschool.misd.net/State_Reporting/PowerSchool-State-Reporting-Procedures-for-General-Collections-2023-241.docx) include 0 for active, -1 for pre-registered and 3 for graduated |
 | Infinite Campus | OneRoster 1.1 files from the Data Extract Utility | Campus offers the files [as a courtesy](https://files.helpdocs.io/z2y71lhe15/other/1647266852611/one-roster-csv-extract-configuration.pdf) and prefers its API |
 | Skyward | Scheduled export, custom mapping | SMS 2.0 and Qmlativ are different products and need separate presets |
 
@@ -226,6 +226,8 @@ limits:
 | `source.student_key` | Required for `oneroster-csv` | `identifier`, `sourcedId`, or `userIds:TYPE` for one type of ID in the `userIds` column, such as `userIds:SIS`. See [OneRoster files](#oneroster-files) |
 | `source.file` | Required for `mapped-csv` | A file name without a folder. `*` and `?` stand for other characters, and letter case is ignored |
 | `source.values` | See [Column mapping](#column-mapping) | For `oneroster-csv`, only `grade` and `school_code` |
+| `source.preset` | No preset | `powerschool`. Only for `mapped-csv`. See [PowerSchool preset](#powerschool-preset) |
+| `source.allow_no_inactive` | `false` | `true` or `false`. Only with a preset. `true` accepts an export without any inactive student |
 | `source.columns`, `source.extra`, `source.date_format` | See [Column mapping](#column-mapping) | Only for `mapped-csv` |
 | `targets` | Required | One or more of `active_directory`, `entra` and `google` |
 | `allow_ad_and_entra` | `false` | `true` or `false`. Listing both AD and Entra is refused unless this is `true`; it is for districts where some students exist only in Entra |
@@ -283,7 +285,29 @@ source:
 - `values` translates cells of `status`, `grade`, `school_code` and `exit_reason`. A cell that is not listed is used as it is, so an unknown status or grade rejects the import.
 - `extra` gives a column a name of letters, digits and `_`, starting with a letter. Names that look like a credential, such as `password`, are refused.
 - `date_format` is `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
-- Column names and values must match exactly, including letter case. Spaces around a cell are removed.
+- Column names and values must match exactly, including letter case. Spaces around a cell are removed. With a preset, letter case in column names doesn’t matter.
+
+### PowerSchool preset
+
+`preset: powerschool` is a built-in column mapping for a Data Export Manager export of the Students table. It is experimental until a district confirms it with real headers. [docs/sis/powerschool.md](sis/powerschool.md) lists the columns, the codes and a public source for each.
+
+```yaml
+source:
+  type: mapped-csv
+  preset: powerschool
+  path: 'D:\enrollwright\incoming'
+  file: 'students*.csv'
+  after_import: delete
+```
+
+- `columns`, `values`, `extra` and `date_format` still work. An entry replaces the preset’s own for that field or code only. The exception is naming another column for `status` or `grade`: the preset’s codes for that field then no longer apply, so list the column’s own codes in `values`.
+- Headers may have a `STUDENTS.` prefix. If a column that is used is there both with and without it, the import is rejected.
+- Rows with status `4`, historical, are left out and counted in the summary. Nothing else in them is checked.
+- Status `3` gives the exit reason `graduated`, unless `values.exit_reason` lists the row’s exit code. That stays so if `values.status` lists `3` as `inactive`.
+- Grade `99` means grade 12 for a student with status `3`, because PowerSchool moves graduates there. For anyone else it rejects the import, like every unknown code.
+- An export without any inactive student is rejected, because it probably filters them out. `allow_no_inactive: true` accepts it.
+
+`enrollwright config init --sis powerschool --config PATH` writes a commented settings file, and never replaces a file. The settings that only the district can decide have no value, so `config check` refuses the file until they are filled in.
 
 ### Templates
 
