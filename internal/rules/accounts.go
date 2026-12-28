@@ -467,6 +467,40 @@ func (b *builder) render(data tmpl.Data) (rendered, []string) {
 	return r, problems
 }
 
+// GroupNames returns every group name that the settings give for these students,
+// sorted. Enrollwright may remove a student from these groups and no others. A
+// name that can't be worked out for a student is left out.
+//
+// Pass every student ever imported, including those who have left the district.
+// That is not enough on its own: once the last student in school 500 moves to
+// another school, nothing gives the name of school 500's group any more. So keep
+// the names from earlier runs too. SchoolYearEnd is as in AccountInput.
+func GroupNames(settings *config.Settings, students []core.Student, saved []Username, today time.Time, schoolYearEnd int) ([]string, error) {
+	templates, err := ParseTemplates(settings)
+	if err != nil {
+		return nil, fmt.Errorf("work out group names: %w", err)
+	}
+	if schoolYearEnd == 0 {
+		schoolYearEnd, _ = SchoolYearEnd(today, settings)
+	}
+	usernames := make(map[string]string, len(saved))
+	for _, u := range saved {
+		usernames[u.StudentNumber] = u.Username
+	}
+	names := map[string]bool{}
+	for _, s := range students {
+		// Without a year, only the templates that need it give no name.
+		s.GradYear, _ = GraduationYear(s, schoolYearEnd)
+		data := tmpl.Data{Student: s, Username: usernames[s.StudentNumber]}
+		for _, t := range templates.Groups {
+			if name, err := renderChecked(t, data, checkText); err == nil && name != "" {
+				names[name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
 // renderChecked renders a template and returns the result only if check accepts
 // it.
 func renderChecked(t *tmpl.Template, data tmpl.Data, check func(string) error) (string, error) {
