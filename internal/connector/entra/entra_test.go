@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/contracttest"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/entra/graphtest"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -707,7 +708,7 @@ func TestNextLinkToAnotherServer(t *testing.T) {
 	}
 }
 
-func TestCheckAccess(t *testing.T) {
+func TestCheck(t *testing.T) {
 	const wide = "in the whole tenant, staff included"
 	without := func(name string) func(*fixture) {
 		return func(f *fixture) {
@@ -719,20 +720,20 @@ func TestCheckAccess(t *testing.T) {
 		problem string // the only one, or empty
 		note    string
 	}{
-		"ready":                    {note: "User Administrator role on the administrative unit"},
-		"valid until":              {note: "The certificate is valid until"},
+		"ready":                    {note: "ok The User Administrator role on the administrative unit"},
+		"valid until":              {note: "it is valid until"},
 		"no directory permission":  {change: without("Directory.Read.All"), problem: "Directory.Read.All"},
-		"no eligibility":           {change: without("RoleEligibilitySchedule.Read.Directory"), problem: "RoleEligibilitySchedule.Read.Directory is missing"},
-		"can't create":             {change: without("User.Create"), note: "can't create accounts. That needs User.Create."},
+		"no eligibility":           {change: without("RoleEligibilitySchedule.Read.Directory"), problem: "RoleEligibilitySchedule.Read.Directory needed to notice admins"},
+		"can't create":             {change: without("User.Create"), note: "note User.Create the app doesn't have it, so it can't create accounts"},
 		"no role for passwords":    {change: func(f *fixture) { f.RoleScope = "" }, problem: "to reset passwords"},
-		"role on another unit":     {change: func(f *fixture) { f.RoleScope = "/administrativeUnits/other" }, problem: "does not have the User Administrator role"},
+		"role on another unit":     {change: func(f *fixture) { f.RoleScope = "/administrativeUnits/other" }, problem: "User Administrator role on the administrative unit"},
 		"role in the whole tenant": {change: func(f *fixture) { f.RoleScope = "/" }, note: wide},
 		"wide permission":          {change: func(f *fixture) { f.Permissions = append(f.Permissions, "GroupMember.ReadWrite.All") }, note: wide},
 		"dynamic unit":             {change: func(f *fixture) { f.UnitProperties = map[string]any{"membershipType": "Dynamic"} }, problem: "dynamic membership"},
 		"hidden members":           {change: func(f *fixture) { f.UnitProperties = map[string]any{"visibility": "HiddenMembership"} }, problem: "hides its members"},
 		"placement group": {change: func(f *fixture) {
 			f.AddGroup("high students", true, nil)
-		}, problem: `The placement group "High students" can't be used: several groups`},
+		}, problem: `The placement group "High students" it can't be used: several groups`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -744,9 +745,17 @@ func TestCheckAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			notes, problems, err := r.CheckAccess(t.Context())
+			checks, err := r.Check(t.Context())
 			if err != nil {
 				t.Fatal(err)
+			}
+			var notes, problems []string
+			for _, c := range checks {
+				if c.State == connector.CheckMissing {
+					problems = append(problems, c.Permission+" "+c.Detail)
+				} else {
+					notes = append(notes, string(c.State)+" "+c.Permission+" "+c.Detail)
+				}
 			}
 			if tc.problem == "" && len(problems) > 0 || tc.problem != "" && (len(problems) != 1 || !strings.Contains(problems[0], tc.problem)) {
 				t.Errorf("problems: got %q, want %q", problems, tc.problem)
@@ -774,8 +783,12 @@ func TestMissingUnit(t *testing.T) {
 	if _, err := r.List(t.Context()); err == nil || !strings.Contains(err.Error(), "entra.administrative_unit does not exist") {
 		t.Errorf("got %v", err)
 	}
-	if _, problems, err := r.CheckAccess(t.Context()); err != nil || len(problems) != 2 {
-		t.Errorf("got %q and %v", problems, err)
+	checks, err := r.Check(t.Context())
+	isMissing := func(c connector.Check) bool {
+		return c.State == connector.CheckMissing && strings.Contains(c.Detail, "does not exist")
+	}
+	if err != nil || !slices.ContainsFunc(checks, isMissing) {
+		t.Errorf("got %v and %v", checks, err)
 	}
 }
 

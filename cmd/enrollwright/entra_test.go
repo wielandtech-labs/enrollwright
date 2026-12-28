@@ -160,18 +160,15 @@ func TestEntraNeedsItsSecret(t *testing.T) {
 	}
 }
 
-func TestTargetCheck(t *testing.T) {
+func TestEntraTargetCheck(t *testing.T) {
 	d, tenant, _, _ := newEntraDistrict(t)
 	d.target(0, "check", "entra") // there is no database yet
-	d.wantOutput("The sign-in works.", "User Administrator role on the administrative unit", "No problems found.")
+	d.wantOutput("Sign-in with the certificate", "entra (tenant "+graphtest.Tenant+"): nothing is missing. Nothing was changed.")
 	tenant.RoleScope = ""
 	tenant.Permissions = []string{"Directory.Read.All"}
 	d.target(1, "check", "entra")
-	d.wantOutput("Problem: The application permission RoleEligibilitySchedule.Read.Directory is missing.",
-		"Problem: The app does not have the User Administrator role", "to reset passwords", "The app can't create accounts.")
+	d.wantOutput("RoleEligibilitySchedule.Read.Directory", "The User Administrator role on the administrative unit", "to reset passwords", "2 missing")
 	if w := wrote(tenant); len(w) != 0 {
 		t.Errorf("sent %q", w)
 	}
-
-	newDistrict(t, "empty.csv").target(0, "check", "google")
 }

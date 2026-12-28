@@ -28,6 +28,7 @@ type Settings struct {
 	Rollover  Rollover
 	Limits    Limits
 	Dashboard *Dashboard // nil if the settings have none
+	Google    Google     // empty unless the settings have the section
 	// Entra is nil if the settings have no such section. Leaving it out of the
 	// JSON then keeps the hash as it was before there was one.
 	Entra *Entra `json:",omitempty"`
@@ -39,6 +40,12 @@ type Settings struct {
 	// FileTargets gives the CSV file that stands in for a target, for
 	// development and tests. Targets that are not here are real directories.
 	FileTargets map[Target]string // not checked to exist
+}
+
+// Google says which Google Workspace a district has.
+type Google struct {
+	CustomerID  string // set if the google target is a real directory
+	GroupDomain string // for groups named without a domain; set if there are groups
 }
 
 // District describes the district itself.

@@ -114,7 +114,7 @@ func TestTemplateNeedsOnlyTheDistrictsChoices(t *testing.T) {
 
 	filled := string(text)
 	for key, value := range map[string]string{
-		"timezone": "America/Detroit", "path": "in", "after_import": "delete", "targets": "[google]",
+		"timezone": "America/Detroit", "path": "in", "after_import": "delete", "targets": "[active_directory]",
 		"templates": "['{{ .StudentNumber }}']", "email": "'{{ .Username }}@students.example.org'", "mode": "grade", "ou": "/Students", "managed_ous": "[/Students]",
 	} {
 		filled = regexp.MustCompile(`(?m)^( *`+key+`:) .*$`).ReplaceAllString(filled, "$1 "+strings.ReplaceAll(value, "$", "$$"))

@@ -385,7 +385,7 @@ func TestPreviewErrors(t *testing.T) {
 		says("unknown key")
 		write(t, d.settings, strings.Replace(good, "targets: [google]", "targets: [google, active_directory]", 1))
 		d.preview(2)
-		says("can't connect to real directories")
+		says("can't connect to a real directory of this kind")
 		write(t, d.settings, good)
 		accounts := readFile(t, d.directory)
 		write(t, d.directory, "not,a,directory\n")

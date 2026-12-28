@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"slices"
 	"text/tabwriter"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -25,8 +28,10 @@ Commands:
   list          Show which targets may be changed
   enable NAME   Let "apply" change a target. Look at some previews first
   disable NAME  Stop "apply" from changing a target
-  check NAME    Sign in to a real directory and list missing permissions and
-                roles. It changes nothing, and it doesn't need the database
+  check NAME    Test the sign-in to a real directory and each permission it needs.
+                In Entra it only reads. In Google, it tests the right to make
+                changes with requests that can't succeed, such as a new account
+                without a name
 
 Every target starts turned off. A target that was a CSV file when it was turned on
 must be turned on again once it is a real directory. The audit log records who
@@ -34,11 +39,11 @@ turned a target on or off.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
-  --secrets PATH  The folder with the audit key and the credentials of the
-                  directories (default "` + defaultSecrets + `" in the current folder)
+  --secrets PATH  The folder with the audit key and the credentials (default
+                  "` + defaultSecrets + `" in the current folder)
 
-Exit codes: 0 done, 2 the settings or arguments were rejected, 1 any other error,
-such as a problem that "check" found.
+Exit codes: 0 done, 2 the settings or arguments were rejected, 1 any other error or
+a permission that "check" found missing.
 `
 
 // The events in the audit log for turning a target on or off.
@@ -48,7 +53,9 @@ const (
 )
 
 func runTarget(args []string, stdout, stderr io.Writer) int {
-	return targetCommand(context.Background(), args, stdout, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return targetCommand(ctx, args, stdout, stderr)
 }
 
 func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -100,58 +107,21 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return wrongUsage(fmt.Sprintf("%q is not one of the targets in the settings", others[0]))
 		}
 		if command == "check" {
-			err = targetCheck(ctx, settings, *folder, target, stdout)
-		} else {
-			err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
+			ok, err := targetCheck(ctx, settings, *folder, target, stdout)
+			if err != nil {
+				return failed(err)
+			}
+			if !ok {
+				return 1
+			}
+			return 0
 		}
+		err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
 	}
 	if err != nil {
 		return failed(err)
 	}
 	return 0
-}
-
-// errCheckFailed means that "target check" printed at least one problem.
-var errCheckFailed = errors.New("the check found problems")
-
-// accessChecker is a connection to a directory that can say what it may do there.
-type accessChecker interface {
-	// CheckAccess changes nothing. Problems must be fixed before a run, and notes
-	// are for a person to consider.
-	CheckAccess(ctx context.Context) (notes, problems []string, err error)
-}
-
-func targetCheck(ctx context.Context, settings *config.Settings, folder string, target config.Target, stdout io.Writer) error {
-	reader, err := openReader(settings, target, folder)
-	if err != nil {
-		return err
-	}
-	checker, ok := reader.(accessChecker)
-	if !ok {
-		_, err := fmt.Fprintf(stdout, "%s has no permissions to check.\n", reader.Name())
-		return err
-	}
-	notes, problems, err := checker.CheckAccess(ctx)
-	if err != nil {
-		return fmt.Errorf("check %s: %w", reader.Name(), err)
-	}
-	text := reader.Name() + "\n"
-	for _, note := range notes {
-		text += "  " + note + "\n"
-	}
-	if len(problems) == 0 {
-		text += "No problems found. Nothing was changed.\n"
-	}
-	for _, problem := range problems {
-		text += "  Problem: " + problem + "\n"
-	}
-	if _, err := io.WriteString(stdout, text); err != nil {
-		return err
-	}
-	if len(problems) > 0 {
-		return errCheckFailed
-	}
-	return nil
 }
 
 func targetList(ctx context.Context, settings *config.Settings, database, folder string, stdout io.Writer) (err error) {
@@ -232,4 +202,56 @@ func targetSwitch(ctx context.Context, settings *config.Settings, database, fold
 	}
 	_, err = fmt.Fprintln(stdout, done)
 	return err
+}
+
+// targetCheck tests the access to a real directory. It returns false if something
+// is missing.
+func targetCheck(ctx context.Context, settings *config.Settings, folder string, target config.Target, stdout io.Writer) (ok bool, err error) {
+	if _, isFile := settings.FileTargets[target]; isFile {
+		_, err := fmt.Fprintf(stdout, "%s is a CSV file, so there are no permissions to check.\n", target)
+		return true, err
+	}
+	conn, closer, err := openConnector(settings, folder, target)
+	if err != nil {
+		return false, err
+	}
+	if closer != nil {
+		defer func() { err = errors.Join(err, closer.Close()) }()
+	}
+	checker, can := conn.(connector.Checker)
+	if !can {
+		return false, fmt.Errorf("%s has no check", conn.Name())
+	}
+	checks, err := checker.Check(ctx)
+	if err != nil {
+		return false, err
+	}
+	return printChecks(conn.Name(), checks, stdout)
+}
+
+func printChecks(name string, checks []connector.Check, stdout io.Writer) (ok bool, err error) {
+	t := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(t, "RESULT\tPERMISSION\tDETAIL") // Flush reports any failure
+	missing, unconfirmed := 0, 0
+	for _, c := range checks {
+		switch c.State {
+		case connector.CheckMissing:
+			missing++
+		case connector.CheckUnconfirmed:
+			unconfirmed++
+		}
+		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\n", c.State, c.Permission, c.Detail)
+	}
+	if err := t.Flush(); err != nil {
+		return false, err
+	}
+	switch {
+	case missing > 0:
+		_, err = fmt.Fprintf(stdout, "\n%s: %d missing. Nothing was changed.\n", name, missing)
+	case unconfirmed > 0:
+		_, err = fmt.Fprintf(stdout, "\n%s: nothing is known to be missing, but %d could not be confirmed. Nothing was changed.\n", name, unconfirmed)
+	default:
+		_, err = fmt.Fprintf(stdout, "\n%s: nothing is missing. Nothing was changed.\n", name)
+	}
+	return missing == 0, err
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/entra"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
@@ -143,7 +144,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	if err != nil {
 		return nil, nil, err
 	}
-	connectors, closeAll, err := openConnectors(settings, enabled, opts.secrets)
+	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled)
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return nil, nil, err
@@ -164,7 +165,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 
 // openConnectors opens the targets that are turned on, for writing. CloseAll must
 // be called even if there is an error.
-func openConnectors(settings *config.Settings, enabled []store.EnabledTarget, secretsFolder string) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
+func openConnectors(settings *config.Settings, secretsFolder string, enabled []store.EnabledTarget) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
 	connectors = map[config.Target]core.Connector{}
 	var open []io.Closer
 	closeAll = func() error {
@@ -187,25 +188,42 @@ func openConnectors(settings *config.Settings, enabled []store.EnabledTarget, se
 		if !on[target] {
 			continue
 		}
-		path, isFile := settings.FileTargets[target]
-		if !isFile { // openReaders refuses every other target but Entra
-			opts, err := entraOptions(settings, secretsFolder)
-			if err != nil {
-				return nil, closeAll, err
-			}
-			if connectors[target], err = entra.Open(opts); err != nil {
-				return nil, closeAll, err
-			}
-			continue
-		}
-		dir, err := file.Open(string(target), path)
+		conn, closer, err := openConnector(settings, secretsFolder, target)
 		if err != nil {
 			return nil, closeAll, err
 		}
-		open = append(open, dir)
-		connectors[target] = dir
+		if closer != nil {
+			open = append(open, closer)
+		}
+		connectors[target] = conn
 	}
 	return connectors, closeAll, nil
+}
+
+// openConnector opens one target for writing. The closer is nil if there is nothing
+// to close.
+func openConnector(settings *config.Settings, secretsFolder string, target config.Target) (core.Connector, io.Closer, error) {
+	path, isFile := settings.FileTargets[target]
+	switch {
+	case isFile:
+		dir, err := file.Open(string(target), path)
+		return dir, dir, err
+	case target == config.TargetGoogle:
+		options, err := googleOptions(settings, secretsFolder)
+		if err != nil {
+			return nil, nil, err
+		}
+		dir, err := google.Open(options)
+		return dir, nil, err
+	case target == config.TargetEntra:
+		options, err := entraOptions(settings, secretsFolder)
+		if err != nil {
+			return nil, nil, err
+		}
+		dir, err := entra.Open(options)
+		return dir, nil, err
+	}
+	return nil, nil, fmt.Errorf("%w: %s", errNoConnector, target)
 }
 
 func printApplied(r *apply.Report, settings *config.Settings, opts applyOptions, stdout, stderr io.Writer) error {

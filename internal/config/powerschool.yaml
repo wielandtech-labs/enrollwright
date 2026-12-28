@@ -77,6 +77,10 @@ placement:
 # groups:
 #   - name: 'students-{{ .School }}'
 
+# google:                      # needed if google is one of the targets
+#   customer_id: C01abc234     # Admin console: Account > Account settings
+#   group_domain: students.example.org    # of the groups' addresses
+
 lifecycle:
   inactive_disable_after: 0d
   graduate_disable_after: 60d
