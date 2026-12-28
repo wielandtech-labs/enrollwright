@@ -13,9 +13,10 @@
 //   - If the second check needs approval and the plan has none, nothing may be
 //     applied, even if the first check needed no approval.
 //   - A plan that is resumed holds only the changes that are left. The ones for
-//     an account that was already created need its ID, or they are refused. A
-//     create is refused if the student has an account by now, so first look for
-//     one that was made although its result was lost.
+//     an account that was already created need its ID, or they are refused.
+//   - A create is refused if the student has an account by now. The one exception
+//     is an account with every value that the create would set: an earlier run
+//     made it, but its result was lost. Repeating the create must find it.
 //   - Check doesn't compare versions. Connectors refuse a change to an account
 //     that is no longer as it was.
 package guard

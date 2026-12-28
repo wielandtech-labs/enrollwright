@@ -109,7 +109,7 @@ func TestLoadExample(t *testing.T) {
 		Groups:    []Group{{Name: "students-{{ .School }}"}},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}},
-		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5},
+		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -155,6 +155,7 @@ func TestAllowedValues(t *testing.T) {
 		{"date without quotes", "rollover: {opens: 06-15}", func(s *Settings) bool { return s.Rollover.Opens == MonthDay{time.June, 15} }},
 		{"reset passwords", "rollover: {reset_passwords: true}", func(s *Settings) bool { return s.Rollover.ResetPasswords }},
 		{"highest limit", "limits: {max_disable_percent: 25}", func(s *Settings) bool { return s.Limits.MaxDisablePercent == 25 }},
+		{"stop early", "limits: {stop_after_failures: 1}", func(s *Settings) bool { return s.Limits.StopAfterFailures == 1 }},
 		{"decimal limit", "limits: {max_import_drop_percent: 2.5}", func(s *Settings) bool { return s.Limits.MaxImportDropPercent == 2.5 }},
 		{"zero limit", "limits: {max_disable_percent: 0}", func(s *Settings) bool { return s.Limits.MaxDisablePercent == 0 }},
 		{"kindergarten", "password: {force_change_from_grade: K}", func(s *Settings) bool { return s.Password.ForceChangeFromGrade.String() == "K" }},
@@ -214,7 +215,7 @@ func TestProblems(t *testing.T) {
 		want string // part of the message that says what is allowed
 	}{
 		{"unknown key", "colour: blue", 1, "colour", "allowed here: district, source, targets"},
-		{"unknown nested key", "limits:\n  max_disable: 2", 2, "limits.max_disable", "allowed here: max_disable_percent, max_import_drop_percent"},
+		{"unknown nested key", "limits:\n  max_disable: 2", 2, "limits.max_disable", "allowed here: max_disable_percent, max_import_drop_percent, stop_after_failures"},
 		{"unknown group key", "groups:\n  - name: a\n    owner: b", 3, "groups[0].owner", "allowed here: name"},
 		{"wrong letter case", "Groups: []", 1, "Groups", "unknown key"},
 		{"key with line break", "\"a\\nb\": 1", 1, `"a\nb"`, "unknown key"},
@@ -284,6 +285,8 @@ func TestProblems(t *testing.T) {
 		{"window of no days", "rollover:\n  opens: '07-01'\n  closes: '07-01'", 3, "rollover.closes", "open before it closes"},
 		{"limit too high", "limits:\n  max_disable_percent: 25.1", 2, "limits.max_disable_percent", "0 to 25"},
 		{"negative limit", "limits:\n  max_import_drop_percent: -1", 2, "limits.max_import_drop_percent", "0 to 25"},
+		{"never stop", "limits:\n  stop_after_failures: 0", 2, "limits.stop_after_failures", "1 to 100"},
+		{"stop too late", "limits:\n  stop_after_failures: 101", 2, "limits.stop_after_failures", "1 to 100"},
 		{"limit that is not a number", "limits:\n  max_disable_percent: .nan", 2, "limits.max_disable_percent", "0 to 25"},
 	}
 	for _, tt := range tests {

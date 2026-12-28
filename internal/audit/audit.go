@@ -71,6 +71,9 @@ func resultOf(err error) Result {
 }
 
 var (
+	// ErrNotSent means a change was not made, because its first event could not be
+	// saved.
+	ErrNotSent = errors.New("the change was not made, because it could not be saved in the audit log")
 	// ErrResultNotSaved means a change was sent to the directory but its result
 	// is not in the log. Stop the run: the log only shows that it started.
 	ErrResultNotSaved = errors.New("the change was sent, but its result could not be saved in the audit log")
@@ -197,17 +200,17 @@ type By struct {
 
 // Change makes one change through the connector, with an event before it and
 // another with its result. If the first can't be saved, the connector is not
-// called. If the second can't be saved, the error matches ErrResultNotSaved,
+// called, and the error matches ErrNotSent. If the second can't be saved, the error matches ErrResultNotSaved,
 // and the connector's error too if there was one.
 //
 // The connector's error is returned as it is and may contain names.
 func (l *Log) Change(ctx context.Context, by By, target core.Connector, c core.Change) (core.Result, error) {
 	e, err := changeEvent(by, target.Name(), c)
 	if err != nil {
-		return core.Result{}, err
+		return core.Result{}, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	if err := l.add(ctx, e); err != nil {
-		return core.Result{}, err
+		return core.Result{}, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	result, err := target.Apply(ctx, c)
 	e.Result = string(resultOf(err))

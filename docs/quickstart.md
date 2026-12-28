@@ -1,6 +1,6 @@
 # Quickstart
 
-Make up a district, then preview the accounts it would get. You need no real student data, and no AD, Entra or Google account: a CSV file stands in for Google.
+Make up a district, then preview the accounts it would get and create them. You need no real student data, and no AD, Entra or Google account: a CSV file stands in for Google.
 
 Run every command from the repository’s folder. They are the same in a Linux terminal and in Windows PowerShell.
 
@@ -76,9 +76,20 @@ A spreadsheet can drop the zeros at the start of a student number, so import tha
 
 [Preview command](SPEC.md#preview-command) explains the options and exit codes.
 
-To save these changes for approval, use `plan create` instead of `preview`. [Saved plans](SPEC.md#saved-plans) describes it. It saves the usernames for good, so be sure of the preview first.
+## 5. Apply a plan
 
-## 5. Try a broken export
+A plan saves the changes, so that what you approve is what gets applied. This makes one with [`plan create`](SPEC.md#saved-plans). It saves the usernames for good, so be sure of the preview first. It also refuses a school year that doesn’t fit today’s date. If it does, leave this step out.
+
+```text
+./bin/enrollwright plan create --config demo/settings.yaml --db demo/enrollwright.db --secrets demo/secrets --school-year 2027
+./bin/enrollwright plan approve 1 --reason "first accounts" --config demo/settings.yaml --db demo/enrollwright.db --secrets demo/secrets
+./bin/enrollwright target enable google --config demo/settings.yaml --db demo/enrollwright.db --secrets demo/secrets
+./bin/enrollwright apply 1 --config demo/settings.yaml --db demo/enrollwright.db --secrets demo/secrets
+```
+
+`demo/google.csv` now has the accounts. Every target is turned off until someone runs `target enable`. [Applying a plan](SPEC.md#applying-a-plan) says what happens when something goes wrong.
+
+## 6. Try a broken export
 
 Now half of the students are missing from the next export. Enrollwright rejects it, with exit code 2, and keeps the students it had.
 

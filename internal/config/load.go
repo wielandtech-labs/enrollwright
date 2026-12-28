@@ -137,9 +137,14 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	c.rollover(root, out)
 
 	percent := fmt.Sprintf("a number from 0 to %d", MaxLimitPercent)
-	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent")
+	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent", "stop_after_failures")
 	optional(limits, "max_disable_percent", percent, &out.Limits.MaxDisablePercent, parsePercent)
 	optional(limits, "max_import_drop_percent", percent, &out.Limits.MaxImportDropPercent, parsePercent)
+	optional(limits, "stop_after_failures", fmt.Sprintf("a whole number from 1 to %d", MaxStopAfterFailures),
+		&out.Limits.StopAfterFailures, func(s string) (int, bool) {
+			n, ok := parseCount(s)
+			return n, ok && n <= MaxStopAfterFailures
+		})
 
 	c.dashboard(root, out)
 }

@@ -35,3 +35,4 @@ rollover:
 limits:
   max_disable_percent: 2
   max_import_drop_percent: 5
+  stop_after_failures: 20

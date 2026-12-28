@@ -136,7 +136,7 @@ These review items come from comparing with the directory. Those under [Username
 
 ### Saved plans
 
-`enrollwright plan create --config PATH [--db PATH] [--secrets PATH]` does what a preview does, then saves the plan. Applying one comes in a later release.
+`enrollwright plan create --config PATH [--db PATH] [--secrets PATH]` does what a preview does, then saves the plan. [Applying a plan](#applying-a-plan) carries it out.
 
 | Command | What it does |
 | --- | --- |
@@ -157,7 +157,7 @@ These review items come from comparing with the directory. Those under [Username
 | `needs_approval` | Over a limit | `approved`, `rejected`, `expired` |
 | `approved` | May be applied | `applying`, `rejected`, `expired` |
 | `applying` | Started. If nothing is running, it was cut off | `applied`, `partial`, `expired`, or `applying` again |
-| `partial` | Stopped before all of it was done | `applying`, `expired` |
+| `partial` | Not all of it was done | `applying`, `expired` |
 | `applied`, `rejected`, `expired` | Final | |
 
 A plan can no longer be approved, started or resumed when:
@@ -170,6 +170,38 @@ A plan can no longer be approved, started or resumed when:
 This holds for a plan that was cut off too. A new plan compares with the directory as it is, so it has only what is left to do. It may need approval again.
 
 **Edits:** codes (HMAC-SHA256) cover every column of a saved plan, including its state and who approved it. A plan that was edited in the database can’t be approved or applied. The key is derived from the [audit key](#credentials), so after `audit new-key` earlier plans can’t be used. The codes don’t stop someone who has the audit key, and can’t show that an older copy of the plan’s row was put back. The audit log still has the decisions made since.
+
+### Applying a plan
+
+`enrollwright apply PLAN_ID --config PATH [--db PATH] [--secrets PATH]` carries out a plan that is `ready` or `approved`. For one that is `applying` or `partial`, it goes on with what is left.
+
+**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. All three take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory.
+
+1. The plan must still be [usable](#saved-plans). If every target with changes left is off, nothing happens.
+2. The [limits and refusals](#limits-on-every-run) are checked again, with the accounts as they are now. If the changes need approval and the plan has none, nothing is changed and the plan stays as it was. Make a new plan and approve that one.
+3. The changes are made in order, each with two events in the audit log. What was made is saved after each change.
+
+- **Targets that are off** are left out, and the plan ends as `partial`. Turn them on and apply the plan again for the rest.
+- **When a change fails,** the later changes to the same account are left out. Everything else goes on, including changes for the same student in other targets. If an OU can’t be created, the accounts that need it are left out too.
+- **If an account changed after the plan was made,** its change is not made. Applying the plan again doesn’t help, so make a new plan.
+- **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
+- **Many failures:** the run stops after `limits.stop_after_failures` failed changes in a row, whatever the reason. Changes that are only left out don’t count.
+- **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
+- **New accounts** are made only in file targets for now. Real directories need [first passwords](#password-sync) and [a scan for existing accounts](#adopting-existing-accounts) first, and later releases add these.
+- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. If a person had already turned the account off, it isn’t one of them.
+- **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
+
+The output uses student numbers and gives reasons in Enrollwright’s own words. `--show-names` adds the directory’s own error messages, which can contain names.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every change of the plan is made |
+| 11 | The plan needs approval |
+| 12 | Some changes were not made. Applying the plan again tries them again |
+| 2 | The settings or arguments were rejected |
+| 1 | Any other error. If it happened during the run, applying the plan again goes on |
+
+There is no automatic rollback. The audit log holds the old OU, status and groups for undoing a change by hand.
 
 ## SIS import
 
@@ -272,6 +304,7 @@ rollover:
 limits:
   max_disable_percent: 2
   max_import_drop_percent: 5
+  stop_after_failures: 20
 ```
 
 `enrollwright config check --config PATH` prints every problem in the file, with its line, its key and what is allowed. It never repeats a value, which could be a credential. For a template, it names an unknown field or function, except in a password template. The exit code is 0 if the file is valid, 2 if it is not, and 1 if it can't be read.
@@ -311,6 +344,7 @@ limits:
 | `rollover.reset_passwords` | `false` | `true` or `false` |
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
+| `limits.stop_after_failures` | `20` | 1 to 100. How many changes in a row can fail before a [run](#applying-a-plan) stops |
 | `dashboard` | No dashboard | See [Dashboard sign-in](#dashboard-sign-in) |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
@@ -580,9 +614,9 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
 | `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
 | `protected_account` | As under [Plans](#plans) |
-| `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one |
+| `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one. An account that an earlier run of the plan made is not a second one |
 
-New installs start in preview mode. A person turns on writes for each target separately.
+New installs start in preview mode. A person [turns on writes](#applying-a-plan) for each target separately.
 
 ### Accepting an export over a limit
 
@@ -612,7 +646,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands, `audit new-key`, `import accept` and `plan` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `target` and `plan` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.

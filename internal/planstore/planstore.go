@@ -264,6 +264,16 @@ func (s *Store) decide(ctx context.Context, id int64, kind audit.Kind, to State,
 	return err
 }
 
+// Check returns a plan that Start would accept now, and leaves it as it is, except
+// that one found to have expired is saved as such.
+func (s *Store) Check(ctx context.Context, id int64) (*FullPlan, error) {
+	row, full, err := s.current(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return full, s.move(&row, StateApplying, nil) // the row is only a copy
+}
+
 // Start returns a plan that may be applied now, and marks it as being applied.
 // It works for a plan that is ready or approved, and for one that stopped before
 // it was done. The error matches ErrEdited, ErrOtherKey, ErrExpired,
@@ -292,6 +302,17 @@ func (s *Store) Start(ctx context.Context, id int64) (*FullPlan, error) {
 	}
 	full.State = StateApplying
 	return full, nil
+}
+
+// Made records that a change of a started plan was made. If the change turned the
+// account on or off, turned says so, and otherwise it is nil.
+func (s *Store) Made(ctx context.Context, id int64, changeID string, position int, result core.Result, turned *store.Switch) error {
+	row := store.ProgressRow{
+		PlanID: id, Position: int64(position), ChangeID: changeID, TargetID: result.TargetID, Version: result.Version,
+		MadeAt: store.FormatTime(s.now()),
+	}
+	row.MAC = s.seal.progress(row)
+	return s.db.SaveProgress(ctx, row, turned)
 }
 
 // Finish records how a run ended. If not all of the plan is done, it can be
