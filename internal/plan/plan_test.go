@@ -529,3 +529,35 @@ func TestWrongInput(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateOff(t *testing.T) {
+	want := desired("1")
+	want.Enabled, want.Fields = false, nil
+	in := input([]core.DesiredAccount{want})
+	in.CreateOff = []string{"1"}
+	expect(t, mustMake(t, in), []string{
+		"google create 1 >email=u1@students.example.org enabled=false placement=/Students/300 student_number=1 username=u1",
+		"google add_group 1 >group=students-300",
+	}, nil)
+	// Never a disable, even if someone else made an account in the meantime.
+	in = input([]core.DesiredAccount{want}, matching("1"))
+	in.CreateOff = []string{"1"}
+	expect(t, mustMake(t, in), nil, nil)
+}
+
+func TestReturning(t *testing.T) {
+	off := matching("1")
+	off.Enabled = false
+	in := input([]core.DesiredAccount{desired("1")}, off)
+	for returning, text := range map[bool]string{true: "a person has to turn it on", false: "Enrollwright did not turn it off"} {
+		in.Returning = nil
+		if returning {
+			in.Returning = map[config.Target][]string{google: {"1"}}
+		}
+		p := mustMake(t, in)
+		expect(t, p, nil, []string{"1:account_disabled"})
+		if !strings.Contains(p.Review[0].Detail, text) {
+			t.Errorf("returning is %t: %q", returning, p.Review[0].Detail)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
@@ -137,7 +138,7 @@ type run struct {
 }
 
 // check looks at the changes that are left, with the directory as it is now.
-func (r *run) check(ctx context.Context) (guard.Checked, error) {
+func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 	var left []plan.Step
 	r.latest = map[account]core.Result{}
 	for _, step := range r.report.Plan.Steps {
@@ -157,6 +158,9 @@ func (r *run) check(ctx context.Context) (guard.Checked, error) {
 		return guard.Checked{}, ErrTargetsOff
 	}
 	left = r.withoutNewAccounts(left)
+	if left, err = r.withoutHeld(ctx, left); err != nil {
+		return guard.Checked{}, err
+	}
 
 	existing := map[config.Target]plan.Existing{}
 	for _, step := range left {
@@ -221,6 +225,27 @@ func (r *run) withoutNewAccounts(steps []plan.Step) []plan.Step {
 		r.skip(step, "this version can't create accounts in a real directory", nil)
 		return true
 	})
+}
+
+// withoutHeld leaves out the disables of students who are on hold now. The hold can
+// be newer than the plan.
+func (r *run) withoutHeld(ctx context.Context, steps []plan.Step) ([]plan.Step, error) {
+	holds, err := r.DB.Holds(ctx, lifecycle.Day(r.Now().In(r.Settings.District.Timezone)))
+	if err != nil {
+		return nil, err
+	}
+	until := make(map[string]time.Time, len(holds))
+	for _, h := range holds {
+		until[h.StudentNumber] = h.Until
+	}
+	return slices.DeleteFunc(steps, func(step plan.Step) bool {
+		day, held := until[step.Change.StudentNumber]
+		if !held || step.Change.Kind != core.ChangeDisable {
+			return false
+		}
+		r.skip(step, "the student is on hold through "+day.Format(time.DateOnly), nil)
+		return true
+	}), nil
 }
 
 // reportRefused reports what the guard left out.
@@ -337,7 +362,8 @@ func (r *run) change(ctx context.Context, step plan.Step) (result core.Result, t
 		return core.Result{}, nil, err
 	}
 	if enabled, ok := c.After[core.KeyEnabled]; ok && ours {
-		turned = &store.Switch{Connector: target.Name(), StudentNumber: c.StudentNumber, On: enabled == strconv.FormatBool(true)}
+		turned = &store.Switch{Connector: target.Name(), StudentNumber: c.StudentNumber,
+			On: enabled == strconv.FormatBool(true), Created: c.Kind == core.ChangeCreate}
 	}
 	return result, turned, nil
 }

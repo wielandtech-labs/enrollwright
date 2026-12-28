@@ -63,6 +63,9 @@ type AccountInput struct {
 
 	// Enable holds the students whose accounts should exist and be on.
 	Enable []core.Student
+	// CreateOff holds the students who should get accounts that are turned off.
+	// An account that they have already is left as it is.
+	CreateOff []core.Student
 	// Disable holds the numbers of students whose accounts should be off. Leave
 	// out a student whose account should stay as it is for now.
 	Disable []string
@@ -79,7 +82,8 @@ type AccountResult struct {
 	// Accounts are in student number order, then in the order of the targets
 	// in the settings.
 	Accounts []core.DesiredAccount
-	// Usernames holds the username of each enabled student in Accounts.
+	// Usernames holds the username of each student in Accounts who is enabled or
+	// gets a new account.
 	Usernames []AssignedUsername
 	Review    []ReviewItem // in student number order
 }
@@ -89,6 +93,8 @@ type AccountResult struct {
 //   - An enabled student gets an account in every target. If one target has a
 //     problem, a student without any account waits for all of them, so that new
 //     accounts start out together.
+//   - A student in CreateOff gets an account that is off in every target where
+//     they have none.
 //   - A disabled student's accounts keep everything but Enabled. No account is
 //     created for them.
 //   - In Fields, an empty value means the field should be blank. A field that is
@@ -101,7 +107,15 @@ func DesiredAccounts(in AccountInput) (AccountResult, error) {
 	if err != nil {
 		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
 	}
-	students, err := b.withGradYears(in)
+	createOff, err := b.canCreateOff(in)
+	if err != nil {
+		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
+	}
+	off := map[string]bool{}
+	for _, s := range createOff {
+		off[s.StudentNumber] = true
+	}
+	students, err := b.withGradYears(in, slices.Concat(in.Enable, createOff))
 	if err != nil {
 		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
 	}
@@ -116,7 +130,7 @@ func DesiredAccounts(in AccountInput) (AccountResult, error) {
 	if err != nil {
 		return AccountResult{}, fmt.Errorf("work out accounts: %w", err)
 	}
-	b.review = review
+	b.review = append(b.review, review...)
 
 	byNumber := make(map[string]core.Student, len(students))
 	for _, s := range students {
@@ -124,7 +138,7 @@ func DesiredAccounts(in AccountInput) (AccountResult, error) {
 	}
 	drafts := make([]*draft, 0, len(assigned))
 	for _, username := range assigned {
-		drafts = append(drafts, b.enable(byNumber[username.StudentNumber], username))
+		drafts = append(drafts, b.enable(byNumber[username.StudentNumber], username, !off[username.StudentNumber]))
 	}
 	b.holdSharedEmails(drafts)
 
@@ -229,29 +243,61 @@ func (b *builder) flag(number string, kind ReviewKind, format string, args ...an
 	b.review = append(b.review, ReviewItem{number, kind, fmt.Sprintf(format, args...)})
 }
 
+const fieldGradYear = "GradYear"
+
+func usernamesUse(settings *config.Settings, field string) (bool, error) {
+	uses := false
+	for i, text := range settings.Username.Templates {
+		t, err := tmpl.Parse(text, tmpl.Scope{Extra: settings.Source.ExtraNames()})
+		if err != nil {
+			return false, fmt.Errorf("username template %d: %w", i+1, err)
+		}
+		uses = uses || t.Uses(field)
+	}
+	return uses, nil
+}
+
+// canCreateOff returns the students in CreateOff who can get an account now. The
+// SIS may already show the grade that a pre-enrolled student starts in next year,
+// so a graduation year worked out from it could be wrong. Usernames and email
+// addresses never change, so there the student has to wait.
+func (b *builder) canCreateOff(in AccountInput) ([]core.Student, error) {
+	usernameUses, err := usernamesUse(in.Settings, fieldGradYear)
+	if err != nil {
+		return nil, err
+	}
+	var students []core.Student
+	for _, s := range in.CreateOff {
+		if !slices.ContainsFunc(b.settings.Targets, func(t config.Target) bool { return len(b.linked[linkKey{t, s.StudentNumber}]) == 0 }) {
+			continue
+		}
+		if s.GradYear == 0 && (usernameUses && !b.saved[s.StudentNumber] || b.templates.Email.Uses(fieldGradYear)) {
+			b.flag(s.StudentNumber, ReviewTemplateFailed, "the username or email address needs a graduation year, and the SIS gives none. "+
+				"The grade of a pre-enrolled student may be next year's, so the account is only created once they are active")
+			continue
+		}
+		students = append(students, s)
+	}
+	return students, nil
+}
+
 // withGradYears returns the students with their graduation years filled in. A
 // year that can't be worked out stops the run only if a template needs it.
-func (b *builder) withGradYears(in AccountInput) ([]core.Student, error) {
+func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]core.Student, error) {
 	yearEnd := in.SchoolYearEnd
 	if yearEnd == 0 {
 		yearEnd, _ = SchoolYearEnd(in.Today, in.Settings)
 	}
-	usernameUses := false
-	for i, text := range in.Settings.Username.Templates {
-		t, err := tmpl.Parse(text, tmpl.Scope{Extra: in.Settings.Source.ExtraNames()})
-		if err != nil {
-			return nil, fmt.Errorf("username template %d: %w", i+1, err)
-		}
-		usernameUses = usernameUses || t.Uses("GradYear")
+	usernameUses, err := usernamesUse(in.Settings, fieldGradYear)
+	if err != nil {
+		return nil, err
 	}
-	const field = "GradYear"
-	uses := func(t *tmpl.Template) bool { return t.Uses(field) }
-	always := b.templates.OU.Uses(field) || slices.ContainsFunc(b.templates.Groups, uses)
+	uses := func(t *tmpl.Template) bool { return t.Uses(fieldGradYear) }
+	always := b.templates.OU.Uses(fieldGradYear) || slices.ContainsFunc(b.templates.Groups, uses)
 	for _, t := range b.templates.Fields {
 		always = always || uses(t)
 	}
 
-	students := slices.Clone(in.Enable)
 	for i := range students {
 		s := &students[i]
 		year, err := GraduationYear(*s, yearEnd)
@@ -296,7 +342,9 @@ func (b *builder) disable(number string) []core.DesiredAccount {
 	return result
 }
 
-func (b *builder) enable(s core.Student, username AssignedUsername) *draft {
+// enable works out the accounts of a student who should have them. If they are not
+// to be on, it returns only the missing ones.
+func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *draft {
 	d := &draft{username: username, emails: map[string]bool{}}
 	var emails []string
 	for _, target := range b.settings.Targets {
@@ -335,9 +383,12 @@ func (b *builder) enable(s core.Student, username AssignedUsername) *draft {
 			d.held = true // two accounts; the plan reports them
 			continue
 		}
+		if exists && !on {
+			continue
+		}
 		want := core.DesiredAccount{
 			Target: string(target), StudentNumber: s.StudentNumber, Username: data.Username,
-			Email: email, Enabled: true, Groups: slices.Clone(shared.groups), Fields: maps.Clone(shared.fields),
+			Email: email, Enabled: on, Groups: slices.Clone(shared.groups), Fields: maps.Clone(shared.fields),
 		}
 		if exists && account.Email != "" {
 			want.Email = account.Email

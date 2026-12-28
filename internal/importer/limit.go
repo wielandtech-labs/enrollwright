@@ -15,6 +15,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
@@ -120,7 +121,5 @@ func checkDrop(ctx context.Context, db *store.Store, latest store.Import, studen
 			before = append(before, s.Student)
 		}
 	}
-	day := config.MonthDay{Month: today.Month(), Day: today.Day()}
-	graduation := !day.Before(config.MonthDay{Month: time.May, Day: 1}) && !limit.GraduatesUntil.Before(day)
-	return guard.CheckImport(before, students, limit.MaxDropPercent, graduation)
+	return guard.CheckImport(before, students, limit.MaxDropPercent, lifecycle.GraduationTime(today, limit.GraduatesUntil))
 }
