@@ -1,14 +1,14 @@
-target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash,field.display_name,field.first_name,field.last_name
-file-001001,001001,30asmith,30asmith@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,,Alex Smith,Alex,Smith
-file-001002,001002,30ajsmith,30ajsmith@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,,Alex Smith,Alex,Smith
-file-001003,001003,31jobriennune,31jobriennune@students.example.org,true,"OU=Grade 9,OU=300,OU=Students",students-300,false,,José O'Brien-Núñez,José,O'Brien-Núñez
-file-001004,001004,39mli,39mli@students.example.org,true,"OU=Grade 1,OU=100,OU=Students",students-100,false,,Mei Li,Mei,Li
-file-001005,001005,28praghunatha,28praghunatha@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,,Priya Raghunathan-Venkataraman,Priya,Raghunathan-Venkataraman
-file-001006,001006,27scarter,27scarter@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,,Sam Carter,Sam,Carter
-file-001007,001007,27dfox,27dfox@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,,Dana Fox,Dana,Fox
-file-001008,001008,34ohaddad,34ohaddad@students.example.org,true,"OU=Grade 6,OU=200,OU=Students",students-200,false,,Omar Haddad,Omar,Haddad
-file-001010,001010,36nbeck,36nbeck@students.example.org,true,"OU=Grade 3,OU=100,OU=Students",students-100,false,,Nora Beck,Nora,Beck
-file-001012,001012,29idunn,29idunn@students.example.org,false,"OU=Grade 10,OU=300,OU=Students",students-300,false,,Ivy Dunn,Ivy,Dunn
-file-001009,001009,32rstone,32rstone@students.example.org,true,"OU=Grade 8,OU=200,OU=Students",students-200,false,,Riley Stone,Riley,Stone
-file-001011,001011,40tmarsh,40tmarsh@students.example.org,true,"OU=Grade K,OU=100,OU=Students",students-100,false,,Theo Marsh,Theo,Marsh
-file-001013,001013,30asmith2,30asmith2@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,,Alex Smith,Alex,Smith
+target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash,field.display_name,field.first_name,field.last_name,must_change_password
+file-001001,001001,30asmith,30asmith@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,HASH,Alex Smith,Alex,Smith,true
+file-001002,001002,30ajsmith,30ajsmith@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,HASH,Alex Smith,Alex,Smith,true
+file-001003,001003,31jobriennune,31jobriennune@students.example.org,true,"OU=Grade 9,OU=300,OU=Students",students-300,false,HASH,José O'Brien-Núñez,José,O'Brien-Núñez,true
+file-001004,001004,39mli,39mli@students.example.org,true,"OU=Grade 1,OU=100,OU=Students",students-100,false,HASH,Mei Li,Mei,Li,
+file-001005,001005,28praghunatha,28praghunatha@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,HASH,Priya Raghunathan-Venkataraman,Priya,Raghunathan-Venkataraman,true
+file-001006,001006,27scarter,27scarter@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,HASH,Sam Carter,Sam,Carter,true
+file-001007,001007,27dfox,27dfox@students.example.org,true,"OU=Grade 12,OU=300,OU=Students",students-300,false,HASH,Dana Fox,Dana,Fox,true
+file-001008,001008,34ohaddad,34ohaddad@students.example.org,true,"OU=Grade 6,OU=200,OU=Students",students-200,false,HASH,Omar Haddad,Omar,Haddad,true
+file-001010,001010,36nbeck,36nbeck@students.example.org,true,"OU=Grade 3,OU=100,OU=Students",students-100,false,HASH,Nora Beck,Nora,Beck,true
+file-001012,001012,29idunn,29idunn@students.example.org,false,"OU=Grade 10,OU=300,OU=Students",students-300,false,HASH,Ivy Dunn,Ivy,Dunn,true
+file-001009,001009,32rstone,32rstone@students.example.org,true,"OU=Grade 8,OU=200,OU=Students",students-200,false,HASH,Riley Stone,Riley,Stone,true
+file-001011,001011,40tmarsh,40tmarsh@students.example.org,true,"OU=Grade K,OU=100,OU=Students",students-100,false,HASH,Theo Marsh,Theo,Marsh,
+file-001013,001013,30asmith2,30asmith2@students.example.org,true,"OU=Grade 10,OU=300,OU=Students",students-300,false,HASH,Alex Smith,Alex,Smith,true

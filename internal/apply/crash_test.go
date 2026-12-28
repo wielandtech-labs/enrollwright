@@ -122,8 +122,11 @@ func TestResumeAfterEveryStep(t *testing.T) {
 					got, err = in.DB.TurnedOff(t.Context())
 					d.must(err)
 				})
-				if got, want := d.read(google), clean.read(google); got != want {
+				if got, want := d.readPlain(google), clean.readPlain(google); got != want {
 					t.Errorf("step %d: got\n%s\nwant\n%s", at, got, want)
+				}
+				if passwords := d.handOuts(); len(passwords) != 2 { // it also checks them
+					t.Errorf("step %d: %d first passwords, want 2", at, len(passwords))
 				}
 				if !reflect.DeepEqual(got, off) {
 					t.Errorf("step %d: turned off %+v, want %+v", at, got, off)

@@ -193,7 +193,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	}
 	created, err := plans.Create(ctx, planstore.NewPlan{
 		Checked: made.Checked, ImportID: made.Import.ID, Person: person, Usernames: made.Usernames,
-		TargetNames: made.TargetNames, Groups: made.Groups,
+		TargetNames: made.TargetNames, Groups: made.Groups, SchoolYear: opts.schoolYear,
 	})
 	if err != nil {
 		return 0, err

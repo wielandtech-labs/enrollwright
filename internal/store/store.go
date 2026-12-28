@@ -77,6 +77,9 @@ func openStore(ctx context.Context, path string, create int) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, lock.Unlock())
 	}
+	if err := erasePasswords(ctx, db, time.Now()); err != nil {
+		return nil, errors.Join(err, db.Close(), lock.Unlock())
+	}
 	return &Store{View: View{db}, lock: lock}, nil
 }
 
@@ -110,6 +113,8 @@ func writeOptions() url.Values {
 			// Without this, INSERT OR REPLACE would skip the triggers that
 			// forbid deleting.
 			"recursive_triggers(1)",
+			// Without this, erased passwords would stay readable in the file.
+			"secure_delete(1)",
 		},
 	}
 }

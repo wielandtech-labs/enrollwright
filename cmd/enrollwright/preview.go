@@ -183,6 +183,7 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err != nil {
 		return nil, "", err
 	}
+	printWarnings(settings, stderr)
 	report, err := readExport(ctx, db, settings, nil, stderr)
 	if rejection, ok := errors.AsType[*importer.Rejection](err); ok && rejection.NoExport {
 		latest, found, latestErr := db.LatestImport(ctx)

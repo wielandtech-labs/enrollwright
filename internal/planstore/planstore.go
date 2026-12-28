@@ -60,6 +60,7 @@ type NewPlan struct {
 	Usernames   []rules.AssignedUsername
 	TargetNames map[config.Target]string
 	Groups      []string // see preview.Preview
+	SchoolYear  int      // the year it ends in, if a person said so, or zero
 }
 
 // Created is what Create did.
@@ -111,7 +112,7 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 	row := store.PlanRow{
 		CreatedAt: store.FormatTime(now), CreatedBy: in.Person, State: string(state), ImportID: in.ImportID,
 		SettingsHash: s.settings, TargetNames: toJSON(in.TargetNames), ChangeCount: int64(len(changes)), Limits: toJSON(limits),
-		Review: toJSON(in.Checked.Review()), GroupNames: toJSON(in.Groups), KeyID: s.seal.keyID,
+		Review: toJSON(in.Checked.Review()), GroupNames: toJSON(in.Groups), KeyID: s.seal.keyID, SchoolYear: int64(in.SchoolYear),
 	}
 
 	open, same, err := s.openPlans(ctx, latest, row, changes)
@@ -175,7 +176,9 @@ func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.Pla
 			return nil, 0, err
 		}
 		// The review items can differ, such as after a username was saved.
-		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames {
+		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames ||
+			// A year that someone gave for no reason makes no difference.
+			old.SchoolYear != row.SchoolYear && old.SchoolYear != 0 && row.SchoolYear != 0 {
 			continue
 		}
 		oldChanges, err := s.view.PlanChanges(ctx, old.ID)
@@ -305,14 +308,15 @@ func (s *Store) Start(ctx context.Context, id int64) (*FullPlan, error) {
 }
 
 // Made records that a change of a started plan was made. If the change turned the
-// account on or off, turned says so, and otherwise it is nil.
-func (s *Store) Made(ctx context.Context, id int64, changeID string, position int, result core.Result, turned *store.Switch) error {
+// account on or off, turned says so. If it gave the account a password, password
+// says which. Otherwise they are nil.
+func (s *Store) Made(ctx context.Context, id int64, changeID string, position int, result core.Result, turned *store.Switch, password *store.PasswordUse) error {
 	row := store.ProgressRow{
 		PlanID: id, Position: int64(position), ChangeID: changeID, TargetID: result.TargetID, Version: result.Version,
 		MadeAt: store.FormatTime(s.now()),
 	}
 	row.MAC = s.seal.progress(row)
-	return s.db.SaveProgress(ctx, row, turned)
+	return s.db.SaveProgress(ctx, row, turned, password)
 }
 
 // Finish records how a run ended. If not all of the plan is done, it can be

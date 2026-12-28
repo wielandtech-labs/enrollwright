@@ -124,6 +124,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	var numbers, later, createOff []string
 	var waiting []Waiting
 	reasons := map[string]string{}
+	mustChange := map[config.Target][]string{}
 	for i, s := range saved {
 		everyone, numbers = append(everyone, s.Student), append(numbers, s.StudentNumber)
 		p.students[s.StudentNumber] = s.Student
@@ -131,6 +132,11 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		switch d.State {
 		case lifecycle.StateOn:
 			want.Enable = append(want.Enable, s.Student)
+			for _, target := range in.Settings.Targets {
+				if rules.MustChangePassword(in.Settings, target, s.Grade) {
+					mustChange[target] = append(mustChange[target], s.StudentNumber)
+				}
+			}
 		case lifecycle.StateOff:
 			want.Disable = append(want.Disable, s.StudentNumber)
 			reasons[s.StudentNumber] = d.Reason
@@ -171,12 +177,13 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		return nil, err
 	}
 	check := func(result rules.AccountResult) (guard.Checked, error) {
-		// SetPassword stays empty until passwords can be made. So only accounts
-		// that were never on are turned on, and the rest are only reported.
+		// An account that was never on gets a fresh password when it is turned on,
+		// because the one from its creation may be erased and was never printed.
+		// Accounts that were on before are only reported.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
-			Students: numbers, Groups: groups, Reasons: reasons,
-			Enable: neverOn, Returning: returning, CreateOff: createOff,
+			Students: numbers, Groups: groups, Reasons: reasons, MustChange: mustChange,
+			Enable: neverOn, SetPassword: neverOn, Returning: returning, CreateOff: createOff,
 		})
 		if err != nil {
 			return guard.Checked{}, err
@@ -241,7 +248,8 @@ func history(ctx context.Context, in Input, saved []store.SavedStudent) ([]lifec
 }
 
 // turnedOff returns the students whose account Enrollwright created turned off and
-// never turned on, and those whose account it turned off, for each target.
+// never turned on, and those whose account it turned off, for each target. Accounts
+// that are on are left out.
 func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.Target]plan.Existing) (neverOn, returning map[config.Target][]string, err error) {
 	off, err := in.Students.TurnedOff(ctx)
 	if err != nil {
@@ -255,6 +263,9 @@ func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.T
 	neverOn, returning = map[config.Target][]string{}, map[config.Target][]string{}
 	for target, e := range existing {
 		for _, a := range e.Accounts {
+			if a.Enabled {
+				continue // a person turned it on, so its password is in use
+			}
 			isNew, ours := created[account{p.TargetNames[target], a.TargetID, a.StudentNumber}]
 			switch {
 			case isNew:

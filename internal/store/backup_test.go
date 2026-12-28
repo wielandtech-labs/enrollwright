@@ -21,6 +21,7 @@ func TestBackupWhileInUse(t *testing.T) {
 	secret := bytes.Repeat([]byte("encrypted first password "), 40)
 	mustExec(t, s.db, `INSERT INTO one_time_secrets (student_number, ciphertext, created_at, expires_at)
 		VALUES ('1', ?, '', '')`, secret)
+	mustExec(t, s.db, "INSERT INTO password_uses VALUES (1, 'google', 'asmith', '')")
 
 	// Leave a write unfinished while the backup runs.
 	tx, err := s.db.BeginTx(t.Context(), nil)
@@ -66,7 +67,7 @@ func TestBackupWhileInUse(t *testing.T) {
 	if err := checkIntegrity(t.Context(), r.db); err != nil {
 		t.Error(err)
 	}
-	for table, want := range map[string]int{"imports": 1, "students": 1, "reserved_usernames": 1, "one_time_secrets": 0} {
+	for table, want := range map[string]int{"imports": 1, "students": 1, "reserved_usernames": 1, "one_time_secrets": 0, "password_uses": 0} {
 		if n := count(t, r.db, table); n != want {
 			t.Errorf("%s = %d, want %d", table, n, want)
 		}

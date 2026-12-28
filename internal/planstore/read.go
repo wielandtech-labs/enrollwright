@@ -41,6 +41,9 @@ type Plan struct {
 	CreatedBy string
 	ImportID  int64
 	Changes   int
+	// SchoolYear is the year that the school year ends in, if a person had to say
+	// so when the plan was made, and otherwise zero.
+	SchoolYear int
 
 	// These three are empty unless a person approved the plan.
 	ApprovedBy     string
@@ -229,6 +232,7 @@ func (r *Reader) describe(row store.PlanRow, latestImport int64) (Plan, error) {
 	p := Plan{
 		ID: row.ID, State: State(row.State), CreatedBy: row.CreatedBy, ImportID: row.ImportID, Changes: int(row.ChangeCount),
 		ApprovedBy: row.ApprovedBy, ApprovalReason: row.ApprovalReason, RejectedBy: row.ClosedBy, ClosedReason: row.ClosedReason,
+		SchoolYear: int(row.SchoolYear),
 	}
 	var err error
 	if p.CreatedAt, err = store.ParseTime(row.CreatedAt); err != nil {
