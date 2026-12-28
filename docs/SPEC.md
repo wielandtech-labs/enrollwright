@@ -522,7 +522,8 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 
 | Check | Default | If it trips |
 | --- | --- | --- |
-| Active students drop between imports | More than 5% | Import is rejected, unless a person [accepts that one export](#accepting-a-smaller-export) |
+| Active students drop between imports | More than 5% | Import is rejected, unless a person [accepts that one export](#accepting-an-export-over-a-limit) |
+| Active students left since the latest import, even if others joined | More than 5% of active students and more than 2 | Same |
 | Accounts to disable in one run | More than 2% of active accounts and more than 10 | Whole plan waits for approval |
 | Accounts to create in one run | More than 10% of active accounts and more than 25 | Whole plan waits for approval |
 | Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
@@ -530,7 +531,8 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
 
 - A count exactly at a limit doesn’t trip it.
-- **Dropped students:** the number of active students is compared with the latest import. From May 1 to the end of the rollover window, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. The limit is on the total, so it doesn’t notice students who were replaced by as many others. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Dropped students:** the number of active students is compared with the latest import. From May 1 to the end of the rollover window, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Students who left:** this catches an export that swaps many students for others while the total stays the same. Likely causes are a wrong `source.student_key` or `source.columns` setting, lost zeros at the start of the student numbers, or an export from another district. A student counts if they were active in the latest import and are now missing or not active. New students make no difference. The same graduates as above don’t count. The percentage is `limits.max_import_drop_percent` for both limits, and the minimum can’t be changed.
 - **Disables and creates:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates can’t be changed.
 - **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
 - **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
@@ -544,9 +546,9 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 
 New installs start in preview mode. A person turns on writes for each target separately.
 
-### Accepting a smaller export
+### Accepting an export over a limit
 
-A rejected export stays where it is, and the message gives it an ID. After checking that the drop is right, such as when a school closed, run:
+A rejected export stays where it is, and the message gives it an ID. The message also says which limits it is over. After checking that the students really left, such as when a school closed, run:
 
 `enrollwright import accept ID --reason TEXT --config PATH [--db PATH] [--secrets PATH]`
 
@@ -594,7 +596,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets and [accepted exports](#accepting-a-smaller-export).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets and [accepted exports](#accepting-an-export-over-a-limit).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:

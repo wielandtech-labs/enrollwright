@@ -28,8 +28,9 @@ const importUsage = `Usage: enrollwright import --config PATH [--db PATH] [--cre
 Reads the SIS export named in the settings and saves its students. No account
 is changed. The export is accepted whole or not at all.
 
-An export with too few active students is rejected with an ID. If the drop is
-right, "import accept" imports that one export. It must not have changed since.
+An export that too many active students are gone from is rejected with an ID,
+even if others replaced them. If that is right, "import accept" imports that one
+export. It must not have changed since.
 
   --config PATH   The settings file
   --db PATH       The database (default "` + defaultDatabase + `" in the current folder)
