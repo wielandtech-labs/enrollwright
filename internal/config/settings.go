@@ -26,6 +26,7 @@ type Settings struct {
 	Lifecycle Lifecycle
 	Rollover  Rollover
 	Limits    Limits
+	Dashboard *Dashboard // nil if the settings have none
 
 	// AllowADAndEntra permits writing to both AD and Entra, for a district
 	// where some students exist only in the cloud.

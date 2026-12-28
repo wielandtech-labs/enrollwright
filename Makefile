@@ -12,7 +12,10 @@ LICENSE_LINE := // SPDX-License-Identifier: AGPL-3.0-or-later
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null)
 COMMIT  := $(shell git rev-parse HEAD 2>/dev/null)
 DATE    := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# Set this if you build a changed version: every page of the dashboard links to it,
+# because the AGPL gives its users a right to the exact source.
+SOURCE_URL ?=
+LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -X main.source=$(SOURCE_URL)
 
 .PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses ad-up ad-down test-ad
 

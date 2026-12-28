@@ -1,0 +1,7 @@
+{{ template "top" . }}
+<p>This link signs you in as an admin for up to one hour. It works once, and the audit log records its use.</p>
+<form method="post" action="/local-login">
+<input type="hidden" name="token" value="{{ .Token }}">
+<button>Sign in</button>
+</form>
+{{ template "bottom" . }}

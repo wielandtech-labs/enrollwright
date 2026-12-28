@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+)
+
+// The kinds of audit events that signing in makes.
+const (
+	KindSignIn     audit.Kind = "sign_in"
+	KindSignInLink audit.Kind = "sign_in_link" // an emergency link was created
+)
+
+// maxBody is far more than any form here needs.
+const maxBody = 64 << 10
+
+// Options is what a Server needs.
+type Options struct {
+	Settings     config.DashboardServer
+	ClientSecret core.Secret
+	// Roles returns the roles in the settings as they are now. It is called for
+	// every request, so that a change applies at once. If it fails, nobody gets
+	// in.
+	Roles func() (map[config.Role][]string, error)
+	// Record saves an audit event. If it fails, the sign-in fails too.
+	Record func(context.Context, audit.Event) error
+	// UseLink uses up an emergency link and returns who created it. If the link
+	// is not valid, the error matches store.ErrLinkNotValid.
+	UseLink func(ctx context.Context, token string) (createdBy string, err error)
+
+	Version   string // shown on every page
+	SourceURL string // the exact source of this build, which every page links to
+	Now       func() time.Time
+	Log       *log.Logger // gets no names, tokens or addresses
+}
+
+// Server is the dashboard's http.Handler.
+type Server struct {
+	Options
+	handler  http.Handler
+	provider *provider
+	sessions sessions
+	flows    flows
+	failures failureCount
+}
+
+// New checks the options and returns the dashboard. It does not contact the
+// sign-in provider yet, so that the dashboard starts without the internet.
+func New(o Options) (*Server, error) {
+	source, err := url.Parse(o.SourceURL)
+	if err != nil || (source.Scheme != "https" && source.Scheme != "http") || source.Host == "" {
+		return nil, errors.New("the dashboard needs a link to its source code")
+	}
+	p, err := newProvider(o)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Options: o, provider: p, flows: newFlows()}
+	mux, err := s.mux(s.routes())
+	if err != nil {
+		return nil, err
+	}
+	s.handler = mux
+	return s, nil
+}
+
+// access says who may use a route. Its zero value is not valid, so a route
+// without a choice stops the program from starting.
+type access string
+
+const (
+	public         = access("public") // no sign-in needed
+	accessViewer   = access(config.RoleViewer)
+	accessOperator = access(config.RoleOperator)
+	accessAdmin    = access(config.RoleAdmin)
+)
+
+// ranks orders the roles. A role that isn't here gets no access.
+var ranks = map[access]int{accessViewer: 1, accessOperator: 2, accessAdmin: 3}
+
+type route struct {
+	method, path string
+	access       access
+	handle       func(http.ResponseWriter, *http.Request, visitor)
+}
+
+// visitor is the person who made a request. It is empty on a public route.
+type visitor struct {
+	Name string
+	Role config.Role
+}
+
+// routes lists everything the dashboard serves. A GET must not change anything.
+func (s *Server) routes() []route {
+	return []route{
+		{"GET", "/{$}", accessViewer, s.home},
+		{"GET", "/sign-in", public, s.signInPage},
+		{"GET", "/auth/start", public, s.startSignIn},
+		{"GET", "/auth/callback", public, s.finishSignIn},
+		{"POST", "/sign-out", public, s.signOut},
+		{"GET", "/local-login", public, s.localLoginPage},
+		{"POST", "/local-login", public, s.localLogin},
+		{"GET", "/static/style.css", public, s.style},
+		{"", "/", public, s.notFound},
+	}
+}
+
+// mux is the only place that registers handlers.
+func (s *Server) mux(routes []route) (*http.ServeMux, error) {
+	mux := http.NewServeMux()
+	for _, r := range routes {
+		if r.access != public && ranks[r.access] == 0 {
+			return nil, fmt.Errorf("the page %s %s does not say who may use it", r.method, r.path)
+		}
+		mux.HandleFunc(strings.TrimSpace(r.method+" "+r.path), func(w http.ResponseWriter, req *http.Request) {
+			var v visitor
+			if r.access != public {
+				var ok bool
+				if v, ok = s.authorize(w, req, r.access); !ok {
+					return
+				}
+			}
+			r.handle(w, req, v)
+		})
+	}
+	return mux, nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	// Not no-referrer, which would also hide the Origin of our own forms.
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
+
+	if !s.rightHost(r.Host) {
+		s.message(w, http.StatusMisdirectedRequest, "Wrong address", "Open the dashboard at "+s.Settings.URL+".")
+		return
+	}
+	if !s.sameOrigin(r) {
+		s.message(w, http.StatusForbidden, "Request refused", "This request came from another website. Nothing was changed.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	s.handler.ServeHTTP(w, r)
+}
+
+// rightHost stops another website from reaching the dashboard under its own
+// name, by pointing that name at this server.
+func (s *Server) rightHost(host string) bool {
+	scheme, want, _ := strings.Cut(s.Settings.URL, "://")
+	usual := ":443"
+	if scheme == "http" {
+		usual = ":80"
+	}
+	return strings.TrimSuffix(strings.ToLower(host), usual) == want
+}
+
+// sameOrigin refuses requests that another website made a browser send. Unlike
+// http.CrossOriginProtection, it also refuses those that don't say where they
+// came from, which no current browser sends.
+func (s *Server) sameOrigin(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site == "same-origin"
+	}
+	return r.Header.Get("Origin") == s.Settings.URL
+}
+
+// authorize returns the person behind a request if they have the role. If not,
+// it answers the request itself.
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) (visitor, bool) {
+	reading := r.Method == http.MethodGet || r.Method == http.MethodHead
+	now := s.Now()
+	id, sess, ok := s.session(r, now)
+	if !ok {
+		if reading {
+			http.Redirect(w, r, "/sign-in?"+nextQuery(r), http.StatusSeeOther)
+		} else {
+			s.message(w, http.StatusForbidden, "Sign in again", "Your session has ended. Nothing was changed.")
+		}
+		return visitor{}, false
+	}
+
+	role := config.RoleAdmin
+	if !sess.emergency {
+		roles, err := s.Roles()
+		if err != nil {
+			s.Log.Print("nobody can use the dashboard, because its roles can't be read: ", err)
+			s.message(w, http.StatusServiceUnavailable, "The settings can't be used",
+				"Until they are fixed, nobody can use the dashboard. On the server, run “enrollwright config check”. "+
+					"If the dashboard's address or sign-in settings changed, restart Enrollwright.")
+			return visitor{}, false
+		}
+		role = roleOf(sess.who, roles)
+		if role == "" {
+			s.sessions.remove(id)
+			clearCookie(w, sessionCookie)
+			s.record(r.Context(), audit.Event{Kind: KindSignIn, Person: sess.who.name, Result: audit.ResultRefused,
+				Reason: "signed out, because this person no longer has a role"})
+			s.noAccess(w)
+			return visitor{}, false
+		}
+		// The provider has to confirm the sign-in from time to time. A form gets
+		// a few more minutes, because it can't be sent again afterwards.
+		age := now.Sub(sess.checked)
+		if reading && age >= recheckAfter {
+			http.Redirect(w, r, "/auth/start?silent=1&"+nextQuery(r), http.StatusSeeOther)
+			return visitor{}, false
+		}
+		if age >= recheckLimit {
+			s.message(w, http.StatusForbidden, "Try again",
+				"Your sign-in has to be confirmed first. Nothing was changed. Go back, reload the page and try again.")
+			return visitor{}, false
+		}
+	}
+	if ranks[access(role)] < ranks[need] {
+		s.message(w, http.StatusForbidden, "Not allowed", "Your role, "+string(role)+", can't do this.")
+		return visitor{}, false
+	}
+	return visitor{sess.who.name, role}, true
+}
+
+// roleOf returns the highest role that the settings give someone, or "".
+func roleOf(who identity, roles map[config.Role][]string) config.Role {
+	var best config.Role
+	for role, members := range roles {
+		if ranks[access(role)] <= ranks[access(best)] {
+			continue
+		}
+		for _, member := range members {
+			if who.isMember(member) {
+				best = role
+				break
+			}
+		}
+	}
+	return best
+}
+
+// nextQuery makes signing in return to this page.
+func nextQuery(r *http.Request) string {
+	if r.Method != http.MethodGet {
+		return ""
+	}
+	return url.Values{"next": {r.URL.RequestURI()}}.Encode()
+}
+
+// localPath returns the path if it stays on this server, and "/" if not.
+func localPath(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || len(next) > 1024 ||
+		!strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return "/"
+	}
+	return next
+}
+
+// record saves an audit event and reports whether that worked.
+func (s *Server) record(ctx context.Context, e audit.Event) bool {
+	// Someone who closes the page must not keep the event out of the log.
+	if err := s.Record(context.WithoutCancel(ctx), e); err != nil {
+		s.Log.Print("can't save a sign-in in the audit log: ", err)
+		return false
+	}
+	return true
+}

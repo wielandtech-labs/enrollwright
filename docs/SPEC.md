@@ -245,6 +245,7 @@ limits:
 | `rollover.reset_passwords` | `false` | `true` or `false` |
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip |
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
+| `dashboard` | No dashboard | See [Dashboard sign-in](#dashboard-sign-in) |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
 
@@ -502,6 +503,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Linux:** run `secrets` commands and `audit new-key` as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
+- **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
 
@@ -520,7 +522,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as sign-ins and printed password sheets.
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in) and printed password sheets.
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
@@ -529,6 +531,63 @@ Each event carries a code (HMAC-SHA256) made with the audit key from its content
 - **Edits by someone who has the audit key**, such as an administrator of the server.
 
 If the key is lost, nothing can be changed until someone runs `enrollwright audit new-key --reason TEXT`. The log records the operating system user who did that and the reason. A key that is there but can’t be read is kept in the secrets folder as `.audit-key-` and random letters. Older events stay readable, but `verify` reports that they can’t be checked.
+
+### Dashboard sign-in
+
+`enrollwright serve --config PATH` serves the dashboard. Staff sign in with the district's Microsoft or Google accounts, using OpenID Connect. Students can't sign in, because only people with a role get in.
+
+```yaml
+dashboard:
+  url: https://enrollwright.example.org
+  listen: '0.0.0.0:443'
+  certificate: 'D:\enrollwright\dashboard.pem'
+  sign_in: microsoft           # or google
+  tenant: 11111111-2222-3333-4444-555555555555
+  client_id: 66666666-7777-8888-9999-000000000000
+  roles:
+    viewer: [aaaaaaaa-0000-4000-8000-000000000001]
+    operator: [aaaaaaaa-0000-4000-8000-000000000002]
+    admin: [aaaaaaaa-0000-4000-8000-000000000003]
+```
+
+| Key in `dashboard` | If left out | Allowed |
+| --- | --- | --- |
+| `url` | Required | The address people type, without a path. It must start with `https://`, except for `localhost`, `127.0.0.1` and `[::1]` |
+| `listen` | Required | An IP address and port. `0.0.0.0` means every network |
+| `certificate` | Required unless `listen` is an address only this server can reach, such as `127.0.0.1` | A PEM file with the certificate and any intermediate ones. The private key goes in the secrets folder. A renewed certificate needs a restart |
+| `sign_in` | Required | `microsoft` or `google` |
+| `tenant` | Required for `microsoft` | The district's Entra tenant ID. Its name won't do, and the tenant of personal accounts is refused |
+| `domain` | Required for `google` | The district's Google Workspace domain |
+| `client_id` | Required | The ID that Microsoft or Google gave the app |
+| `roles` | Required | One or more of `viewer`, `operator` and `admin`. Each is a list of Entra group IDs for `microsoft`, or of email addresses for `google`. Nothing can be listed twice |
+
+**Set up the app.** Create a web app for one tenant in Entra, or an internal app in Google Cloud. Its redirect address is `url` followed by `/auth/callback`. Store its client secret with `enrollwright secrets set dashboard-client-secret`. In Entra, also add the groups claim to the ID token. Microsoft leaves the groups out for anyone in more than 200, unless the app is set to send only the groups assigned to it.
+
+**Who gets in**
+
+- The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
+- A viewer can read, an operator can also approve plans, and an admin can also change settings. Someone with several roles gets the highest one.
+- Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
+- Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard.
+- Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.
+- A session ends after 30 minutes without use, after 8 hours, and when Enrollwright restarts.
+
+**Protections**
+
+- If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused.
+- Cookies are sent only over HTTPS, and scripts can't read them. Safari doesn't keep them on `http://localhost`.
+- Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site.
+- Every route names the role it needs. The program does not start if one doesn't.
+
+**Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved.
+
+**Audit log.** Sign-ins, failures, lost roles, new emergency links and their use are recorded. A sign-in that can't be recorded is refused.
+
+- An event for a failed sign-in has the person `unknown`, never the address, because it could be a student's. If the account belongs to the district but has no role, the reason has its Microsoft or Google ID, so that an admin can look it up.
+- After 100 failures in an hour, the rest of that hour's failures are not recorded, because anyone who can reach the dashboard could otherwise fill the log.
+- The regular 10-minute checks are recorded only if they fail for a reason other than the person being signed out.
+
+**Source code.** Every page links to the exact source of the running version, as the AGPL requires. A normal build links to its commit in this repository. If you change Enrollwright, build it with `make build SOURCE_URL=https://...`. `serve` refuses to start if the build has uncommitted changes and no such link. It can't tell if a commit is missing from this repository, so a fork must always set the link.
 
 ### Hosting student data
 
@@ -556,7 +615,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 - `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
 - `enrollwright import` refuses a database that does not exist, because a mistyped path would look like a district with no students. Add `--create-db` for the first import.
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
-- Reading and backing up need no lock.
+- Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
 - Backups leave out first passwords, which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
 - To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.
