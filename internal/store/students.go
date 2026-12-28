@@ -30,6 +30,9 @@ type SavedStudent struct {
 	// LastImportID is the last import that included the student. It is older
 	// than the latest import if the student has gone missing.
 	LastImportID int64
+	// InactiveSince is when the student was first imported as inactive, without
+	// having another status since. It is zero for every other student.
+	InactiveSince time.Time
 }
 
 // SaveImport saves an import and its students together, or nothing at all.
@@ -72,13 +75,15 @@ func saveImport(ctx context.Context, tx *sql.Tx, imp Import, students []core.Stu
 
 	upsert, err := tx.PrepareContext(ctx, `
 		INSERT INTO students (student_number, status, first_name, middle_name, last_name, preferred_name,
-			grade, school_code, grad_year, exit_date, exit_reason, extra, last_import_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			grade, school_code, grad_year, exit_date, exit_reason, extra, last_import_id, inactive_import_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (student_number) DO UPDATE SET
 			status = excluded.status, first_name = excluded.first_name, middle_name = excluded.middle_name,
 			last_name = excluded.last_name, preferred_name = excluded.preferred_name, grade = excluded.grade,
 			school_code = excluded.school_code, grad_year = excluded.grad_year, exit_date = excluded.exit_date,
-			exit_reason = excluded.exit_reason, extra = excluded.extra, last_import_id = excluded.last_import_id`)
+			exit_reason = excluded.exit_reason, extra = excluded.extra, last_import_id = excluded.last_import_id,
+			inactive_import_id = CASE WHEN excluded.inactive_import_id IS NULL THEN NULL
+				ELSE coalesce(students.inactive_import_id, excluded.inactive_import_id) END`)
 	if err != nil {
 		return Import{}, err
 	}
@@ -106,10 +111,11 @@ func saveImport(ctx context.Context, tx *sql.Tx, imp Import, students []core.Stu
 		if student.ExitDate != nil {
 			exitDate = sql.NullString{String: student.ExitDate.Format(dateFormat), Valid: true}
 		}
+		inactive := sql.NullInt64{Int64: imp.ID, Valid: student.Status == core.StatusInactive}
 		if _, err := upsert.ExecContext(ctx, student.StudentNumber, string(student.Status),
 			student.First, student.Middle, student.Last, student.Preferred,
 			student.Grade.String(), student.School, student.GradYear, exitDate, student.ExitReason,
-			string(extraJSON), imp.ID); err != nil {
+			string(extraJSON), imp.ID, inactive); err != nil {
 			return Import{}, fmt.Errorf("student number %q: %w", student.StudentNumber, err)
 		}
 	}
@@ -123,6 +129,43 @@ func (v *View) LatestImport(ctx context.Context) (Import, bool, error) {
 		return Import{}, false, fmt.Errorf("read the latest import: %w", err)
 	}
 	return imp, found, nil
+}
+
+// ImportsAfter returns the imports that are newer than the one with this ID,
+// oldest first.
+func (v *View) ImportsAfter(ctx context.Context, id int64) ([]Import, error) {
+	rows, err := v.db.QueryContext(ctx, `
+		SELECT id, source, file_hash, mapping_hash, imported_at, student_count, active_count
+		FROM imports WHERE id > ? ORDER BY id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("read the imports: %w", err)
+	}
+	defer func() { _ = rows.Close() }() // rows.Err reports any failure
+	var imports []Import
+	for rows.Next() {
+		imp, err := scanImport(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("read the imports: %w", err)
+		}
+		imports = append(imports, imp)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the imports: %w", err)
+	}
+	return imports, nil
+}
+
+func scanImport(scan func(...any) error) (Import, error) {
+	var imp Import
+	var importedAt string
+	if err := scan(&imp.ID, &imp.Source, &imp.FileHash, &imp.MappingHash, &importedAt, &imp.StudentCount, &imp.ActiveCount); err != nil {
+		return Import{}, err
+	}
+	var err error
+	if imp.ImportedAt, err = time.Parse(timeFormat, importedAt); err != nil {
+		return Import{}, err
+	}
+	return imp, nil
 }
 
 // Import returns one import by its ID, such as SavedStudent.LastImportID.
@@ -140,19 +183,13 @@ func (v *View) Import(ctx context.Context, id int64) (Import, error) {
 // queryImport returns the import that the end of the query picks, or false if
 // there is none.
 func (v *View) queryImport(ctx context.Context, where string, args ...any) (Import, bool, error) {
-	var imp Import
-	var importedAt string
-	err := v.db.QueryRowContext(ctx, `
+	imp, err := scanImport(v.db.QueryRowContext(ctx, `
 		SELECT id, source, file_hash, mapping_hash, imported_at, student_count, active_count
-		FROM imports `+where, args...).
-		Scan(&imp.ID, &imp.Source, &imp.FileHash, &imp.MappingHash, &importedAt, &imp.StudentCount, &imp.ActiveCount)
+		FROM imports `+where, args...).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Import{}, false, nil
 	}
 	if err != nil {
-		return Import{}, false, err
-	}
-	if imp.ImportedAt, err = time.Parse(timeFormat, importedAt); err != nil {
 		return Import{}, false, err
 	}
 	return imp, true, nil
@@ -162,8 +199,8 @@ func (v *View) queryImport(ctx context.Context, where string, args ...any) (Impo
 func (v *View) Students(ctx context.Context) ([]SavedStudent, error) {
 	rows, err := v.db.QueryContext(ctx, `
 		SELECT student_number, status, first_name, middle_name, last_name, preferred_name, grade,
-			school_code, grad_year, exit_date, exit_reason, extra, last_import_id
-		FROM students ORDER BY student_number`)
+			school_code, grad_year, exit_date, exit_reason, extra, last_import_id, i.imported_at
+		FROM students LEFT JOIN imports i ON i.id = inactive_import_id ORDER BY student_number`)
 	if err != nil {
 		return nil, fmt.Errorf("read students: %w", err)
 	}
@@ -186,9 +223,9 @@ func (v *View) Students(ctx context.Context) ([]SavedStudent, error) {
 func scanStudent(rows *sql.Rows) (SavedStudent, error) {
 	var s SavedStudent
 	var grade, extra string
-	var exitDate sql.NullString
+	var exitDate, inactiveSince sql.NullString
 	if err := rows.Scan(&s.StudentNumber, &s.Status, &s.First, &s.Middle, &s.Last, &s.Preferred, &grade,
-		&s.School, &s.GradYear, &exitDate, &s.ExitReason, &extra, &s.LastImportID); err != nil {
+		&s.School, &s.GradYear, &exitDate, &s.ExitReason, &extra, &s.LastImportID, &inactiveSince); err != nil {
 		return SavedStudent{}, err
 	}
 	var err error
@@ -201,6 +238,11 @@ func scanStudent(rows *sql.Rows) (SavedStudent, error) {
 			return SavedStudent{}, fmt.Errorf("student number %q: the saved exit date is not a date", s.StudentNumber)
 		}
 		s.ExitDate = &date
+	}
+	if inactiveSince.Valid {
+		if s.InactiveSince, err = time.Parse(timeFormat, inactiveSince.String); err != nil {
+			return SavedStudent{}, fmt.Errorf("student number %q: the saved time of an import is wrong", s.StudentNumber)
+		}
 	}
 	if err := json.Unmarshal([]byte(extra), &s.Extra); err != nil {
 		return SavedStudent{}, fmt.Errorf("student number %q: the saved extra fields can't be read", s.StudentNumber)

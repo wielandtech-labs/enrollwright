@@ -28,6 +28,7 @@ lifecycle:
   inactive_disable_after: 0d
   graduate_disable_after: 60d
   missing_imports_before_inactive: 3
+  create_pre_enrolled: false
 rollover:
   opens: '07-01'
   closes: '08-31'
