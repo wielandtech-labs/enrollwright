@@ -40,6 +40,26 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openStore(ctx, path, os.O_CREATE)
+}
+
+// OpenExisting is like Open, but if the database does not exist it returns an
+// error that matches fs.ErrNotExist and creates nothing. A mistyped path would
+// otherwise look like a district with no students.
+func OpenExisting(ctx context.Context, path string) (*Store, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	// Look before locking, because locking creates a file beside the database.
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("open the database: %w", err)
+	}
+	return openStore(ctx, path, 0)
+}
+
+// openStore takes a resolved path, and either os.O_CREATE or zero.
+func openStore(ctx context.Context, path string, create int) (*Store, error) {
 	// The operating system releases this lock if the process dies. The lock
 	// file itself stays: removing it would let two processes lock two
 	// different files.
@@ -52,17 +72,17 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("enrollwright is %w with the database %s: wait for it to finish, then try again",
 			ErrAlreadyRunning, path)
 	}
-	db, err := openForWriting(ctx, path)
+	db, err := openForWriting(ctx, path, create)
 	if err != nil {
 		return nil, errors.Join(err, lock.Unlock())
 	}
 	return &Store{View: View{db}, lock: lock}, nil
 }
 
-func openForWriting(ctx context.Context, path string) (*sql.DB, error) {
+func openForWriting(ctx context.Context, path string, create int) (*sql.DB, error) {
 	// Create the file here, because SQLite would let other users read it. The
 	// files SQLite adds beside it copy its permissions.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(path, create|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}

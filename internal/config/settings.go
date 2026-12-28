@@ -38,10 +38,60 @@ type District struct {
 	Timezone *time.Location
 }
 
-// Source says where SIS exports arrive.
+// Source says where SIS exports arrive and what happens to them.
 type Source struct {
-	Type SourceType
-	Path string // not checked to exist
+	Type        SourceType
+	Path        string        // a folder; not checked to exist
+	SettleFor   time.Duration // how long a file must stay unchanged before it is read
+	AfterImport AfterImport
+	ArchivePath string // a folder; empty unless AfterImport is AfterImportArchive
+
+	// These two are set only for SourceMapped.
+	File    string // a file name, which may contain * and ?
+	Mapping *Mapping
+}
+
+// AfterImport is what to do with a file once it has been imported.
+type AfterImport string
+
+// The known actions. There is no default: deleting can't be undone, and an
+// archive builds up files of student names.
+const (
+	AfterImportDelete  AfterImport = "delete"
+	AfterImportArchive AfterImport = "archive"
+)
+
+// Field is a field of the student record that a column can be mapped to.
+type Field string
+
+// The fields, named as in docs/SPEC.md.
+const (
+	FieldStudentNumber Field = "student_number"
+	FieldStatus        Field = "status"
+	FieldFirstName     Field = "first_name"
+	FieldMiddleName    Field = "middle_name"
+	FieldLastName      Field = "last_name"
+	FieldPreferredName Field = "preferred_first_name"
+	FieldGrade         Field = "grade"
+	FieldSchoolCode    Field = "school_code"
+	FieldGradYear      Field = "grad_year"
+	FieldExitDate      Field = "exit_date"
+	FieldExitReason    Field = "exit_reason"
+)
+
+// Mapping says how to read a district's own CSV layout. Anything that changes
+// what a file means belongs here, because the importer reads an identical file
+// again when its mapping has changed.
+type Mapping struct {
+	Columns    map[Field]string  // field to column header; has every required field
+	Extra      map[string]string // name after .Extra in templates, to column header
+	DateLayout string            // for time.Parse
+
+	// These translate a cell. A cell that is not listed is used as it is.
+	Statuses    map[string]core.Status
+	Grades      map[string]core.Grade
+	SchoolCodes map[string]string
+	ExitReasons map[string]string
 }
 
 // SourceType is a format of SIS export.
@@ -172,6 +222,7 @@ func defaults() Settings {
 		panic(err) // can't happen
 	}
 	return Settings{
+		Source:    Source{SettleFor: time.Minute},
 		Username:  Username{OnCollision: CollisionAppendNumber, OnNameChange: NameChangeKeep},
 		Password:  Password{Initial: PasswordPassphrase, ForceChangeFromGrade: grade3},
 		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},

@@ -3,6 +3,9 @@ district:
 source:
   type: oneroster-csv          # or mapped-csv
   path: 'D:\enrollwright\incoming'
+  settle_for: 60s
+  after_import: archive        # or delete
+  archive_path: 'D:\enrollwright\archive'
 targets: [active_directory, google]
 username:
   templates:                   # tried in order until one is free

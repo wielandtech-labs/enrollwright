@@ -18,7 +18,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 
 | File | Problem |
 | --- | --- |
-| `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4 |
+| `powerschool/90-bad-most-students-missing.csv` | Active students drop from 10 to 4. The file is well formed, so the import accepts it until the limits in issue #16 are built |
 | `powerschool/91-bad-cut-off.csv` | The last row is cut off |
 
 ## Usernames worth checking
