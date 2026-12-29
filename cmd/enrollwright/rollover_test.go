@@ -227,6 +227,7 @@ func TestRolloverSchoolYear(t *testing.T) {
 		s := newSchool(t, "")
 		s.schoolYear = ""
 		s.change("s{{ .StudentNumber }}", "{{ .GradYear }}{{ .StudentNumber }}")
+		s.change("groups:\n", "password: {initial: 'Pw-{{ .GradYear }}-{{ .StudentNumber }}'}\ngroups:\n")
 		s.setLifecycle("")
 		s.start()
 		s.moveUp()

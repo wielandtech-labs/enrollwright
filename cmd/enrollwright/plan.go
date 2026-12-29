@@ -22,6 +22,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -203,9 +204,15 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 			return 0, err
 		}
 	}
+	schoolYear := opts.schoolYear
+	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings); schoolYear == 0 && !certain {
+		// The date alone won't show it when the plan is applied. It is zero if
+		// the SIS hasn't shown it either, because then no change needs it.
+		schoolYear, _ = made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
+	}
 	created, err := plans.Create(ctx, planstore.NewPlan{
 		Checked: made.Checked, ImportID: made.Import.ID, Person: person, Usernames: made.Usernames,
-		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: opts.schoolYear,
+		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
 	})
 	if err != nil {
 		return 0, err
