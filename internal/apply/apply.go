@@ -98,6 +98,9 @@ func Run(ctx context.Context, in Input, planID int64) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.RolloverYear != 0 && p.ApprovedBy == "" { // its state doesn't allow this either
+		return nil, fmt.Errorf("plan %d: %w: it is for a rollover", planID, ErrNeedsApproval)
+	}
 	r := &run{Input: in, report: &Report{Plan: p}, skipped: map[account]int{}, failedOUs: map[config.Target][]string{}}
 	if r.results, err = in.Plans.Progress(ctx, p); err != nil {
 		return nil, err
@@ -291,6 +294,10 @@ func (r *run) readStudents(ctx context.Context) ([]string, error) {
 		year, _ = rules.SchoolYearEnd(imported.ImportedAt, r.Settings)
 	}
 	r.schoolYear = year
+	// The plan has saved the ones it used. This only reads them.
+	if _, err := preview.KeepGradYears(ctx, &r.DB.View, students, year, false); err != nil {
+		return nil, err
+	}
 	numbers := make([]string, len(students))
 	r.students = make(map[string]core.Student, len(students))
 	for i, s := range students {
@@ -321,7 +328,7 @@ func (r *run) withPassword(ctx context.Context, step plan.Step) (_ plan.Step, us
 	}
 	request := passwords.Request{
 		PlanID: r.report.Plan.ID, Student: r.students[c.StudentNumber], Username: use.Username,
-		New: r.resets[c.StudentNumber], NoAccount: r.allListed && !r.hasAccount[c.StudentNumber],
+		New: r.resets[c.StudentNumber], RolloverYear: r.report.Plan.RolloverYear, NoAccount: r.allListed && !r.hasAccount[c.StudentNumber],
 	}
 	// Ctrl+C lets the change finish, and this is a part of it.
 	ctx = context.WithoutCancel(ctx)

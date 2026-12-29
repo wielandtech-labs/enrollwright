@@ -68,6 +68,11 @@ func (s *sealer) plan(p store.PlanRow) []byte {
 		writePart(mac, "school year")
 		writeNumber(mac, p.SchoolYear)
 	}
+	if p.RolloverYear != 0 || p.ResetGrades != "" { // the same
+		writePart(mac, "rollover")
+		writeNumber(mac, p.RolloverYear)
+		writePart(mac, p.ResetGrades)
+	}
 	return mac.Sum(nil)
 }
 

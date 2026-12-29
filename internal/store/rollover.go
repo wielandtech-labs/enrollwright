@@ -16,7 +16,7 @@ import (
 type Rollover struct {
 	Year          int
 	StartImportID int64  // the import that the starting grades are from, or zero
-	State         string // empty, or one that a person's decision led to
+	State         string // empty, or complete if a person ended it
 	MissedAt      time.Time
 	Checks        []RolloverCheck // oldest first
 }
@@ -75,9 +75,9 @@ func (v *View) rolloverChecks(ctx context.Context, year int) ([]RolloverCheck, e
 	return checks, rows.Err()
 }
 
-// StartRollover begins a new year's rollover. It keeps the grade of each student
-// who is active in startImport, which must be the latest import, or of nobody if
-// that is zero. The grades and checks of earlier years are deleted.
+// StartRollover begins a new year's rollover. It keeps the grade and school of each
+// student who is active in startImport, which must be the latest import, or of
+// nobody if that is zero. The grades and checks of earlier years are deleted.
 func (s *Store) StartRollover(ctx context.Context, year int, startImport int64) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM rollover_grades; DELETE FROM rollover_checks"); err != nil {
@@ -88,8 +88,8 @@ func (s *Store) StartRollover(ctx context.Context, year int, startImport int64) 
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO rollover_grades (student_number, grade)
-			SELECT student_number, grade FROM students WHERE last_import_id = ? AND status = ?`, start, string(core.StatusActive))
+			INSERT INTO rollover_grades (student_number, grade, school_code)
+			SELECT student_number, grade, school_code FROM students WHERE last_import_id = ? AND status = ?`, start, string(core.StatusActive))
 		return err
 	})
 	if err != nil {
@@ -119,6 +119,36 @@ func (v *View) RolloverGrades(ctx context.Context) (map[string]core.Grade, error
 		return nil, fmt.Errorf("read the grades before the rollover: %w", err)
 	}
 	return grades, nil
+}
+
+// RolloverSchools returns the school of each student before the summer, by student
+// number. It is empty if it is not known.
+func (v *View) RolloverSchools(ctx context.Context) (map[string]string, error) {
+	type row struct{ number, school string }
+	list, err := queryAll(ctx, v.db, "SELECT student_number, school_code FROM rollover_grades", nil,
+		func(scan func(...any) error) (r row, err error) {
+			err = scan(&r.number, &r.school)
+			return r, err
+		})
+	schools := make(map[string]string, len(list))
+	for _, r := range list {
+		schools[r.number] = r.school
+	}
+	return schools, wrapped("read the schools before the rollover", err)
+}
+
+// FinishRollover notes that a person ended a year's rollover. It also saves the
+// new states of the plans, or does neither.
+func (s *Store) FinishRollover(ctx context.Context, year int, plans []PlanRow) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO rollovers (year, state) VALUES (?, 'complete')
+			ON CONFLICT (year) DO UPDATE SET state = excluded.state`, year); err != nil {
+			return err
+		}
+		return updatePlans(ctx, tx, plans)
+	})
+	return wrapped(fmt.Sprintf("finish the rollover of %d", year), err)
 }
 
 // AddRolloverCheck saves how an import compares with the starting grades.

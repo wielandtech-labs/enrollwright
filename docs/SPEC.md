@@ -150,6 +150,7 @@ These review items come from comparing with the directory. Those under [Username
 | `plan reject ID [--reason TEXT]` | Rejects a plan that has not started |
 
 - **Usernames are permanent.** They stay saved even if the plan is rejected or expires. Check new templates with a preview first.
+- **Rollover plans** always need approval, and have [their own commands](#running-the-rollover). While one is approved or started, no other plan is made.
 - **What is saved:** the changes that passed the [refusals](#limits-on-every-run), the review items, the limits that the plan is over, the import, and a hash of the settings. If there is nothing to change, no plan is saved.
 - **School year:** if `--school-year` contradicts the date of the import, or a SIS that has [clearly moved](#when-the-sis-has-moved), no plan is saved, because a wrong year could end up in permanent usernames.
 - **Approval:** the operating system user who approved or rejected a plan is saved with it and in the [audit log](#audit-log), with the reason. The person who made a plan may also approve it.
@@ -157,7 +158,7 @@ These review items come from comparing with the directory. Those under [Username
 | State | Meaning | Can become |
 | --- | --- | --- |
 | `ready` | May be applied | `applying`, `rejected`, `expired` |
-| `needs_approval` | Over a limit | `approved`, `rejected`, `expired` |
+| `needs_approval` | Over a limit, or for the [rollover](#running-the-rollover) | `approved`, `rejected`, `expired` |
 | `approved` | May be applied | `applying`, `rejected`, `expired` |
 | `applying` | Started. If nothing is running, it was cut off | `applied`, `partial`, `expired`, or `applying` again |
 | `partial` | Not all of it was done | `applying`, `expired` |
@@ -375,7 +376,7 @@ limits:
 | `lifecycle.graduates_from` | `05-01` | `MM-DD`, before `rollover.closes`. From this day until `rollover.closes`, students in grade 12 who leave [count as graduates](#graduates) |
 | `lifecycle.holding_ou` | None | A plain OU path inside `placement.managed_ous`, for [disabled accounts](#disabled-accounts). Without it, they stay in their OU |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
-| `rollover.reset_passwords` | `false` | `true` or `false` |
+| `rollover.reset_passwords` | `false` | `true` or `false`. If `true`, `rollover preview` prints a reminder when [no grades are chosen](#running-the-rollover) |
 | `rollover.ready_percent` | `80` | 50 to 100. See [When the SIS has moved](#when-the-sis-has-moved) |
 | `rollover.ready_imports` | `2` | 1 to 10 |
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
@@ -542,6 +543,13 @@ If the SIS gives no `grad_year`, it is worked out from the grade and the school 
 
 During that time a run stops with an error if it needs a year it can't work out, unless it is told the school year. Once the SIS has [clearly moved](#when-the-sis-has-moved), the new school year is used. Mapping `grad_year` avoids the stop. So does an account that exists in every target, because what depends on the year [waits](#what-waits) anyway.
 
+Once worked out, the year is saved for each active student by `plan create` and `rollover preview`, and kept:
+
+- **A new school year** doesn’t change it, whatever the grade. So a retained student stays with the old class, and is listed at the [rollover](#exceptions). From then on, the new grade is the one to compare with.
+- **Another grade in the same school year** corrects a mistake, so the saved year is corrected with it.
+- **`enrollwright account grad-year STUDENT_NUMBER --set 2032 --reason TEXT --config PATH`** changes it, for example for a retained student who should be with the new class. The next plan makes the changes that follow, or the rollover does if they have to wait. A move made by hand in the directory would be undone. The audit log records who and why.
+- **A year from the SIS always counts,** even if another one is saved. If the SIS gives a retained student another year, the student moves to the new class’s OU at the rollover.
+
 ### Trying the rules on one student
 
 `enrollwright rules test --config PATH --student-number N [--db PATH]` shows what each template gives for one imported student, or why it fails. It only reads the settings and the database, and saves nothing.
@@ -687,28 +695,65 @@ Rollover is its own run that a person approves, not a side effect of the nightly
 1. **From June 1, grade changes wait.** Some SISs move students up before the window opens. Creates, other updates and disables go on.
 2. **Window opens.** From now on, a person can approve the rollover.
 3. **SIS rolls over.** Enrollwright notices when most students’ grades have gone up by one and reports that the SIS is ready.
-4. **Preview.** The dashboard shows moves by school and grade, plus exceptions: retained students, skipped grades and graduates.
+4. **Preview.** A [rollover plan](#running-the-rollover) shows the changes by school and grade, plus [exceptions](#exceptions): retained students, skipped grades, changes of school and graduates.
 5. **Approve and apply.** New OUs are created first, then students move, then any password resets run. After that, nightly runs handle grade changes normally again.
 6. **Window closes.** If nobody approved a rollover, Enrollwright alerts the district instead of running it. Grade changes go on waiting until a person runs the rollover late. Otherwise the first nightly run in September would move everyone.
 
-Steps 4 and 5 are not built yet, and neither is a way to run the rollover late.
-
-`enrollwright rollover status --config PATH [--db PATH]` explains the state, and how many students moved up. It only reads the database and shows no student. The exit code is 11 if a person has to act, because the state is `ready` or `missed`. Otherwise it is 0, or as for the other commands if something is wrong.
+`enrollwright rollover status --config PATH [--db PATH]` explains the state, and how many students moved up. It only reads the database and shows no student. The exit code is 11 if a person has to act, because the state is `ready`, `approved`, `applying` or `missed`. Otherwise it is 0, or as for the other commands if something is wrong.
 
 | State | Meaning | Grade changes |
 | --- | --- | --- |
 | `closed` | Outside the window | Wait from June 1 until it opens. Otherwise as usual |
 | `waiting_for_sis` | The window is open, and the SIS has not clearly moved | Wait |
 | `ready` | The window is open, and the SIS has moved | Wait |
-| `approved` | A person approved the rollover | Wait for it |
-| `applying` | The rollover has started | Wait for it |
-| `complete` | The rollover is done | As usual |
+| `approved` | A person approved the rollover. If the plan expires before it starts, the state goes back | Wait for it |
+| `applying` | The rollover has started, and not all of it is done | Wait for it |
+| `complete` | The rollover is done, or a person ended it | As usual |
 | `missed` | The window closed without approval | Wait |
 
 If `rollover.opens` is before June 1, everything here that starts on June 1 starts on that day instead. A state lasts until the next June 1 at most.
 
 - **Missed window:** from then on, every import, preview and plan prints a warning. The first `plan create` adds the event `rollover_missed` to the [audit log](#audit-log).
 - **Never missed:** a district whose first import came after the window closed, or whose templates use no grade, school or graduation year for OUs, groups or fields.
+
+### Running the rollover
+
+All of these take `--config PATH [--db PATH] [--secrets PATH]`.
+
+| Command | What it does |
+| --- | --- |
+| `rollover preview` | Imports the export and saves a plan. Takes `--reset-passwords GRADES`, `--school-year`, `--details` and `--show-names`. The exit code is 11, or 2 if there can be no rollover now |
+| `rollover approve ID --reason TEXT` | Approves the plan |
+| `rollover apply ID` | Carries it out, or goes on with it, with the exit codes of [`apply`](#applying-a-plan). Applying a finished rollover again does nothing |
+| `rollover finish --reason TEXT` | Ends a rollover that can’t be done in full |
+
+A rollover plan is a [saved plan](#saved-plans) with everything that a normal run would do, together with what waited. The same [limits and refusals](#limits-on-every-run) hold. Moves don’t count toward a limit, but creates, enables and disables do.
+
+- **Always approved by a person,** even if it is over no limit. `plan approve` and `apply` refuse it and name the right command. `plan show`, `plan list` and `plan reject` work as for any plan.
+- **When:** from the day the window opens, and also after a missed window. Before that, `rollover preview` refuses, and so it does once the rollover is `complete`.
+- **If the SIS has not [clearly moved](#when-the-sis-has-moved),** `rollover preview` imports the export, then stops and says how many students moved up. A person who has checked the SIS adds `--school-year 2028`, the year in which the new school year ends. No other year is accepted. This is also how a district with nothing to compare runs its first rollover.
+- **Nothing else runs in between.** While a rollover plan is `approved`, `applying` or `partial`, every other command that imports an export or makes a plan stops and says why, because a newer import or plan would end the rollover. So does `account grad-year`. This lasts 24 hours at most, because the plan expires then. Rejecting a plan that has not started ends it sooner. A plan that nobody approved stops nothing.
+- **Never at the same time as another run:** each command that writes takes the [database’s lock](#database-file).
+- **Nothing to change:** the plan is still saved, approved and applied, because that ends the waiting.
+- **Finished** means that every change of the plan is made. If some were not, apply it again, or make a new plan with `rollover preview`. That one has only what is left, and needs approval again. If an account keeps failing, `rollover finish` ends the rollover by a person’s decision, which the audit log records. It works only once a rollover has started. Later runs then try again what is left, except new passwords.
+
+**New passwords.** `--reset-passwords 6,9-12` also gives the students in these grades a new password. `K-2` and `all` work too. These are the grades that the SIS shows now, after the move.
+
+- It is a choice for each rollover, and the plan names the grades. If the settings have `rollover.reset_passwords: true` and no grades are given, `rollover preview` prints a reminder. It never chooses grades by itself.
+- Each student gets one new password for all their accounts, made as a [first password](#first-passwords) is. The same warning appears if the template is easy to guess.
+- Nobody gets a second new password in one year’s rollover, even if the run is stopped and goes on with a new plan. A password whose result was lost is sent again, and it is the same one. A new plan keeps the grades that an earlier plan had when it started.
+- After a run, `rollover apply` prints the `passwords export` command for each school whose students have new passwords. It writes no file with passwords itself.
+
+### Exceptions
+
+The plan lists the students who did not simply move up, compared with the grades from before the summer. They don’t stop it. Without an import from before the summer there is nothing to compare, and the preview says so.
+
+| Review item | Meaning |
+| --- | --- |
+| `rollover_retained` | Still active, in the same grade or a lower one |
+| `rollover_skipped_grade` | Up by more than one grade |
+| `rollover_school_changed` | In another school, although the old one still has a class in the new grade: more students than went from there to other schools. A class that goes on to high school is not listed |
+| `rollover_graduate` | Left after grade 12 and [counts as a graduate](#graduates) |
 
 ### What waits
 
@@ -733,7 +778,7 @@ Before the first import on or after June 1, Enrollwright saves the grade of ever
 |  | Grade OUs | Cohort OUs |
 | --- | --- | --- |
 | Example | `/Students/High/Grade 9` | `/Students/Class of 2031` |
-| At rollover | Students move to the next grade’s OU | OUs stay the same |
+| At rollover | Students move to the next grade’s OU | OUs stay the same, also for [retained students](#graduation-year) |
 | Password reset | Optional, off by default | Optional, offered during setup |
 
 Password reset is a separate switch, so either type of district can use it. Resetting to a predictable default leaves accounts easy to guess until each student signs in. Enrollwright therefore suggests new passphrases with printable sheets by homeroom or school, and [warns](#first-passwords) when a template is easy to guess.
@@ -766,7 +811,7 @@ A first password is made when a plan is applied, just before the student's first
 
 - **`passphrase`** gives grades 3 to 12 three words and two digits, such as `Maple-River-Candle-47`. PK to 2 get two shorter words, such as `Frog-Lamp-27`. A higher `password.min_length` adds words. The student's name and username are never in it, because AD refuses that. The word list is Enrollwright's own; see `internal/passwords/README.md`.
 - **A template** must give 8 to 100 plain ASCII characters, and at least `password.min_length`. Otherwise the student gets a `template_failed` item, and no account is made in any target.
-- **A warning** is shown by `config check`, `preview` and `plan create` if a template uses only things that others can know: the student number, name, username, grade, school or a birth date.
+- **A warning** is shown by `config check`, `preview`, `plan create` and `rollover preview` if a template uses only things that others can know: the student number, name, username, grade, school or a birth date.
 - **The same password** goes to every target, also when a plan is resumed or when a later plan adds the account in another target. If the first password is erased by then, the new account gets another one.
 - **Must change at the next sign-in** is asked for in one target only: AD if it is a target, or else Entra, or else Google.
 - **Erased after 14 days.** Every command that writes to the database first removes expired passwords from its files. They are never used or printed after that time, even if no command has run. If another program is reading the database at that moment, the next command clears the files.
@@ -903,7 +948,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, and [accepted exports](#accepting-an-export-over-a-limit).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a rollover that a person [ended](#running-the-rollover), a [graduation year](#graduation-year) that a person set, a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, and [accepted exports](#accepting-an-export-over-a-limit).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:

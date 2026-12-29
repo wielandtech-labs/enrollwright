@@ -10,9 +10,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
@@ -57,6 +60,7 @@ type applyOptions struct {
 	settings, database, secrets string
 	id                          int64
 	showNames                   bool
+	rollover                    bool // the plan is for the rollover
 }
 
 func runApply(args []string, stdout, stderr io.Writer) int {
@@ -86,11 +90,18 @@ func applyCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return 2
 	}
 
-	report, settings, err := applyPlan(ctx, opts)
+	return applyAndPrint(ctx, opts, stdout, stderr)
+}
+
+// applyAndPrint returns the exit code.
+func applyAndPrint(ctx context.Context, opts applyOptions, stdout, stderr io.Writer) int {
+	report, settings, schools, err := applyPlan(ctx, opts)
 	if report != nil {
-		if printErr := printApplied(report, settings, opts, stdout, stderr); printErr != nil {
-			err = errors.Join(err, printErr)
+		printErr := printApplied(report, settings, opts, stdout, stderr)
+		if printErr == nil && opts.rollover {
+			printErr = printRolledOver(report, opts, schools, stdout)
 		}
+		err = errors.Join(err, printErr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
@@ -109,42 +120,53 @@ func applyCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return 0
 }
 
-func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, settings *config.Settings, err error) {
+func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, settings *config.Settings, schools []string, err error) {
 	if settings, err = config.Load(opts.settings); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	person, err := currentPerson()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	keys, err := secrets.Open(opts.secrets)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	db, err := store.OpenExisting(ctx, opts.database)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	plans, err := planstore.Open(ctx, db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	p, err := plans.Get(ctx, opts.id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if err := rolloverOnly(p.Plan, opts.rollover, "apply"); err != nil {
+		return nil, nil, nil, err
+	}
+	if p.RolloverYear != 0 && p.State == planstore.StateApplied {
+		schools, err := passwordSchools(ctx, &db.View, plans, p)
+		return &apply.Report{Plan: p, Earlier: len(p.Steps)}, settings, schools, err
+	}
+	create, approve := "plan create", "plan approve"
+	if opts.rollover {
+		create, approve = "rollover preview", "rollover approve"
 	}
 	if p.State == planstore.StateNeedsApproval {
-		return nil, nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright plan approve %d\" with --reason",
-			p.ID, apply.ErrNeedsApproval, p.ID, p.ID)
+		return nil, nil, nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright %s %d\" with --reason",
+			p.ID, apply.ErrNeedsApproval, p.ID, approve, p.ID)
 	}
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	enabled, err := db.EnabledTargets(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, func(target config.Target, conn pinned) error {
 		if err := conn.Require(p.Servers[target]); err != nil {
@@ -154,11 +176,11 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	})
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	keeper, err := passwords.NewKeeper(db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	report, err = apply.Run(ctx, apply.Input{
 		Settings: settings, DB: db, Plans: plans, Log: log, Passwords: keeper, Connectors: connectors, Person: person, Now: time.Now,
@@ -167,11 +189,75 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	case errors.Is(err, apply.ErrTargetsOff):
 		err = fmt.Errorf("%w. Nothing was changed. To turn one on, run \"enrollwright target enable NAME\"", err)
 	case errors.Is(err, core.ErrNewPlan):
-		err = fmt.Errorf("%w. Nothing was changed. Run \"enrollwright plan create\"", err)
+		err = fmt.Errorf("%w. Nothing was changed. Run \"enrollwright %s\"", err, create)
 	case errors.Is(err, apply.ErrNeedsApproval):
-		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright plan create\", then approve that one", err)
+		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright %s\", then approve that one", err, create)
 	}
-	return report, settings, err
+	if report != nil && opts.rollover {
+		// Even after Ctrl+C: some students have new passwords.
+		var schoolsErr error
+		schools, schoolsErr = passwordSchools(context.WithoutCancel(ctx), &db.View, plans, report.Plan)
+		err = errors.Join(err, schoolsErr)
+	}
+	return report, settings, schools, err
+}
+
+// passwordSchools returns the schools of the students who got a password from a plan.
+func passwordSchools(ctx context.Context, view *store.View, plans *planstore.Store, p *planstore.FullPlan) ([]string, error) {
+	made, err := plans.Progress(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	given := map[string]bool{}
+	for _, step := range p.Steps {
+		if _, done := made[step.Change.ID]; done && (step.Change.Kind == core.ChangeCreate || step.Change.Kind == core.ChangeSetPassword) {
+			given[step.Change.StudentNumber] = true
+		}
+	}
+	if len(given) == 0 {
+		return nil, nil
+	}
+	students, err := view.Students(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var schools []string
+	for _, s := range students {
+		if given[s.StudentNumber] {
+			schools = append(schools, s.School)
+		}
+	}
+	slices.Sort(schools)
+	return slices.Compact(schools), nil
+}
+
+// printRolledOver says what comes after a run of the rollover.
+func printRolledOver(r *apply.Report, opts applyOptions, schools []string, stdout io.Writer) error {
+	var b strings.Builder
+	if r.Done() {
+		_, _ = fmt.Fprintf(&b, "\nThe rollover of %d is finished. Later runs handle grade changes as usual.\n", r.Plan.RolloverYear)
+	}
+	if len(schools) > 0 {
+		b.WriteString("\nSome students have new passwords. To print them for each school:\n")
+		others := ""
+		if opts.database != defaultDatabase {
+			others += fmt.Sprintf(" --db %q", opts.database)
+		}
+		if opts.secrets != defaultSecrets {
+			others += fmt.Sprintf(" --secrets %q", opts.secrets)
+		}
+		for _, school := range schools {
+			name := strings.Map(func(r rune) rune {
+				if unicode.IsLetter(r) || unicode.IsDigit(r) {
+					return r
+				}
+				return '-'
+			}, school)
+			_, _ = fmt.Fprintf(&b, "  enrollwright passwords export --school %q --out %q --config %q%s\n", school, "passwords-"+name+".html", opts.settings, others)
+		}
+	}
+	_, err := io.WriteString(stdout, b.String())
+	return err
 }
 
 // openConnectors opens the targets that are turned on, for writing. If pin is not
@@ -295,7 +381,11 @@ func printApplied(r *apply.Report, settings *config.Settings, opts applyOptions,
 	if r.Done() {
 		return nil
 	}
-	_, err := fmt.Fprintf(stdout, "\nTo try the rest again before %s, run \"enrollwright apply %d\". Changes that are refused, or whose account changed, need a new plan: run \"enrollwright plan create\".\n",
-		localTime(r.Plan.Expires(), settings), r.Plan.ID)
+	again, create := "apply", "plan create"
+	if opts.rollover {
+		again, create = "rollover apply", "rollover preview"
+	}
+	_, err := fmt.Fprintf(stdout, "\nTo try the rest again before %s, run \"enrollwright %s %d\". Changes that are refused, or whose account changed, need a new plan: run \"enrollwright %s\".\n",
+		localTime(r.Plan.Expires(), settings), again, r.Plan.ID, create)
 	return err
 }

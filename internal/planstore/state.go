@@ -10,7 +10,7 @@ type State string
 // The known states.
 const (
 	StateReady         State = "ready"          // may be applied
-	StateNeedsApproval State = "needs_approval" // over a limit, so a person has to approve it
+	StateNeedsApproval State = "needs_approval" // over a limit or for a rollover, so a person has to approve it
 	StateApproved      State = "approved"       // may be applied
 	StateApplying      State = "applying"       // started; if nothing is running, it was cut off
 	StatePartial       State = "partial"        // stopped before all of it was done

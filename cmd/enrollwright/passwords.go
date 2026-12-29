@@ -25,8 +25,8 @@ import (
 const passwordsUsage = `Usage: enrollwright passwords export --school CODE --out FILE --config PATH
            [--db PATH] [--secrets PATH]
 
-Writes a page with the first passwords of one school's new accounts, to print and
-cut into a slip for each student. It can be written again until the passwords are
+Writes a page with the first passwords of one school's new accounts, and the new
+ones from the rollover, to print and cut into a slip for each student. It can be written again until the passwords are
 erased, 14 days after they were made. The audit log records each time.
 
   --school CODE   The school code, as in the SIS export
@@ -123,7 +123,7 @@ func exportPasswords(ctx context.Context, opts passwordsOptions, stdout, stderr 
 		numbers []string
 		why     string
 	}{
-		{sheet.Unclear, "the result of the change is not known. Run \"enrollwright apply\" again to finish the plan"},
+		{sheet.Unclear, "the result of the change is not known. Go on with the plan to finish it"},
 		{sheet.Unreadable, "the data key was lost or changed, so the password can't be read. Reset it in the directory"},
 	} {
 		if len(left.numbers) > 0 {

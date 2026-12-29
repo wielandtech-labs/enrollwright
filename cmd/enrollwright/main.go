@@ -16,6 +16,8 @@ Commands:
   account allow-new STUDENT_NUMBER --target NAME --reason TEXT --config PATH
                                Let a student get a new account after theirs was
                                deleted by hand
+  account grad-year STUDENT_NUMBER --set YEAR --reason TEXT --config PATH
+                               Correct the graduation year that is kept for a student
   adopt scan --out FILE --config PATH
                                Look for accounts that students already have, and
                                write the matches to a file for you to decide
@@ -51,6 +53,14 @@ Commands:
                                Reject a plan that has not started
   preview --config PATH        Show what a run would change, without changing any
                                account
+  rollover preview --config PATH
+                               Save a plan for the yearly change of grades
+  rollover approve ID --reason TEXT --config PATH
+                               Approve that plan
+  rollover apply ID --config PATH
+                               Carry out that plan, or go on with it
+  rollover finish --reason TEXT --config PATH
+                               End a rollover that can't be done in full
   rollover status --config PATH
                                Explain how far the yearly change of grades is
   rules test --config PATH --student-number N
