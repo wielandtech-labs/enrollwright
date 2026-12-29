@@ -137,6 +137,16 @@ func (d *scheduled) accounts() int {
 	return strings.Count(strings.TrimSpace(readFile(d.t, d.directory)), "\n")
 }
 
+// createEvents counts the audit events for new accounts, two for each.
+func (d *scheduled) createEvents() int {
+	d.t.Helper()
+	var out bytes.Buffer
+	if code := auditCommand(d.t.Context(), []string{"search", "--db", d.db, "--format", "csv"}, &out, &out); code != 0 {
+		d.t.Fatal(out.String())
+	}
+	return strings.Count(out.String(), ",create,")
+}
+
 func TestScheduleFromPreviewToApply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newScheduled(t, "{times: ['05:30']}")
@@ -390,7 +400,9 @@ func (d *scheduled) startPlan() {
 	d.serve()
 	time.Sleep(time.Until(time.Date(2027, time.March, 1, 17, 30, 0, 0, time.UTC)))
 	// Don't sleep in here: in the bubble, that would last until the run is over.
-	for d.accounts() < 3 {
+	// Don't look at the directory's file: on Windows, reading a file can stop the
+	// service from replacing it.
+	for d.createEvents() < 6 {
 		runtime.Gosched()
 	}
 }
@@ -441,11 +453,7 @@ func (d *scheduled) wantRest(first string) {
 	path := filepath.Join(d.t.TempDir(), "google.csv")
 	write(d.t, path, strings.Join(rows, ""))
 	wantFile(d.t, path, "google-1-spring.csv")
-	var out bytes.Buffer
-	if code := auditCommand(d.t.Context(), []string{"search", "--db", d.db, "--format", "csv"}, &out, &out); code != 0 {
-		d.t.Fatal(out.String())
-	}
-	if n := strings.Count(out.String(), ",create,"); n < 20 || n > 21 { // two events each; one can be sent again
+	if n := d.createEvents(); n < 20 || n > 21 { // two events each; one can be sent again
 		d.t.Errorf("%d events for 10 new accounts", n)
 	}
 	d.plan(0, "show", "1")
