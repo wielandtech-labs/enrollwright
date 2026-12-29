@@ -98,6 +98,7 @@ Changes run in this order, so that each one finds what it needs:
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A run counts once its plan starts, or if there was nothing to change, so a rejected plan with a wrong group name has no effect. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
 - Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
 - Enrollwright never creates groups. If a target can list its groups and a wanted one is missing, the plan leaves out adding students to it and reports it once. Everything else for those students goes ahead. The next plan after someone creates the group adds them.
+- Some groups can’t be changed at all, such as a [dynamic group in Entra](entra-setup.md#5-fill-in-the-settings). If the settings put a student in one, there is no preview or plan. The error names the group, unless its name can contain a student’s, and says what is wrong. The connector refuses such a change too.
 - OU, group and user names that differ only in letter case count as the same.
 
 These review items come from comparing with the directory. Those under [Usernames](#usernames) and [Account contents](#account-contents) are repeated in the plan.
@@ -106,7 +107,7 @@ These review items come from comparing with the directory. Those under [Username
 | --- | --- |
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
 | `account_disabled` | The student should have an active account, but it is off, and Enrollwright may not turn it on. Someone else turned it off, or the student came back and needs a new password first |
-| `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported |
+| `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported if the student has an AD account that Enrollwright manages |
 | `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
 | `unlinked_accounts` | How many accounts in a target have no student number, such as those of staff. One item for each target |
@@ -122,7 +123,7 @@ These review items come from comparing with the directory. Those under [Username
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, add `--school-year 2027`, the year it ends in. If the date does settle it and the option says something else, the option is used, with a warning.
 - **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
 - **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, the holding OU, and holding back grade moves during the rollover window. Later releases add these.
-- **Targets:** [Active Directory](active-directory-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). A real Entra is refused before anything is imported, until a later release adds it. `--secrets` names the folder with the credentials.
+- **Targets:** [Active Directory](active-directory-setup.md), [Entra](entra-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). `--secrets` names the folder with the credentials.
 - **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
 | Exit code | Meaning |
@@ -130,7 +131,7 @@ These review items come from comparing with the directory. Those under [Username
 | 0 | Nothing to change. There can still be review items |
 | 10 | Changes are ready |
 | 11 | The changes need approval, because they are over a limit |
-| 2 | The export, settings or arguments were rejected, or the school year is needed |
+| 2 | The export, settings or arguments were rejected, a group can’t be changed, or the school year is needed |
 | 1 | Any other error |
 
 [The quickstart](quickstart.md) goes from made-up students to a preview.
@@ -176,7 +177,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 
 `enrollwright apply PLAN_ID --config PATH [--db PATH] [--secrets PATH]` carries out a plan that is `ready` or `approved`. For one that is `applying` or `partial`, it goes on with what is left.
 
-**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. `target check NAME` tests the sign-in to a real directory and names each permission that is missing. They take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory, and neither does a test tenant’s once the settings name the real one.
+**Targets start turned off.** A person turns on each one with `enrollwright target enable NAME`, after looking at some previews. `target disable NAME` turns it off again, and `target list` shows them. `target check NAME` tests the sign-in to a real directory and names each permission or role that is missing. They take the same options as `apply`. The audit log records who turned a target on or off. A target that was a CSV file when it was turned on doesn’t count as on once it is a real directory, and neither does a test tenant’s once the settings name the real one.
 
 1. The plan must still be [usable](#saved-plans). If every target with changes left is off, nothing happens.
 2. The [limits and refusals](#limits-on-every-run) are checked again, with the accounts as they are now. If the changes need approval and the plan has none, nothing is changed and the plan stays as it was. Make a new plan and approve that one.
@@ -343,6 +344,10 @@ limits:
 | `active_directory.controller` | Found through DNS | The full name of one domain controller, without a port. The connection is always LDAPS, on port 636 |
 | `active_directory.ca_file` | The certificates that the operating system trusts | A PEM file with the certificate of the authority that issued the domain controllers’ certificates |
 | `file_targets` | None | For tests only. A map from a name listed in `targets` to the CSV file that stands in for it. The file is not checked to exist, and two targets can't share one |
+| `entra.tenant` | Required for a real `entra` target | The tenant ID. A name such as `example.org` won’t do |
+| `entra.client_id` | Same | The application (client) ID of [the app](entra-setup.md) |
+| `entra.administrative_unit` | Same | The object ID of the administrative unit that holds the students and their groups. Nothing outside it is changed |
+| `entra.placement_groups` | None | A map from plain OU paths inside `placement.managed_ous` to groups, such as `'/Students/High': students-high`. Each group stands for one OU, and can’t be listed under `groups` too |
 | `google.customer_id` | Required if Google is a real directory | The ID that the Google Admin console shows under Account > Account settings, such as `C01abc234`. Google’s shortcut `my_customer` doesn’t work for a service account |
 | `google.group_domain` | Required if Google is a real directory and there are `groups` | A domain. A name under `groups` is the part of a group’s address before `@` in this domain |
 | `username.templates` | Required | One or more templates |
@@ -502,7 +507,9 @@ Only the slashes written in `placement.ou` itself separate OUs. A school's name 
 | --- | --- |
 | AD | `OU=Grade 9,OU=A/B\, North,OU=Students`: an LDAP name without the domain. An OU name over 64 characters is a problem |
 | Google | A problem, because [Google doesn’t allow a slash](https://knowledge.workspace.google.com/admin/users/advanced/add-an-organizational-unit) in an OU name. Without the slash: `/Students/AB, North/Grade 9` |
-| Entra | As Google. Entra has no OUs, so its connector decides what the path stands for |
+| Entra | As Google, then replaced by the nearest OU above it in `entra.placement_groups`, or by the first of `placement.managed_ous` if there is none |
+
+**Placement in Entra.** Entra has no OUs. A group from `entra.placement_groups` stands for an OU, and an account in the administrative unit but in none of those groups is in the first of `placement.managed_ous`. A move joins the new group, then leaves the old one. An account in several placement groups is moved to the right one. Accounts outside the unit have no OU, so they are [refused](#limits-on-every-run), but their usernames and emails count as taken. [The setup guide](entra-setup.md#what-enrollwright-reads-and-writes) says where each value is kept.
 
 To fix a slash, write `{{ .School | replace "/" "-" }}` or translate the code under `source.values.school_code`.
 
@@ -695,7 +702,7 @@ This imports that one export. The ID no longer works once the file, the settings
 ### Credentials
 
 - **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](active-directory-setup.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
-- **Entra:** an app that signs in with a certificate. Resetting passwords needs at least the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0), limited to an administrative unit of students.
+- **Entra:** an app that signs in with a certificate. It may read the directory, and has the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0) on one administrative unit of students, which password resets need too. Creating accounts needs two permissions for the whole tenant. [The setup guide](entra-setup.md) lists what each call needs. The certificate and its private key are stored together as `entra-certificate`, in PEM form.
 - **Google:** a service account that holds two custom admin roles, without domain-wide delegation. See [Google Workspace](#google-workspace).
 - **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
 
@@ -712,7 +719,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 | Linux | File permissions only; it is not encrypted | The file’s owner. If root owns the file, its group may read it too |
 
 - **Windows service account:** add `--service-account NAME` to `secrets set` once. The account can then read the folder, including credentials added later. Accounts that several services share, such as Network Service, are refused.
-- **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `passwords`, `target` and `plan` commands as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
+- **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `passwords`, `target` and `plan` commands, and `preview` with a real directory, as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.

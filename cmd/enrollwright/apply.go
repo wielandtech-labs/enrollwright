@@ -18,6 +18,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/ad"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/entra"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -233,6 +234,13 @@ func openConnector(settings *config.Settings, secretsFolder string, target confi
 		}
 		domain, err := ad.Open(options)
 		return domain, domain, err
+	case target == config.TargetEntra:
+		options, err := entraOptions(settings, secretsFolder)
+		if err != nil {
+			return nil, nil, err
+		}
+		dir, err := entra.Open(options)
+		return dir, nil, err
 	}
 	return nil, nil, fmt.Errorf("%w: %s", errNoConnector, target)
 }

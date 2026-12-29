@@ -279,6 +279,40 @@ func TestMakeErrors(t *testing.T) {
 	}
 }
 
+// strict is a directory with groups that only a rule there may change.
+type strict struct {
+	*directory
+	asked []string
+}
+
+func (s *strict) CheckGroups(_ context.Context, names []string) (map[string]string, error) {
+	s.asked = names
+	return map[string]string{names[0]: "it is a dynamic group", "place": "it does not exist"}, nil
+}
+
+func TestGroupsThatMustNotChange(t *testing.T) {
+	students := []core.Student{student(t, "1", "Zed", "300"), student(t, "2", "Zed", "300")}
+	for _, hidden := range []bool{false, true} {
+		settings, name := settingsText, "students-300"
+		if hidden {
+			settings, name = strings.Replace(settings, "students-{{ .School }}", "{{ .Last }}-family", 1), "Zed-family"
+		}
+		dir := &strict{directory: &directory{ous: []string{}}}
+		in := newInput(t, settings, dir.directory, students)
+		in.Readers[config.TargetAD] = dir
+		_, err := Make(t.Context(), in)
+		if !errors.Is(err, ErrGroups) || !strings.Contains(err.Error(), "it is a dynamic group") || !strings.Contains(err.Error(), `"place" in test AD`) {
+			t.Fatalf("got %v", err)
+		}
+		if !slices.Equal(dir.asked, []string{name}) {
+			t.Errorf("asked about %q", dir.asked)
+		}
+		if strings.Contains(err.Error(), name) == hidden {
+			t.Errorf("hidden is %t: %v", hidden, err)
+		}
+	}
+}
+
 // Nothing in the last import gives school 500's group any more.
 func TestGroupsOfEarlierRuns(t *testing.T) {
 	settings := strings.Replace(settingsText, "groups: [", "groups: [{name: 'class-{{ .Username }}'}, ", 1)

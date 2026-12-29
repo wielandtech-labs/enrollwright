@@ -43,6 +43,7 @@ The proposed schedule aims for a read-only rehearsal of a real rollover on July 
 
 - [Quickstart: preview a made-up district](docs/quickstart.md)
 - [Set up Active Directory](docs/active-directory-setup.md)
+- [Set up Microsoft Entra ID](docs/entra-setup.md)
 - [Spec and roadmap](docs/SPEC.md)
 - [Milestones](https://github.com/wielandtech-labs/enrollwright/milestones)
 - [Issues ready to pick up](https://github.com/wielandtech-labs/enrollwright/issues?q=is%3Aopen+label%3Aagent-ready)

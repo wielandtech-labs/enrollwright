@@ -172,7 +172,7 @@ func TestAllowedValues(t *testing.T) {
 		{"account fields", "fields: {department: '{{ .School }}', office: a}", func(s *Settings) bool {
 			return len(s.Fields) == 2 && s.Fields["department"] == "{{ .School }}" && s.Fields["office"] == "a"
 		}},
-		{"mixed district", "targets: [active_directory, entra]\nallow_ad_and_entra: true", func(s *Settings) bool { return len(s.Targets) == 2 && s.AllowADAndEntra }},
+		{"mixed district", "targets: [active_directory, entra]\nallow_ad_and_entra: true\n" + entraIDs, func(s *Settings) bool { return len(s.Targets) == 2 && s.AllowADAndEntra }},
 		{"google", "google: {customer_id: C0test, group_domain: g.example.org}\ngroups: [{name: a}]", func(s *Settings) bool {
 			return s.Google == Google{CustomerID: "C0test", GroupDomain: "g.example.org"}
 		}},
