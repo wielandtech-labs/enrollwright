@@ -44,6 +44,10 @@ type Settings struct {
 	// Nil if the settings don't say how to reach it. Leaving it out of the JSON
 	// then keeps the hash of such settings as it was.
 	ActiveDirectory *ActiveDirectory `json:",omitempty"`
+
+	// NumberFields says where a target already has the student number, apart from
+	// the place where Enrollwright keeps it. It is nil if the settings don't say.
+	NumberFields map[Target]NumberField `json:",omitempty"`
 }
 
 // Google says which Google Workspace a district has.

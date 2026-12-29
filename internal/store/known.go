@@ -22,6 +22,9 @@ type KnownAccount struct {
 type SeenAccount struct {
 	KnownAccount
 	Enabled bool
+	// CutOff is the plan whose create made the account but never turned it on, or
+	// zero. From now on it counts as created turned off by Enrollwright.
+	CutOff int64
 }
 
 // ErrNotKnown means no account of the student was ever seen in the target.
@@ -48,6 +51,15 @@ func (s *Store) SaveSeen(ctx context.Context, accounts []SeenAccount, now time.T
 				return err
 			}
 			if !a.Enabled {
+				if a.CutOff == 0 {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO turned_off (connector, target_id, student_number, plan_id, at, created) VALUES (?, ?, ?, ?, ?, TRUE)
+					ON CONFLICT (connector, target_id) DO NOTHING`,
+					a.Connector, a.TargetID, a.StudentNumber, a.CutOff, formatTime(now)); err != nil {
+					return err
+				}
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM turned_off WHERE connector = ? AND target_id = ? AND at < ?",
@@ -98,4 +110,32 @@ func (s *Store) ForgetAccount(ctx context.Context, target, studentNumber string)
 		return fmt.Errorf("forget the account: %w", err)
 	}
 	return nil
+}
+
+// CutOffCreate is a new account whose create was sent, but never got the answer
+// that it was made.
+type CutOffCreate struct {
+	Connector     string // the name that the connector gives its target
+	StudentNumber string
+	Username      string
+	Email         string
+	PlanID        int64
+}
+
+// CutOffCreates returns every such create, by the audit log. The account may be
+// there, turned off or on, or not at all.
+func (v *View) CutOffCreates(ctx context.Context) ([]CutOffCreate, error) {
+	creates, err := queryAll(ctx, v.db, `
+		SELECT e.target, e.student_number, coalesce(c.after_values ->> 'username', ''), coalesce(c.after_values ->> 'email', ''), e.plan_id
+		FROM audit_events e JOIN plan_changes c ON c.plan_id = e.plan_id AND c.change_id = e.change_id
+		WHERE e.kind = 'create' AND e.result IN ('started', 'temporary_failure', 'failed')
+			AND NOT EXISTS (SELECT 1 FROM audit_events later WHERE later.student_number = e.student_number
+				AND later.plan_id = e.plan_id AND later.change_id = e.change_id AND later.id > e.id)
+			AND NOT EXISTS (SELECT 1 FROM plan_progress p WHERE p.plan_id = e.plan_id AND p.change_id = e.change_id)
+		ORDER BY e.id`, nil,
+		func(scan func(...any) error) (c CutOffCreate, err error) {
+			err = scan(&c.Connector, &c.StudentNumber, &c.Username, &c.Email, &c.PlanID)
+			return c, err
+		})
+	return creates, wrapped("read which new accounts were cut off", err)
 }

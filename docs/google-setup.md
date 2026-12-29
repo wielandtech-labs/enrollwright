@@ -2,7 +2,7 @@
 
 Enrollwright signs in with a service account of your own. You need a super admin of your Google Workspace, and about half an hour. Try this with a test tenant first if you have one.
 
-This connector has not been tested on a real tenant yet. It can update, move and disable accounts that have a student number, but it can't create accounts until a later release.
+This connector has not been tested on a real tenant yet. It changes only accounts that have a student number, and creates none until [a scan for existing accounts](SPEC.md#adopting-existing-accounts) has finished.
 
 ## 1. Make the service account
 

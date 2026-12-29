@@ -528,6 +528,16 @@ func TestChangesThatAreRefused(t *testing.T) {
 			c.StudentNumber = strings.Repeat("1", 17)
 			c.After[core.KeyStudentNumber] = c.StudentNumber
 		},
+		"a link with another number": func(c *core.Change) {
+			c.Kind, c.Password, c.After = core.ChangeUpdate, core.Secret{}, map[string]string{core.KeyStudentNumber: "2"}
+		},
+		"a link that does more": func(c *core.Change) {
+			c.Kind, c.Password, c.After = core.ChangeUpdate, core.Secret{}, map[string]string{core.KeyStudentNumber: "1", core.KeyEmail: "x@example.org"}
+		},
+		"a link with a number that is long": func(c *core.Change) {
+			c.Kind, c.Password, c.StudentNumber = core.ChangeUpdate, core.Secret{}, strings.Repeat("1", 17)
+			c.After = map[string]string{core.KeyStudentNumber: c.StudentNumber}
+		},
 		"a password for a move": func(c *core.Change) { c.Kind = core.ChangeMove; c.After = map[string]string{core.KeyPlacement: grade9} },
 	} {
 		bad := valid()
@@ -544,5 +554,30 @@ func TestChangesThatAreRefused(t *testing.T) {
 	must(t, c.Close())
 	if _, err := c.List(t.Context()); err == nil {
 		t.Error("a closed connection was opened again")
+	}
+}
+
+func TestOtherNumbers(t *testing.T) {
+	f := newForest()
+	id := f.user(1)
+	f.user(2)
+	f.entries[0].Attributes = append(f.entries[0].Attributes, ldap.NewEntryAttribute("employeeNumber", []string{" 0012 "}))
+	c := f.open(t, "")
+	list := func() []core.Account {
+		accounts, err := c.List(t.Context())
+		must(t, err)
+		return accounts
+	}
+	before := list()
+	if got := c.OtherNumbers(); len(got) != 0 {
+		t.Errorf("not asked for: %v", got)
+	}
+	c.options.NumberFrom = "employeeNumber"
+	after := list()
+	if got := c.OtherNumbers(); len(got) != 1 || got[id] != "0012" {
+		t.Errorf("got %v", got)
+	}
+	if after[0].Version != before[0].Version {
+		t.Error("reading it changes the version, so Get and List would disagree")
 	}
 }

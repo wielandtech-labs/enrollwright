@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -37,6 +38,10 @@ type user struct {
 	CompanyName                string    `json:"companyName"`
 	OnPremisesSyncEnabled      bool      `json:"onPremisesSyncEnabled"`
 	LastPasswordChangeDateTime time.Time `json:"lastPasswordChangeDateTime"`
+
+	// Extension holds extensionAttribute1 to 15. It is read only if one of them has
+	// the student number, and never written.
+	Extension map[string]any `json:"onPremisesExtensionAttributes"`
 }
 
 const userQuery = "$select=id,employeeId,mailNickname,userPrincipalName,mail,proxyAddresses,accountEnabled," +
@@ -329,7 +334,11 @@ func (r *Reader) list(ctx context.Context) ([]core.Account, error) {
 	r.catalog = c
 	r.mu.Unlock()
 
-	users, err := readAll[user](ctx, r.client, "/users?"+userQuery+"&$top=999")
+	query := userQuery
+	if r.options.NumberFrom != "" {
+		query += ",onPremisesExtensionAttributes"
+	}
+	users, err := readAll[user](ctx, r.client, "/users?"+query+"&$top=999")
 	if err != nil {
 		return nil, err
 	}
@@ -360,10 +369,25 @@ func (r *Reader) list(ctx context.Context) ([]core.Account, error) {
 		return nil, err
 	}
 	accounts := make([]core.Account, len(users))
+	numbers := map[string]string{}
 	for i, u := range users {
+		if number, _ := u.Extension[r.options.NumberFrom].(string); strings.TrimSpace(number) != "" {
+			numbers[u.ID] = strings.TrimSpace(number)
+		}
 		accounts[i] = r.account(r.newState(c, u, memberOf[u.ID], hasRole[u.ID]))
 	}
+	r.mu.Lock()
+	r.numbers = numbers
+	r.mu.Unlock()
 	return accounts, nil
+}
+
+// OtherNumbers returns the value of Options.NumberFrom for each account of the last
+// List that has one, by target ID.
+func (r *Reader) OtherNumbers() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.numbers)
 }
 
 // atOnce is how many batches are read at the same time. With 20 accounts each,

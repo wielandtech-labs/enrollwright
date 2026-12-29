@@ -30,6 +30,10 @@ type Options struct {
 	CAFile     string // a PEM file; empty to trust what the operating system does
 
 	ManagedOUs []string // as in core.Account.Placement; only for Check
+
+	// NumberFrom is an attribute that may have the student number too, for
+	// OtherNumbers. It is never written.
+	NumberFrom string
 }
 
 type domain struct {
@@ -63,7 +67,9 @@ type Reader struct {
 	how    how
 	notice string
 	closed bool
-	groups groupSet // read once, and again if a group is not in it
+	// numbers is what the last List found in Options.NumberFrom, by target ID.
+	numbers map[string]string
+	groups  groupSet // read once, and again if a group is not in it
 }
 
 // OpenReader gets a domain ready for reading. It doesn't connect yet.

@@ -59,6 +59,24 @@ func dependsOnGrade(uses func(field string) bool) bool {
 	return uses("Grade") || uses("School") || uses(fieldGradYear)
 }
 
+// NamesNeedGradYear reports whether a username or an email depends on the student's
+// graduation year.
+func NamesNeedGradYear(settings *config.Settings) (bool, error) {
+	t, err := ParseTemplates(settings)
+	if err != nil {
+		return false, err
+	}
+	needs := t.Email.Uses(fieldGradYear)
+	for i, text := range settings.Username.Templates {
+		username, err := tmpl.Parse(text, tmpl.Scope{Extra: settings.Source.ExtraNames()})
+		if err != nil {
+			return false, fmt.Errorf("username template %d: %w", i+1, err)
+		}
+		needs = needs || username.Uses(fieldGradYear)
+	}
+	return needs, nil
+}
+
 // RolloverMatters reports whether a rollover can change any account that exists.
 func RolloverMatters(settings *config.Settings) (bool, error) {
 	t, err := ParseTemplates(settings)

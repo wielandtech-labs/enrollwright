@@ -132,7 +132,6 @@ func AssignUsernames(in UsernameInput) ([]AssignedUsername, []ReviewItem, error)
 type use struct {
 	target        config.Target
 	studentNumber string // empty if the account is not linked
-	privileged    bool
 }
 
 // assigner holds the state of one AssignUsernames call. Keys that stand for a
@@ -203,7 +202,7 @@ func (a *assigner) addAccount(target config.Target, account core.Account) {
 	if account.StudentNumber != "" && account.Username != "" {
 		a.linked[account.StudentNumber] = append(a.linked[account.StudentNumber], account.Username)
 	}
-	u := use{target, account.StudentNumber, account.Privileged}
+	u := use{target, account.StudentNumber}
 	for _, name := range append([]string{account.Username, account.Email}, account.Aliases...) {
 		// An address on any domain takes the name before its @, because a
 		// target can treat its domains as one.
@@ -319,18 +318,12 @@ func (a *assigner) propose(s core.Student) {
 		return
 	}
 
-	mayExist := false
 	name := ""
 	for _, base := range bases {
 		candidate := withSuffix(base, "")
 		if a.free(candidate) {
 			name = candidate
 			break
-		}
-		if target, ok := a.unlinkedUse(candidate); ok && !mayExist {
-			mayExist = true
-			a.flagStudent(s, ReviewAccountMayExist,
-				"an account in %s that is not linked to a student has a username this student would have got, and may be theirs", target)
 		}
 	}
 	if name == "" {
@@ -351,21 +344,6 @@ func renderUsername(t *tmpl.Template, s core.Student) (string, error) {
 		return "", err
 	}
 	return base, nil
-}
-
-// unlinkedUse finds an account with this name that could belong to a student
-// whom nobody has linked yet.
-func (a *assigner) unlinkedUse(name string) (config.Target, bool) {
-	key := core.FoldCase(name)
-	if a.owners[key] != "" {
-		return "", false
-	}
-	for _, u := range a.uses[key] {
-		if u.studentNumber == "" && !u.privileged {
-			return u.target, true
-		}
-	}
-	return "", false
 }
 
 // numbered adds the first number from 2 up that makes the name free.

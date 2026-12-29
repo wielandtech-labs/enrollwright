@@ -33,6 +33,9 @@ func entraOptions(settings *config.Settings, secretsFolder string) (entra.Option
 		Tenant: settings.Entra.Tenant, ClientID: settings.Entra.ClientID, Unit: settings.Entra.AdministrativeUnit,
 		Certificate: certificate, PlacementGroups: map[string]string{}, HTTP: entraHTTP,
 	}
+	if field := settings.NumberFields[config.TargetEntra]; field != config.NumberInUsername {
+		opts.NumberFrom = string(field)
+	}
 	if opts.Root, err = rules.Placement(config.TargetEntra, settings.Placement.ManagedOUs[0]); err != nil {
 		return entra.Options{}, err
 	}

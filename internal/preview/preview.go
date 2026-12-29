@@ -87,7 +87,13 @@ type Preview struct {
 
 	settings *config.Settings
 	students map[string]core.Student
+	known    []store.KnownAccount
+	// cutOff holds the plan of each account that Enrollwright began and never
+	// turned on.
+	cutOff map[account]int64
 }
+
+type account struct{ connector, id, number string }
 
 // Waiting is a student whose accounts will be disabled later.
 type Waiting struct {
@@ -154,12 +160,25 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: schoolYearEnd,
 		SavedUsernames: usernames, Accounts: accounts, Hold: p.Rollover.Hold,
 	}
+	if p.known, err = in.Students.KnownAccounts(ctx); err != nil {
+		return nil, err
+	}
 	turnOn, err := p.turnedOff(ctx, in, existing)
 	if err != nil {
 		return nil, err
 	}
 	want.TurnOn = turnOn
 	if want.Gone, err = p.compareSeen(ctx, in, existing, saved); err != nil {
+		return nil, err
+	}
+	matches, err := FindMatches(ctx, MatchInput{
+		Settings: in.Settings, Students: in.Students, Existing: existing, Names: p.TargetNames, SchoolYearEnd: schoolYearEnd,
+	})
+	if err != nil {
+		return nil, err
+	}
+	scanned, err := Scanned(ctx, in.Students, p.TargetNames)
+	if err != nil {
 		return nil, err
 	}
 	records, err := p.history(ctx, in, saved)
@@ -240,7 +259,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			return guard.Checked{}, err
 		}
 		return guard.Check(guard.Input{
-			Plan: made, Existing: existing, Students: numbers,
+			Plan: made, Existing: existing, Students: numbers, Scanned: scanned, Undecided: matches.Undecided(),
 			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
 		})
 	}
@@ -340,14 +359,17 @@ func (p *Preview) history(ctx context.Context, in Input, saved []store.SavedStud
 	return records, nil
 }
 
-// turnedOff returns the students whose account Enrollwright turned off, or created
-// turned off, for each target. Accounts that are on are left out.
+// turnedOff returns the students whose account Enrollwright turned off, created
+// turned off, or began and never finished, for each target. Accounts that are on
+// are left out.
 func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.Target]plan.Existing) (map[config.Target][]string, error) {
 	saved, err := in.Students.TurnedOff(ctx)
 	if err != nil {
 		return nil, err
 	}
-	type account struct{ connector, id, number string }
+	if err := p.findCutOff(ctx, in, existing[config.TargetAD]); err != nil {
+		return nil, err
+	}
 	ours := make(map[account]bool, len(saved))
 	for _, a := range saved {
 		ours[account{a.Connector, a.TargetID, a.StudentNumber}] = true
@@ -355,7 +377,8 @@ func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.T
 	off := map[config.Target][]string{}
 	for target, e := range existing {
 		for _, a := range e.Accounts {
-			if !a.Enabled && ours[account{p.TargetNames[target], a.TargetID, a.StudentNumber}] {
+			id := account{p.TargetNames[target], a.TargetID, a.StudentNumber}
+			if !a.Enabled && (ours[id] || p.cutOff[id] != 0) {
 				off[target] = append(off[target], a.StudentNumber)
 			}
 		}
@@ -363,15 +386,41 @@ func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.T
 	return off, nil
 }
 
+// findCutOff fills in cutOff. Only in AD does an account exist for a while before it
+// is turned on. A plan that has seen the account before has decided about it, so if
+// it is off later, a person turned it off.
+func (p *Preview) findCutOff(ctx context.Context, in Input, existing plan.Existing) error {
+	creates, err := in.Students.CutOffCreates(ctx)
+	if err != nil {
+		return err
+	}
+	name := p.TargetNames[config.TargetAD]
+	begun := map[string]store.CutOffCreate{}
+	for _, c := range creates {
+		if c.Connector == name {
+			begun[c.StudentNumber] = c // the last one
+		}
+	}
+	seen := map[account]bool{}
+	for _, a := range p.known {
+		seen[account{a.Connector, a.TargetID, a.StudentNumber}] = true
+	}
+	p.cutOff = map[account]int64{}
+	for _, a := range existing.Accounts {
+		id := account{name, a.TargetID, a.StudentNumber}
+		c, ok := begun[a.StudentNumber]
+		if ok && !a.Enabled && !seen[id] && a.Username == c.Username && a.Email == c.Email {
+			p.cutOff[id] = c.PlanID
+		}
+	}
+	return nil
+}
+
 // compareSeen fills in Seen. It returns the ID of each account that a student had
 // when an earlier plan was made, if they have none in that target now.
 func (p *Preview) compareSeen(ctx context.Context, in Input, existing map[config.Target]plan.Existing, students []store.SavedStudent) (map[config.Target]map[string]string, error) {
-	known, err := in.Students.KnownAccounts(ctx)
-	if err != nil {
-		return nil, err
-	}
 	earlier := map[string]map[string]string{} // by connector and student number
-	for _, a := range known {
+	for _, a := range p.known {
 		if earlier[a.Connector] == nil {
 			earlier[a.Connector] = map[string]string{}
 		}
@@ -392,6 +441,7 @@ func (p *Preview) compareSeen(ctx context.Context, in Input, existing map[config
 				p.Seen = append(p.Seen, store.SeenAccount{
 					KnownAccount: store.KnownAccount{Connector: name, Target: string(target), StudentNumber: s.StudentNumber, TargetID: accounts[0].TargetID},
 					Enabled:      accounts[0].Enabled,
+					CutOff:       p.cutOff[account{name, accounts[0].TargetID, s.StudentNumber}],
 				})
 			case len(accounts) == 0 && id != "":
 				gone[target][s.StudentNumber] = id
@@ -481,6 +531,9 @@ func ReadTarget(ctx context.Context, reader core.Reader) (plan.Existing, error) 
 		if e.Groups == nil {
 			e.Groups = []string{} // it has none; nil would mean that it can't say
 		}
+	}
+	if numbers, ok := reader.(NumberReader); ok {
+		e.OtherNumbers = numbers.OtherNumbers()
 	}
 	return e, nil
 }

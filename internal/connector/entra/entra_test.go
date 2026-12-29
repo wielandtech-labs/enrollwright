@@ -830,3 +830,56 @@ func TestChangesThatMakeNoSense(t *testing.T) {
 		t.Errorf("another student's account: got %v", err)
 	}
 }
+
+func TestLink(t *testing.T) {
+	f := newFixture(t)
+	unlinked := func(inUnit bool, name string) string {
+		return f.AddUser(inUnit, map[string]any{"mailNickname": name, "userPrincipalName": name + "@example.org", "displayName": name})
+	}
+	id, outside := unlinked(true, "ana"), unlinked(false, "staff")
+	d := f.open(t)
+	before := get(t, d, id)
+	link := func(a core.Account, number string) error {
+		_, err := d.Apply(t.Context(), core.Change{
+			ID: "link-" + number, Kind: core.ChangeUpdate, StudentNumber: number, TargetID: a.TargetID, BaseVersion: a.Version,
+			After: map[string]string{core.KeyStudentNumber: number},
+		})
+		return err
+	}
+	for range 2 { // the second time, it is there already
+		if err := link(before, "001002"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := get(t, d, id)
+	if after.StudentNumber != "001002" || after.Email != before.Email || after.Username != before.Username || after.Placement != before.Placement {
+		t.Errorf("before %+v, after %+v", before, after)
+	}
+	if err := link(after, "001003"); !errors.Is(err, core.ErrRefused) {
+		t.Errorf("another student's account: got %v", err)
+	}
+	if err := link(get(t, d, outside), "001004"); !errors.Is(err, core.ErrRefused) || f.User(outside)["employeeId"] != nil {
+		t.Errorf("an account outside the unit: got %v", err)
+	}
+}
+
+func TestExtensionAttribute(t *testing.T) {
+	f := newFixture(t)
+	add := func(name string, attributes map[string]any) string {
+		return f.AddUser(true, map[string]any{"mailNickname": name, "userPrincipalName": name + "@example.org", "onPremisesExtensionAttributes": attributes})
+	}
+	one := add("one", map[string]any{"extensionAttribute1": "5", "extensionAttribute3": "0012"})
+	add("two", map[string]any{"extensionAttribute1": "6", "extensionAttribute3": nil})
+	add("three", nil)
+	d := f.open(t)
+	if _, err := d.List(t.Context()); err != nil || len(d.OtherNumbers()) != 0 {
+		t.Errorf("not asked for: %v, %v", d.OtherNumbers(), err)
+	}
+	d.options.NumberFrom = "extensionAttribute3"
+	if _, err := d.List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.OtherNumbers(); len(got) != 1 || got[one] != "0012" {
+		t.Errorf("got %v", got)
+	}
+}

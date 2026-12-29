@@ -66,6 +66,27 @@ func isExternalID(e entry, customType string) bool {
 	return text(e, "type") == "custom" && text(e, "customType") == customType
 }
 
+// employeeID returns the value that the admin console calls Employee ID, or nothing
+// if there are several.
+func employeeID(u *admin.User) (string, error) {
+	ids, err := entries(u.ExternalIds)
+	if err != nil {
+		return "", err
+	}
+	number := ""
+	for _, id := range ids {
+		value := strings.TrimSpace(text(id, "value"))
+		if text(id, "type") != "organization" || value == "" || value == number {
+			continue
+		}
+		if number != "" {
+			return "", nil
+		}
+		number = value
+	}
+	return number, nil
+}
+
 // withExternalID replaces the entries of one type, and keeps all others.
 func withExternalID(ids []entry, customType, value string) []entry {
 	ids = slices.DeleteFunc(slices.Clone(ids), func(e entry) bool { return isExternalID(e, customType) })

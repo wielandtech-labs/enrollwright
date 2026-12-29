@@ -186,16 +186,6 @@ func TestNamesTakenInAnyTarget(t *testing.T) {
 	}
 }
 
-func TestUnlinkedAccountMayBeTheStudents(t *testing.T) {
-	in := input(student("1", "Alex", "Jo", "Smith"))
-	in.Accounts[config.TargetGoogle] = []core.Account{{Username: "30asmith"}}
-	check(t, in, []string{"1=30ajsmith"}, []string{"1:account_may_exist"})
-	// Their account can also have the second choice.
-	in.Accounts[config.TargetAD] = []core.Account{{Username: "30ajsmith"}}
-	in.Saved = []Username{{"99", "30asmith", "Alex", "Smith"}}
-	check(t, in, []string{"1=30asmith2"}, []string{"1:account_may_exist"})
-}
-
 func TestStudentsWhoHaveAUsername(t *testing.T) {
 	saved := func(number, name string) Username { return Username{number, name, "Alex", "Smith"} }
 	linked := func(number, name string) core.Account { return core.Account{StudentNumber: number, Username: name} }

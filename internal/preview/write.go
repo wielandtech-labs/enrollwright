@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/guard"
 )
 
 const (
@@ -158,6 +159,11 @@ func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 			t.row("  "+kind, strconv.Itoa(counts[kind]))
 		}
 		t.flush()
+		for _, v := range r.Review {
+			if v.Kind == guard.ReviewScanNeeded { // it holds up everything else
+				line("\n%s.", v.Detail)
+			}
+		}
 	}
 	if n := len(r.Waiting); n > 0 {
 		line("\nStudents whose accounts are due to be disabled later: %d", n)
