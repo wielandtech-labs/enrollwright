@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/apply"
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
+	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/schedule"
+	"github.com/wielandtech-labs/enrollwright/internal/secrets"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
+)
+
+// checkEvery is how often the scheduler looks at the clock and the export folder.
+const checkEvery = time.Minute
+
+// scheduler starts runs by time or when an export arrives, one after the other.
+// Its messages never say anything about a student.
+type scheduler struct {
+	files          serviceFiles
+	person         string // for the audit log and the plans
+	info, problems *log.Logger
+
+	settings *config.Settings // the last ones without mistakes
+	mistake  error            // why the settings file can't be used now
+	planned  config.Schedule  // what handled belongs to
+	zone     string           // empty until the first check
+	handled  schedule.Slot    // the last one that needs no run any more
+	unsaved  bool             // handled is not in the database yet
+	resumed  bool             // a plan that was cut off has been looked for
+
+	seen, tried string // what importer.Waiting said at the last look and run
+	complained  map[string]string
+}
+
+func newScheduler(files serviceFiles, settings *config.Settings, account string, info, problems *log.Logger) *scheduler {
+	return &scheduler{
+		files: files, settings: settings, person: "enrollwright service (" + account + ")",
+		info: info, problems: problems, complained: map[string]string{},
+	}
+}
+
+// run returns when the context ends, after the change that is being made.
+func (s *scheduler) run(ctx context.Context) {
+	for {
+		s.check(ctx)
+		now := time.Now()
+		timer := time.NewTimer(now.Truncate(checkEvery).Add(checkEvery).Sub(now))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// complain logs a problem, but not again every minute. An empty text means that
+// the problem is over.
+func (s *scheduler) complain(about, text string) {
+	if text != "" && s.complained[about] != text {
+		s.problems.Print(text)
+	}
+	s.complained[about] = text
+}
+
+// check starts the run that is due, if there is one.
+func (s *scheduler) check(ctx context.Context) {
+	loaded, err := config.Load(s.files.settings)
+	if s.mistake = err; err == nil {
+		s.settings = loaded
+		s.complain("settings", "")
+	} else {
+		s.complain("settings", fmt.Sprintf("The settings can't be used, so runs will fail: %v", err))
+	}
+	if s.settings.Schedule == nil {
+		s.planned, s.zone = config.Schedule{}, s.settings.District.Timezone.String()
+		return
+	}
+	if err := s.follow(ctx, time.Now()); err != nil {
+		s.complain("database", fmt.Sprintf("The schedule can't be used now: %v", err))
+		return
+	}
+	s.complain("database", "")
+
+	if !s.resumed {
+		if !s.resume(ctx) {
+			return // look again in a minute
+		}
+		s.resumed = true
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	export, err := importer.Waiting(s.settings.Source)
+	if err != nil {
+		s.complain("export", fmt.Sprintf("Can't look for a new export: %v", err))
+	} else {
+		s.complain("export", "")
+	}
+	settled := export != "" && export == s.seen // an export takes a while to copy
+	s.seen = export
+
+	slot, due := schedule.Due(s.planned.Times, s.settings.District.Timezone, s.handled, time.Now())
+	switch {
+	case due:
+		if s.start(ctx, store.ServiceRun{Reason: store.RunSchedule, Slot: slot.String()}, s.makePlan) {
+			s.handled, s.tried = slot, export
+		}
+	case s.planned.OnNewExport && settled && export != s.tried && s.mistake == nil:
+		if s.start(ctx, store.ServiceRun{Reason: store.RunNewExport}, s.makePlan) {
+			s.tried = export
+		}
+	}
+}
+
+// follow takes over a schedule that is new or has changed. At the start, a time
+// that was missed since the last run is due. A time that had passed already when
+// someone changed the schedule is not.
+func (s *scheduler) follow(ctx context.Context, now time.Time) error {
+	next, zone := *s.settings.Schedule, s.settings.District.Timezone
+	changed := !slices.Equal(s.planned.Times, next.Times) || s.zone != zone.String()
+	first := s.zone == ""
+	pending := false
+	if changed && !first {
+		old, err := time.LoadLocation(s.zone)
+		if err != nil {
+			return err
+		}
+		_, pending = schedule.Due(s.planned.Times, old, s.handled, now)
+	}
+	latest, found := schedule.Latest(next.Times, zone, now)
+	switch {
+	case first && found:
+		saved, err := s.savedSlot(ctx)
+		if err != nil {
+			return err
+		}
+		s.handled = latest
+		if saved == "" {
+			s.unsaved = true
+			break
+		}
+		slot, err := schedule.Parse(saved)
+		if err != nil {
+			return err
+		}
+		if schedule.FromTheFuture(slot, zone, now) {
+			s.problems.Printf("The last scheduled run was at %s, which is still to come. The clock of this server must have been wrong. Missed runs are not made up for.", saved)
+			s.unsaved = true
+			break
+		}
+		s.handled = slot
+	case changed && found && !pending && latest.After(s.handled):
+		s.handled, s.unsaved = latest, true
+	case found && schedule.FromTheFuture(s.handled, zone, now):
+		s.problems.Print("The clock of this server was set back by more than a day. The schedule goes on from the new time.")
+		s.handled, s.unsaved = latest, true
+	}
+	s.planned, s.zone = next, zone.String()
+	if !s.unsaved {
+		return nil
+	}
+	db, err := store.OpenExisting(ctx, s.files.database)
+	if errors.Is(err, store.ErrAlreadyRunning) {
+		return nil // try again at the next check
+	}
+	if err != nil {
+		return err
+	}
+	err = errors.Join(db.SetHandledSlot(ctx, s.handled.String()), db.Close())
+	s.unsaved = err != nil
+	return err
+}
+
+func (s *scheduler) savedSlot(ctx context.Context) (slot string, err error) {
+	view, err := store.OpenReadOnly(ctx, s.files.database)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, view.Close()) }()
+	return view.HandledSlot(ctx)
+}
+
+// work does what a run is for. It fills in the outcome, the detail and the plan.
+type work func(context.Context, *store.Store, *store.ServiceRun) error
+
+// start does one run, from taking the database's lock to giving it back. Every run
+// of the service goes through here. It returns false if the run could not begin, so
+// that it is tried again.
+func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool {
+	db, err := store.OpenExisting(ctx, s.files.database)
+	if errors.Is(err, store.ErrAlreadyRunning) {
+		s.complain("lock", "A run is due, but another Enrollwright command is using the database. The run starts when that has finished.")
+		return false
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			s.complain("lock", fmt.Sprintf("A run is due, but the database can't be used: %v", err))
+		}
+		return false
+	}
+	s.complain("lock", "")
+	defer func() {
+		if err := db.Close(); err != nil {
+			s.problems.Printf("Closing the database failed: %v", err)
+		}
+	}()
+	if r.Reason == store.RunSchedule {
+		// A second copy of the service may have done it.
+		saved, err := db.HandledSlot(ctx)
+		if err != nil {
+			s.complain("lock", err.Error())
+			return false
+		}
+		if saved != "" && saved == r.Slot {
+			return true
+		}
+	}
+	r.StartedAt = time.Now()
+	if r.ID, err = db.StartServiceRun(ctx, r); err != nil {
+		s.complain("lock", err.Error())
+		return false
+	}
+	name := map[store.RunReason]string{
+		store.RunSchedule: "Run for " + r.Slot, store.RunNewExport: "Run for a new export", store.RunResume: "Going on after a stop",
+	}[r.Reason]
+	s.info.Printf("%s: started.", name)
+
+	err = do(ctx, db, &r)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		r.Outcome, r.Detail = store.RunInterrupted, "The service was stopped."
+	case err != nil:
+		r.Outcome, r.Detail = failure(err)
+	}
+	r.FinishedAt = time.Now()
+	logger := s.problems
+	switch r.Outcome {
+	case store.RunPreviewed, store.RunNothing, store.RunPlanReady, store.RunApplied, store.RunInterrupted:
+		logger = s.info
+	}
+	logger.Printf("%s: %s. %s", name, strings.ReplaceAll(string(r.Outcome), "_", " "), r.Detail)
+	// Stopping the service must not lose how the run ended.
+	if err := db.FinishServiceRun(context.WithoutCancel(ctx), r); err != nil {
+		s.problems.Print(err)
+	}
+	return true
+}
+
+// makePlan imports the export, makes a plan and applies it if that is allowed.
+func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.ServiceRun) error {
+	if s.mistake != nil {
+		return s.mistake
+	}
+	keys, err := secrets.Open(s.files.secrets)
+	if err != nil {
+		return err
+	}
+	on, err := s.anyTargetOn(ctx, db)
+	if err != nil {
+		return err
+	}
+	opts := previewOptions{secrets: s.files.secrets}
+	var notes bytes.Buffer
+	defer s.pass(&notes)
+	if !on {
+		// Saving a plan would make usernames permanent, while the templates may
+		// still be tried out.
+		made, _, err := previewIn(ctx, db, s.settings, opts, true, io.Discard, &notes)
+		if err != nil {
+			return err
+		}
+		r.Outcome = store.RunPreviewed
+		r.Detail = fmt.Sprintf("A run would make %d changes. No target is turned on, so no plan was saved. Look at \"enrollwright preview\", then run \"enrollwright target enable NAME\".",
+			len(made.Checked.Steps()))
+		return nil
+	}
+
+	plans, err := planstore.Open(ctx, db, keys, s.settings, time.Now)
+	if err != nil {
+		return err
+	}
+	_, created, err := savePlan(ctx, planInput{db, keys, s.settings, plans, s.person}, opts, io.Discard, &notes)
+	if err != nil {
+		return err
+	}
+	if created.ID == 0 {
+		r.Outcome, r.Detail = store.RunNothing, "Every account is as it should be."
+		return nil
+	}
+	p, err := plans.Get(ctx, created.ID)
+	if err != nil {
+		return err
+	}
+	r.PlanID = p.ID
+	switch {
+	case p.State == planstore.StateNeedsApproval:
+		r.Outcome = store.RunNeedsApproval
+		r.Detail = fmt.Sprintf("Plan %d has %d changes and is over a limit. Look at \"enrollwright plan show %d\", then approve or reject it.", p.ID, p.Changes, p.ID)
+		return nil
+	case p.State != planstore.StateReady || !s.settings.Schedule.AutoApply:
+		// A plan that a person approved is theirs to apply.
+		r.Outcome = store.RunPlanReady
+		r.Detail = fmt.Sprintf("Plan %d has %d changes. To make them, run \"enrollwright apply %d\".", p.ID, p.Changes, p.ID)
+		return nil
+	}
+	return s.apply(ctx, db, r)
+}
+
+// apply carries out the run's plan, which must be one that needs no approval.
+func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.ServiceRun) error {
+	keys, err := secrets.Open(s.files.secrets)
+	if err != nil {
+		return err
+	}
+	// Saved first, so that the service can go on with it after a crash.
+	if err := db.SetServiceRunPlan(ctx, r.ID, r.PlanID); err != nil {
+		return err
+	}
+	report, err := applyIn(ctx, db, keys, s.settings, s.files.secrets, s.person, r.PlanID)
+	switch {
+	case errors.Is(err, apply.ErrTargetsOff):
+		r.Outcome = store.RunPlanReady
+		r.Detail = fmt.Sprintf("Plan %d has changes only for targets that are turned off.", r.PlanID)
+		return nil
+	case errors.Is(err, apply.ErrNeedsApproval):
+		r.Outcome = store.RunNeedsApproval
+		r.Detail = fmt.Sprintf("Plan %d is now over a limit, because the directory changed. Nothing was changed. Run \"enrollwright plan create\", then approve that plan.", r.PlanID)
+		return nil
+	case err != nil:
+		return err
+	}
+	r.Detail = fmt.Sprintf("Plan %d: %d of %d changes are made.", r.PlanID, report.Earlier+report.Made, len(report.Plan.Steps))
+	switch {
+	case report.Done():
+		r.Outcome = store.RunApplied
+	case ctx.Err() != nil:
+		r.Outcome = store.RunInterrupted
+		r.Detail += " The service was stopped. It goes on with the rest when it starts again."
+	default:
+		r.Outcome = store.RunPartial
+		if report.Stopped != "" {
+			r.Detail += fmt.Sprintf(" The run stopped early, because %s.", report.Stopped)
+		}
+		if len(report.Off) > 0 {
+			r.Detail += " Some targets are turned off."
+		}
+		r.Detail += fmt.Sprintf(" To see why the rest was not made, run \"enrollwright apply %d\".", r.PlanID)
+	}
+	return nil
+}
+
+// resume goes on with a plan that the service itself was applying when it was
+// stopped. Only the same plan can finish an account that was made halfway. It
+// returns false if it has to be tried again.
+func (s *scheduler) resume(ctx context.Context) bool {
+	if s.mistake != nil || !s.settings.Schedule.AutoApply {
+		return true
+	}
+	planID, err := s.cutOff(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.problems.Printf("Can't look for a plan that was cut off. %s", reasonOf(err))
+		}
+		return true
+	}
+	return planID == 0 || s.start(ctx, store.ServiceRun{Reason: store.RunResume, PlanID: planID}, s.apply)
+}
+
+// cutOff returns the plan to go on with, or zero.
+func (s *scheduler) cutOff(ctx context.Context) (id int64, err error) {
+	view, err := store.OpenReadOnly(ctx, s.files.database)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, view.Close()) }()
+	last, err := view.ServiceRuns(ctx, 1)
+	if err != nil || len(last) == 0 || last[0].PlanID == 0 ||
+		last[0].Outcome != "" && last[0].Outcome != store.RunInterrupted {
+		return 0, err
+	}
+	keys, err := secrets.Open(s.files.secrets)
+	if err != nil {
+		return 0, err
+	}
+	plans, err := planstore.NewReader(view, keys, s.settings, time.Now)
+	if err != nil {
+		return 0, err
+	}
+	p, err := plans.Get(ctx, last[0].PlanID)
+	if err != nil || p.ApprovedBy != "" {
+		return 0, err
+	}
+	switch p.State {
+	case planstore.StateReady, planstore.StateApplying, planstore.StatePartial:
+		return p.ID, nil
+	}
+	return 0, nil // such as expired
+}
+
+func (s *scheduler) anyTargetOn(ctx context.Context, db *store.Store) (on bool, err error) {
+	enabled, err := db.EnabledTargets(ctx)
+	if err != nil || len(enabled) == 0 {
+		return false, err
+	}
+	readers, err := openReaders(s.settings, s.files.secrets)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, closeReaders(readers)) }()
+	names := map[config.Target]string{}
+	for target, reader := range readers {
+		names[target] = reader.Name()
+	}
+	for _, isOn := range apply.TargetsOn(enabled, names) {
+		on = on || isOn
+	}
+	return on, nil
+}
+
+// pass logs the warnings of a run. They name files, rows and settings, but no
+// student.
+func (s *scheduler) pass(notes *bytes.Buffer) {
+	var kept []string
+	for line := range strings.Lines(notes.String()) {
+		line = strings.TrimRight(line, "\n")
+		if line != "" && line != config.ExperimentalNotice && !strings.HasPrefix(line, waitingNotice) {
+			kept = append(kept, strings.TrimPrefix(line, "enrollwright: "))
+		}
+	}
+	if len(kept) > 0 {
+		s.problems.Print(strings.Join(kept, "\n"))
+	}
+}
+
+func failure(err error) (store.RunOutcome, string) {
+	if _, rejected := errors.AsType[*importer.Rejection](err); rejected {
+		return store.RunRejected, reasonOf(err)
+	}
+	return store.RunFailed, reasonOf(err)
+}
+
+// reasonOf says why something failed. Only errors that can't have a student in them
+// are repeated: a directory's own message can hold a name.
+func reasonOf(err error) string {
+	if rejection, ok := errors.AsType[*importer.Rejection](err); ok {
+		return rejection.Error()
+	}
+	if problems, ok := errors.AsType[config.Problems](err); ok {
+		return "The settings can't be used: " + problems.Error()
+	}
+	for _, known := range []error{
+		rules.ErrSchoolYearUnknown, preview.ErrNoStudents, planstore.ErrExpired, planstore.ErrEdited, planstore.ErrOtherKey, planstore.ErrWrongState,
+	} {
+		if errors.Is(err, known) {
+			return known.Error() + "."
+		}
+	}
+	for _, known := range []error{
+		secrets.ErrExposed, secrets.ErrNotFound, secrets.ErrUnusable, errNoConnector, errWrongSchoolYear, preview.ErrGroups,
+	} {
+		if errors.Is(err, known) {
+			return err.Error()
+		}
+	}
+	if file, ok := errors.AsType[*fs.PathError](err); ok {
+		return file.Error()
+	}
+	return "Something went wrong with a directory or the database. To see what, run \"enrollwright preview\" as the user that the service runs as."
+}

@@ -45,6 +45,9 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.mod
       - run: go test ./...
+        env:
+          # Installs, runs and removes the real Windows service.
+          ENROLLWRIGHT_TEST_SERVICE: 1
 
   licenses:
     runs-on: ubuntu-latest

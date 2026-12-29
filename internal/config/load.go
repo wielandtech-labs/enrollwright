@@ -50,7 +50,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra", "adopt")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "schedule", "dashboard", "google", "entra", "adopt")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -158,6 +158,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 			return n, ok && n <= MaxStopAfterFailures
 		})
 
+	c.schedule(root, out)
 	c.dashboard(root, out)
 	c.google(root, out)
 	c.entra(root, out) // after targets, placement and groups

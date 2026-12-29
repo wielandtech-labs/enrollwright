@@ -28,7 +28,9 @@ type Settings struct {
 	Rollover  Rollover
 	Limits    Limits
 	Dashboard *Dashboard // nil if the settings have none
-	Google    Google     // empty unless the settings have the section
+	// Schedule is nil if the settings have none. It never counts for the hash.
+	Schedule *Schedule `json:",omitempty"`
+	Google   Google    // empty unless the settings have the section
 	// Entra is nil if the settings have no such section. Leaving it out of the
 	// JSON then keeps the hash as it was before there was one.
 	Entra *Entra `json:",omitempty"`

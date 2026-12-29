@@ -227,3 +227,33 @@ func archive(folder, name string, data []byte, now time.Time) (err error) {
 	}
 	return nil
 }
+
+// Waiting describes the export that is in the folder now, or returns an empty text
+// if there is none. The text changes whenever a file does. It is also there for an
+// export that Run would reject, because someone has to hear about that.
+func Waiting(src config.Source) (string, error) {
+	var files []exportFile
+	var err error
+	if src.Type == config.SourceOneRoster {
+		files, err = findOneRoster(src.Path)
+	} else {
+		var name string
+		if name, err = find(src); err == nil {
+			files, err = justFile(name)()
+		}
+	}
+	if rejection, ok := errors.AsType[*Rejection](err); ok {
+		if rejection.NoExport {
+			return "", nil
+		}
+		return rejection.Error(), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&b, "%q %d %d\n", f.path, f.info.Size(), f.info.ModTime().UnixNano())
+	}
+	return b.String(), nil
+}

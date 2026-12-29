@@ -202,12 +202,14 @@ func readExport(ctx context.Context, db *store.Store, settings *config.Settings,
 	return report, importErr
 }
 
+const waitingNotice = "Waiting until"
+
 func runImporter(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
 	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, Graduation: settings.IsGraduation, Accept: accept}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}
-	_, _ = fmt.Fprintf(stderr, "Waiting until the export has not changed for %s...\n", settings.Source.SettleFor)
+	_, _ = fmt.Fprintf(stderr, waitingNotice+" the export has not changed for %s...\n", settings.Source.SettleFor)
 	return importer.Run(ctx, db, settings.Source, settings.District.Timezone, limit)
 }
 

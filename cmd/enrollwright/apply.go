@@ -126,27 +126,33 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 		return nil, nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	report, err = applyIn(ctx, db, keys, settings, opts.secrets, person, opts.id)
+	return report, settings, err
+}
+
+// applyIn does the work of applyPlan in an open database.
+func applyIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, folder, person string, id int64) (report *apply.Report, err error) {
 	plans, err := planstore.Open(ctx, db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	p, err := plans.Get(ctx, opts.id)
+	p, err := plans.Get(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if p.State == planstore.StateNeedsApproval {
-		return nil, nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright plan approve %d\" with --reason",
+		return nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright plan approve %d\" with --reason",
 			p.ID, apply.ErrNeedsApproval, p.ID, p.ID)
 	}
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	enabled, err := db.EnabledTargets(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, func(target config.Target, conn pinned) error {
+	connectors, closeAll, err := openConnectors(settings, folder, enabled, func(target config.Target, conn pinned) error {
 		if err := conn.Require(p.Servers[target]); err != nil {
 			return fmt.Errorf("%w: %w", err, core.ErrNewPlan)
 		}
@@ -154,15 +160,15 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	})
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	keeper, err := passwords.NewKeeper(db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	report, err = apply.Run(ctx, apply.Input{
 		Settings: settings, DB: db, Plans: plans, Log: log, Passwords: keeper, Connectors: connectors, Person: person, Now: time.Now,
-	}, opts.id)
+	}, id)
 	switch {
 	case errors.Is(err, apply.ErrTargetsOff):
 		err = fmt.Errorf("%w. Nothing was changed. To turn one on, run \"enrollwright target enable NAME\"", err)
@@ -171,7 +177,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	case errors.Is(err, apply.ErrNeedsApproval):
 		err = fmt.Errorf("%w. Nothing was changed. Make a new plan with \"enrollwright plan create\", then approve that one", err)
 	}
-	return report, settings, err
+	return report, err
 }
 
 // openConnectors opens the targets that are turned on, for writing. If pin is not
