@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBackupWhileInUse(t *testing.T) {
@@ -22,6 +23,12 @@ func TestBackupWhileInUse(t *testing.T) {
 	mustExec(t, s.db, `INSERT INTO one_time_secrets (student_number, ciphertext, created_at, expires_at)
 		VALUES ('1', ?, '', '')`, secret)
 	mustExec(t, s.db, "INSERT INTO password_uses VALUES (1, 'google', 'asmith', '')")
+	if _, err := s.AddPasswordReset(t.Context(), PasswordReset{
+		StudentNumber: "1", Person: "tester", At: testTime, Ciphertext: bytes.Repeat([]byte("encrypted reset password "), 40), ExpiresAt: time.Now().Add(time.Hour),
+		Accounts: []ResetAccount{{Target: "google", Connector: "google", TargetID: "g-1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Leave a write unfinished while the backup runs.
 	tx, err := s.db.BeginTx(t.Context(), nil)
@@ -57,6 +64,9 @@ func TestBackupWhileInUse(t *testing.T) {
 	if bytes.Contains(data, []byte("encrypted first password")) {
 		t.Error("the backup still contains a first password")
 	}
+	if bytes.Contains(data, []byte("encrypted reset password")) {
+		t.Error("the backup still contains the password of a reset")
+	}
 
 	// Restore it by putting it where a database belongs.
 	restored := filepath.Join(t.TempDir(), "enrollwright.db")
@@ -67,7 +77,7 @@ func TestBackupWhileInUse(t *testing.T) {
 	if err := checkIntegrity(t.Context(), r.db); err != nil {
 		t.Error(err)
 	}
-	for table, want := range map[string]int{"imports": 1, "students": 1, "reserved_usernames": 1, "one_time_secrets": 0, "password_uses": 0} {
+	for table, want := range map[string]int{"imports": 1, "students": 1, "reserved_usernames": 1, "one_time_secrets": 0, "password_uses": 0, "password_resets": 1} {
 		if n := count(t, r.db, table); n != want {
 			t.Errorf("%s = %d, want %d", table, n, want)
 		}

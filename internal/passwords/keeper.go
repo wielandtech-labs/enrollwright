@@ -28,6 +28,8 @@ func (p Problem) Error() string { return string(p) }
 const lostKey Problem = "the student's first password can't be read, because the data key was lost or changed, " +
 	"and an account may already have it. A new one is made once it has expired, 14 days after it was made"
 
+const noPassphrase Problem = "no passphrase could be made without a part of the student's name in it"
+
 // Keeper gives each student a first password. Every password is saved before
 // anyone gets it.
 type Keeper struct {
@@ -91,7 +93,7 @@ func (k *Keeper) For(ctx context.Context, r Request) (core.Secret, int64, error)
 				return password, saved.ID, err
 			case err == nil:
 				return password, saved.ID, nil
-			case !unreadable(err):
+			case !Unreadable(err):
 				return core.Secret{}, 0, err
 			case used:
 				return core.Secret{}, 0, lostKey
@@ -114,8 +116,8 @@ func (k *Keeper) For(ctx context.Context, r Request) (core.Secret, int64, error)
 	return password, id, nil
 }
 
-// unreadable reports whether a saved password can never be read again.
-func unreadable(err error) bool {
+// Unreadable reports whether a saved password can never be read again.
+func Unreadable(err error) bool {
 	return errors.Is(err, secrets.ErrDecrypt) || errors.Is(err, secrets.ErrNotFound) || errors.Is(err, secrets.ErrUnusable)
 }
 
@@ -128,11 +130,7 @@ func (k *Keeper) make(r Request) (core.Secret, error) {
 		}
 		return password, nil
 	}
-	password, ok := generate(simpleFor(s.Grade), k.settings.Password.MinLength, []string{s.First, s.Middle, s.Last, s.Preferred, r.Username})
-	if !ok {
-		return core.Secret{}, Problem("no passphrase could be made without a part of the student's name in it")
-	}
-	return password, nil
+	return Passphrase(s, []string{r.Username}, k.settings.Password.MinLength)
 }
 
 // simpleFor reports whether a grade is PK to 2.

@@ -19,6 +19,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
@@ -144,6 +146,18 @@ func newStore(t *testing.T) (*Store, string) {
 	return open(t, path), path
 }
 
+// oldStore makes a database with the migrations that setMigrations left. The rest
+// of the package expects the newest tables.
+func oldStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "enrollwright.db")
+	db, err := openForWriting(t.Context(), path, os.O_CREATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Store{View: View{db}, lock: flock.New(path + ".lock")}, path
+}
+
 func closeStore(t *testing.T, s *Store) {
 	t.Helper()
 	if err := s.Close(); err != nil {
@@ -238,7 +252,7 @@ func setMigrations(t *testing.T, list []string) {
 func TestOldUsernamesGetTheCurrentName(t *testing.T) {
 	released := migrations
 	setMigrations(t, released[:1])
-	s, path := newStore(t)
+	s, path := oldStore(t)
 	// SaveImport can only write to the newest version of the tables.
 	mustExec(t, s.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
 		VALUES ('a.csv', 'abc', ?, 1, 1)`, formatTime(testTime))
@@ -469,9 +483,8 @@ func TestOpenExisting(t *testing.T) {
 
 func TestMappingHashMigrationKeepsImports(t *testing.T) {
 	all := migrations
-	path := filepath.Join(t.TempDir(), "old.db")
 	setMigrations(t, all[:2])
-	old := open(t, path)
+	old, path := oldStore(t)
 	mustExec(t, old.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count)
 		VALUES ('a.csv', 'abc', '2027-07-01T04:30:00.000Z', 1, 1)`)
 	closeStore(t, old)

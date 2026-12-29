@@ -5,12 +5,14 @@ package ad
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/go-ldap/ldap/v3"
 
@@ -469,5 +471,48 @@ func TestCheck(t *testing.T) {
 				t.Errorf("%s: %s is %q, want %q", ou, permission, got[permission], state)
 			}
 		}
+	}
+}
+
+// Package reset sends a saved password again only if this version is still the
+// same. A sign-in must not change it, and the student's own new password must.
+func TestVersionShowsANewerPassword(t *testing.T) {
+	c, _ := openDomain(t)
+	id := newPrefix()
+	a := mustApply(t, c, newAccount(id, true))
+	password := core.NewSecret("Bright-River-Candle-58")
+	result, err := c.Apply(t.Context(), core.Change{
+		ID: "reset-" + id, Kind: core.ChangeSetPassword, StudentNumber: id, TargetID: a.TargetID, BaseVersion: a.Version, Password: password,
+		After: map[string]string{core.KeyMustChangePassword: "true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.get(t.Context(), a.TargetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if right, err := c.hasPassword(t.Context(), f, password); err != nil || !right {
+		t.Fatalf("the password works: %v, %v", right, err)
+	}
+	if now := mustGet(t, c, a.TargetID); now.Version != result.Version {
+		t.Error("a sign-in changed the version")
+	}
+	quoted := func(text string) []string {
+		var encoded []byte
+		for _, unit := range utf16.Encode([]rune(`"` + text + `"`)) {
+			encoded = binary.LittleEndian.AppendUint16(encoded, unit)
+		}
+		return []string{string(encoded)}
+	}
+	// This is how a person changes their own password.
+	own := ldap.NewModifyRequest(f.dn, nil)
+	own.Delete("unicodePwd", quoted(password.Reveal()))
+	own.Add("unicodePwd", quoted("Silver-Meadow-Kettle-63"))
+	if err := c.conn.Modify(own); err != nil {
+		t.Fatal(err)
+	}
+	if now := mustGet(t, c, a.TargetID); now.Version == result.Version {
+		t.Error("the student's own password did not change the version")
 	}
 }

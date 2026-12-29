@@ -79,7 +79,8 @@ func finishCopy(ctx context.Context, path string) (err error) {
 		return err
 	}
 	// VACUUM rewrites the file, so the deleted rows don't linger in it.
-	_, err = db.ExecContext(ctx, "DELETE FROM plan_passwords; DELETE FROM password_uses; DELETE FROM one_time_secrets; VACUUM;")
+	_, err = db.ExecContext(ctx, "DELETE FROM plan_passwords; DELETE FROM password_uses; DELETE FROM one_time_secrets; "+
+		"UPDATE password_resets SET ciphertext = NULL; VACUUM;")
 	if err == nil {
 		err = checkIntegrity(ctx, db)
 	}

@@ -148,6 +148,7 @@ type run struct {
 	hasAccount, resets map[string]bool
 	allListed          bool // existing has every target
 
+	reset    map[account]bool // staff reset the password after the plan was made
 	disables map[account]bool // the accounts that the plan disables
 	ours     map[account]bool // those that are off because of Enrollwright
 }
@@ -194,6 +195,16 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 	for _, e := range existing {
 		for _, a := range e.Accounts {
 			r.hasAccount[a.StudentNumber] = true
+		}
+	}
+	resets, err := r.DB.PasswordResets(ctx)
+	if err != nil {
+		return guard.Checked{}, err
+	}
+	r.reset = map[account]bool{}
+	for _, reset := range resets {
+		for _, a := range reset.Accounts {
+			r.reset[account{config.Target(a.Target), reset.StudentNumber}] = !reset.At.Before(r.report.Plan.CreatedAt)
 		}
 	}
 	off, err := r.DB.TurnedOff(ctx)
@@ -431,6 +442,10 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 		if id := accountOf(step); r.disables[id] && !r.ours[id] && step.Change.Kind != core.ChangeDisable {
 			// It has to stay where they left it.
 			r.skip(step, "someone else turned the account off first", nil)
+			continue
+		}
+		if step.Change.Kind == core.ChangeSetPassword && r.reset[accountOf(step)] {
+			r.skip(step, "staff reset the student's password after the plan was made", nil)
 			continue
 		}
 		if r.needsFailedOU(step) {

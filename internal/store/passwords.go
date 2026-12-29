@@ -35,6 +35,9 @@ func erasePasswords(ctx context.Context, db *sql.DB, now time.Time) error {
 	if _, err := db.ExecContext(ctx, "DELETE FROM one_time_secrets WHERE expires_at <= ?", formatTime(now)); err != nil {
 		return fmt.Errorf("erase expired passwords: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, "UPDATE password_resets SET ciphertext = NULL WHERE ciphertext IS NOT NULL AND expires_at <= ?", formatTime(now)); err != nil {
+		return fmt.Errorf("erase expired passwords: %w", err)
+	}
 	var busy, pages, moved int // busy is not an error: the next call tries again
 	if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &moved); err != nil {
 		return fmt.Errorf("erase expired passwords: %w", err)
@@ -151,7 +154,8 @@ type HandOut struct {
 }
 
 // HandOuts returns the newest password of each student that an account has, or
-// could have, in student number order.
+// could have, in student number order. One from before a reset by staff is left
+// out.
 func (v *View) HandOuts(ctx context.Context, now time.Time) ([]HandOut, error) {
 	fail := func(err error) ([]HandOut, error) { return nil, fmt.Errorf("read the first passwords: %w", err) }
 	rows, err := v.db.QueryContext(ctx, `
@@ -159,7 +163,9 @@ func (v *View) HandOuts(ctx context.Context, now time.Time) ([]HandOut, error) {
 		FROM (
 			SELECT s.*, `+maybeUsed+` AS unclear, row_number() OVER (PARTITION BY student_number ORDER BY id DESC) AS place
 			FROM one_time_secrets s
-			WHERE expires_at > ? AND (EXISTS (SELECT 1 FROM password_uses u WHERE u.password_id = s.id) OR `+maybeUsed+`))
+			WHERE expires_at > ? AND NOT EXISTS (SELECT 1 FROM password_resets r
+					WHERE r.student_number = s.student_number AND r.at >= s.created_at)
+				AND (EXISTS (SELECT 1 FROM password_uses u WHERE u.password_id = s.id) OR `+maybeUsed+`))
 		LEFT JOIN password_uses ON password_id = id
 		WHERE place = 1 ORDER BY student_number, connector`, formatTime(now))
 	if err != nil {
