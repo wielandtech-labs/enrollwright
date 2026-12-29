@@ -87,6 +87,9 @@ const (
 	// ReviewEmailsDisagree means the student's accounts have different email
 	// addresses, so it is not certain which one a new account should get.
 	ReviewEmailsDisagree ReviewKind = "emails_disagree"
+	// ReviewAccountDeleted means the student had an account in a target, but it is
+	// gone or not linked to them any more. A person decides about a new one.
+	ReviewAccountDeleted ReviewKind = "account_deleted"
 )
 
 // ReviewItem is something a person has to look at. Detail has no names or

@@ -138,10 +138,10 @@ func TestEachChange(t *testing.T) {
 			"google remove_group 1 group=students-300>",
 		}, nil},
 		{"group that is not in the settings", func(e edit) { e.want.Groups = nil }, nil, nil},
-		{"disable changes nothing else", func(e edit) {
-			*e.want = core.DesiredAccount{Target: "google", StudentNumber: "1", Username: "u1"}
+		{"disable updates nothing", func(e edit) {
+			*e.want = core.DesiredAccount{Target: "google", StudentNumber: "1", Username: "u1", Placement: e.have.Placement}
 			e.in.Groups = []string{"students-300"}
-		}, []string{"google disable 1 enabled=true>enabled=false"}, nil},
+		}, []string{"google disable 1 enabled=true>enabled=false", "google remove_group 1 group=students-300>"}, nil},
 		{"already disabled", func(e edit) { e.want.Enabled, e.have.Enabled = false, false }, nil, nil},
 		{"enable with a new password", func(e edit) {
 			e.have.Enabled = false
@@ -257,7 +257,7 @@ func TestOrder(t *testing.T) {
 		"active_directory create 9", "google create 9",
 		"google update 2", "google move 2",
 		"active_directory add_group 9", "google add_group 2", "google add_group 9", "google remove_group 2",
-		"google set_password 2", "google enable 2", "google disable 5",
+		"google set_password 2", "google enable 2", "google disable 5", "google remove_group 5",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("order:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -382,7 +382,7 @@ func TestDisabledStudentsGroupsAreNotManaged(t *testing.T) {
 	leaving := desired("1")
 	leaving.Enabled, leaving.Groups = false, []string{"students-300", "chess"}
 	in := input([]core.DesiredAccount{leaving, desired("2")}, matching("1"), matching("2"))
-	expect(t, mustMake(t, in), []string{"google disable 1 enabled=true>enabled=false"}, nil)
+	expect(t, mustMake(t, in), []string{"google disable 1 enabled=true>enabled=false", "google remove_group 1 group=students-300>"}, nil)
 }
 
 func TestReasons(t *testing.T) {
@@ -537,7 +537,7 @@ func TestMissingGroupOnUntouchedAccounts(t *testing.T) {
 	admin.Privileged, off.Enabled = true, false
 	in := input(want, admin, off, leaving)
 	setGroups(in, google, []string{"students-300"})
-	expect(t, mustMake(t, in), []string{"google disable 3 enabled=true>enabled=false"},
+	expect(t, mustMake(t, in), []string{"google disable 3 enabled=true>enabled=false", "google remove_group 3 group=students-300>"},
 		[]string{"1:protected_account", "2:account_disabled"})
 }
 
@@ -578,19 +578,64 @@ func TestCreateOff(t *testing.T) {
 	expect(t, mustMake(t, in), nil, nil)
 }
 
-func TestReturning(t *testing.T) {
+// An account that Enrollwright did not turn off is never turned on or moved.
+func TestAccountTurnedOffByStaff(t *testing.T) {
 	off := matching("1")
 	off.Enabled = false
-	in := input([]core.DesiredAccount{desired("1")}, off)
-	for returning, text := range map[bool]string{true: "a person has to turn it on", false: "Enrollwright did not turn it off"} {
-		in.Returning = nil
-		if returning {
-			in.Returning = map[config.Target][]string{google: {"1"}}
-		}
-		p := mustMake(t, in)
-		expect(t, p, nil, []string{"1:account_disabled"})
-		if !strings.Contains(p.Review[0].Detail, text) {
-			t.Errorf("returning is %t: %q", returning, p.Review[0].Detail)
-		}
+	want := desired("1")
+	want.Placement = "/Students/200"
+	in := input([]core.DesiredAccount{want}, off)
+	expect(t, mustMake(t, in), nil, []string{"1:account_disabled"})
+	want.Enabled = false
+	in.Desired = []core.DesiredAccount{want}
+	expect(t, mustMake(t, in), nil, nil)
+}
+
+// An account is off before anything else happens to it, so that a failed move
+// doesn't leave it on. If some of it failed, the next plan has the rest.
+func TestLeaving(t *testing.T) {
+	on := matching("1")
+	on.Groups = append(on.Groups, "chess")
+	want := desired("1")
+	want.Enabled, want.Placement, want.Groups = false, "/Students/Disabled", on.Groups
+	other := desired("2")
+	other.Placement = "/Students/200"
+	in := input([]core.DesiredAccount{want, other}, on, matching("2"))
+	existing := in.Existing[google]
+	existing.OUs = append(existing.OUs, "/Students/Disabled", "/Students/200")
+	in.Existing[google] = existing
+	in.Groups = []string{"students-300"}
+	in.KeepGroups = in.Groups // doesn't matter for this
+	disable := []string{
+		"google disable 1 enabled=true>enabled=false",
 	}
+	rest := []string{
+		"google remove_group 1 group=students-300>",
+		"google move 1 placement=/Students/300>placement=/Students/Disabled",
+	}
+	move := []string{"google move 2 placement=/Students/300>placement=/Students/200"}
+	expect(t, mustMake(t, in), slices.Concat(move, disable, rest), nil)
+
+	on.Enabled = false
+	existing.Accounts = []core.Account{on, matching("2")}
+	in.Existing[google] = existing
+	in.Enable = map[config.Target][]string{google: {"1"}}
+	expect(t, mustMake(t, in), slices.Concat(move, rest), nil)
+}
+
+func TestReturning(t *testing.T) {
+	off := matching("1")
+	off.Enabled, off.Placement, off.Groups = false, "/Students/Disabled", []string{"students-200", "chess"}
+	in := input([]core.DesiredAccount{desired("1")}, off)
+	in.Groups = []string{"students-200"}
+	in.KeepGroups = in.Groups // doesn't matter for this
+	in.Enable = map[config.Target][]string{google: {"1"}}
+	in.SetPassword = in.Enable
+	expect(t, mustMake(t, in), []string{
+		"google move 1 placement=/Students/Disabled>placement=/Students/300",
+		"google add_group 1 >group=students-300",
+		"google remove_group 1 group=students-200>",
+		"google set_password 1 >",
+		"google enable 1 enabled=false>enabled=true",
+	}, nil)
 }

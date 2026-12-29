@@ -76,7 +76,7 @@ func (c Checked) Trips() []Trip { return slices.Clone(c.trips) }
 // Trip is a limit that a plan is over in one target.
 type Trip struct {
 	Target config.Target
-	Kind   core.ChangeKind // disable or create
+	Kind   core.ChangeKind // disable, create or enable
 	Count  int             // accounts
 	Active int             // active accounts that Enrollwright may touch
 
@@ -463,7 +463,9 @@ func (c *checker) allowed(steps []plan.Step) []plan.Step {
 // trips counts accounts, not changes, for each target on its own. A district
 // with one broken target would otherwise be averaged out by the others.
 func (c *checker) trips(steps []plan.Step) []Trip {
-	limits := map[core.ChangeKind]limit{core.ChangeDisable: c.disable, core.ChangeCreate: c.create}
+	// If the SIS or a wrong setting shows former students as active, their accounts
+	// would all be turned on. So that has the same limit as new accounts.
+	limits := map[core.ChangeKind]limit{core.ChangeDisable: c.disable, core.ChangeCreate: c.create, core.ChangeEnable: c.create}
 	type group struct {
 		target config.Target
 		kind   core.ChangeKind
@@ -481,7 +483,7 @@ func (c *checker) trips(steps []plan.Step) []Trip {
 	}
 	var trips []Trip
 	for _, target := range slices.Sorted(maps.Keys(c.managed)) {
-		for _, kind := range []core.ChangeKind{core.ChangeDisable, core.ChangeCreate} {
+		for _, kind := range []core.ChangeKind{core.ChangeDisable, core.ChangeCreate, core.ChangeEnable} {
 			l, count, active := limits[kind], len(accounts[group{target, kind}]), c.active[target]
 			if l.over(count, active) {
 				trips = append(trips, Trip{target, kind, count, active, l})

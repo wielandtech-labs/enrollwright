@@ -204,6 +204,9 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 			return 0, err
 		}
 	}
+	if err := db.SaveSeen(ctx, made.Seen, time.Now()); err != nil {
+		return 0, err
+	}
 	schoolYear := opts.schoolYear
 	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings); schoolYear == 0 && !certain {
 		// The date alone won't show it when the plan is applied. It is zero if

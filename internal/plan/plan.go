@@ -69,16 +69,13 @@ type Input struct {
 	// well as the groups in Desired. See rules.GroupNames.
 	Groups []string
 	// KeepGroups holds names that no student is removed from now, even if they are
-	// in Groups.
+	// in Groups. It doesn't apply to an account that is turned on or off.
 	KeepGroups []string
 	// Enable holds, for each target, the students whose account there was turned
 	// off, or created turned off, by Enrollwright. Only these are turned on
-	// again. The targets can differ, because staff may have turned off just one.
+	// again, or moved while they are off. The targets can differ, because staff may
+	// have turned off just one.
 	Enable map[config.Target][]string
-	// Returning holds, for each target, the students whose account there was
-	// turned off by Enrollwright, but can't be turned on again yet. It only changes
-	// what the review item says.
-	Returning map[config.Target][]string
 	// CreateOff holds the students whose desired accounts are not enabled, but are
 	// to be created all the same.
 	CreateOff []string
@@ -121,6 +118,22 @@ var order = map[core.ChangeKind]int{
 	core.ChangeDisable:     8,
 }
 
+// place returns where a change goes in a plan. An account that is to be off is
+// disabled before it is taken out of its groups and moved. If one of those fails,
+// it is off already.
+func (p *planner) place(s Step) int {
+	n := order[s.Change.Kind]
+	if p.leaving[linkKey{s.Target, s.Change.StudentNumber}] {
+		switch s.Change.Kind {
+		case core.ChangeRemoveGroup:
+			n = len(order)
+		case core.ChangeMove:
+			n = len(order) + 1
+		}
+	}
+	return n
+}
+
 // Make compares the desired accounts with the existing ones. Accounts are
 // matched by student number only.
 //
@@ -151,7 +164,7 @@ func Make(in Input) (Plan, error) {
 	// Stable, so that OUs stay behind their parents.
 	slices.SortStableFunc(p.steps, func(x, y Step) int {
 		return cmp.Or(
-			cmp.Compare(order[x.Change.Kind], order[y.Change.Kind]),
+			cmp.Compare(p.place(x), p.place(y)),
 			cmp.Compare(rank[x.Target], rank[y.Target]),
 			cmp.Compare(x.Change.StudentNumber, y.Change.StudentNumber),
 			cmp.Compare(group(x.Change), group(y.Change)),
@@ -214,7 +227,7 @@ type planner struct {
 	managed    map[string]bool // groups, folded with core.FoldCase
 	keep       map[string]bool // the same
 	enable     map[linkKey]bool
-	returning  map[linkKey]bool
+	leaving    map[linkKey]bool // whose account is disabled, or was before
 	createOff  map[string]bool
 	password   map[linkKey]bool
 	mustChange map[linkKey]bool
@@ -236,7 +249,7 @@ func newPlanner(in Input) (*planner, error) {
 		managed:    map[string]bool{},
 		keep:       map[string]bool{},
 		enable:     map[linkKey]bool{},
-		returning:  map[linkKey]bool{},
+		leaving:    map[linkKey]bool{},
 		createOff:  set(in.CreateOff),
 		password:   map[linkKey]bool{},
 		mustChange: map[linkKey]bool{},
@@ -275,9 +288,6 @@ func newPlanner(in Input) (*planner, error) {
 		}
 		for _, number := range in.Enable[target] {
 			p.enable[linkKey{target, number}] = true
-		}
-		for _, number := range in.Returning[target] {
-			p.returning[linkKey{target, number}] = true
 		}
 		if existing.Capabilities.Supports(core.ChangeCreateOU) {
 			if existing.OUs == nil {
@@ -388,20 +398,26 @@ func (p *planner) compare(want core.DesiredAccount) {
 	e := edit{planner: p, target: target, account: a}
 	switch {
 	case !want.Enabled:
-		if a.Enabled && !p.createOff[want.StudentNumber] {
+		if p.createOff[want.StudentNumber] {
+			break
+		}
+		if a.Enabled {
 			e.setEnabled(false)
+		}
+		// One that staff turned off stays as it is.
+		if key := (linkKey{target, want.StudentNumber}); a.Enabled || p.enable[key] {
+			p.leaving[key] = true
+			e.leaveGroups()
+			e.move(want)
 		}
 	case core.FoldCase(a.Username) != core.FoldCase(want.Username):
 		p.flag(want.StudentNumber, rules.ReviewUsernamesDisagree,
 			"the username of student number %q is not the one on their account in %s, and Enrollwright never renames an account",
 			want.StudentNumber, target)
 	case !a.Enabled && !p.enable[linkKey{target, want.StudentNumber}] && !protected:
-		why := "but Enrollwright did not turn it off, so it is left as it is"
-		if p.returning[linkKey{target, want.StudentNumber}] {
-			why = "because the student had left. They are back, but need a new password first, so a person has to turn it on"
-		}
-		p.flag(want.StudentNumber, ReviewAccountDisabled, "the account of student number %q in %s is off, %s",
-			want.StudentNumber, target, why)
+		p.flag(want.StudentNumber, ReviewAccountDisabled,
+			"the account of student number %q in %s is off, but Enrollwright did not turn it off, so it is left as it is",
+			want.StudentNumber, target)
 	default:
 		e.update(want)
 		e.move(want)
@@ -576,10 +592,13 @@ func (e *edit) update(want core.DesiredAccount) {
 
 func (e *edit) move(want core.DesiredAccount) {
 	if core.FoldCase(want.Placement) != core.FoldCase(e.account.Placement) {
+		reason := "The student's record and the settings put the account in another OU."
+		if !want.Enabled {
+			reason = "Disabled accounts go to the holding OU."
+		}
 		e.add(core.ChangeMove,
 			map[string]string{core.KeyPlacement: e.account.Placement},
-			map[string]string{core.KeyPlacement: want.Placement},
-			"The student's record and the settings put the account in another OU.")
+			map[string]string{core.KeyPlacement: want.Placement}, reason)
 	}
 }
 
@@ -597,9 +616,20 @@ func (e *edit) groups(want core.DesiredAccount) {
 		wanted[key] = true
 	}
 	for _, name := range e.account.Groups {
-		if key := core.FoldCase(name); e.managed[key] && !e.keep[key] && !wanted[key] {
+		// An account that is off has the groups from when the student left.
+		if key := core.FoldCase(name); e.managed[key] && (!e.keep[key] || !e.account.Enabled) && !wanted[key] {
 			e.add(core.ChangeRemoveGroup, map[string]string{core.KeyGroup: name}, nil,
 				"The student's record and the settings no longer put the student in this group.")
+		}
+	}
+}
+
+// leaveGroups takes a disabled account out of the groups that Enrollwright manages.
+func (e *edit) leaveGroups() {
+	for _, name := range e.account.Groups {
+		if e.managed[core.FoldCase(name)] {
+			e.add(core.ChangeRemoveGroup, map[string]string{core.KeyGroup: name}, nil,
+				"Disabled accounts are not in the groups from the settings.")
 		}
 	}
 }

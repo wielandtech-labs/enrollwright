@@ -47,6 +47,7 @@ func (v *View) PlanProgress(ctx context.Context, planID int64) ([]ProgressRow, e
 // Switch says that Enrollwright turned an account on or off.
 type Switch struct {
 	Connector     string // the name that the connector gives its target
+	Target        string // its name in the settings
 	StudentNumber string
 	On            bool
 	Created       bool // the account is new, so it was never on; only if On is false
@@ -65,6 +66,11 @@ func (s *Store) SaveProgress(ctx context.Context, p ProgressRow, turned *Switch,
 		}
 		if password != nil {
 			if err := savePasswordUse(ctx, tx, *password); err != nil {
+				return err
+			}
+		}
+		if turned != nil && turned.Created {
+			if _, err := tx.ExecContext(ctx, saveKnown, turned.Connector, turned.StudentNumber, turned.Target, p.TargetID); err != nil {
 				return err
 			}
 		}

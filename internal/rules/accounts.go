@@ -96,6 +96,13 @@ type AccountInput struct {
 	// OU, groups and fields whose templates use the grade, school or graduation
 	// year. Pass plan.Input.KeepGroups too, from HeldGroups.
 	Hold bool
+	// TurnOn holds, for each target, the students whose account there is off and
+	// will be turned on if they are in Enable. Hold doesn't apply to these, because
+	// what the account has now is from when the student left.
+	TurnOn map[config.Target][]string
+	// Gone holds the ID of each account that a student had before, by target and
+	// student number, if the student has none there now. They get no new one.
+	Gone map[config.Target]map[string]string
 
 	// SavedUsernames and Accounts are as in UsernameInput.
 	SavedUsernames []Username
@@ -122,8 +129,11 @@ type AccountResult struct {
 //     accounts start out together.
 //   - A student in CreateOff gets an account that is off in every target where
 //     they have none.
-//   - A disabled student's accounts keep everything but Enabled. No account is
+//   - A disabled student's accounts go to the holding OU, if there is one, and
+//     keep everything else but Enabled. Groups is only a copy of what the account
+//     has: the plan takes out the ones that Enrollwright manages. No account is
 //     created for them.
+//   - A student whose earlier account is gone gets no new one there.
 //   - In Fields, an empty value means the field should be blank. A field that is
 //     not there is not Enrollwright's to change.
 //   - If one target has two accounts for a student, neither is returned.
@@ -220,7 +230,11 @@ type builder struct {
 	settings  *config.Settings
 	templates *Templates
 	hold      bool
-	password  *tmpl.Template // nil for a passphrase
+	turnOn    map[linkKey]bool
+	gone      map[config.Target]map[string]string
+	exists    map[linkKey]bool         // by target ID instead of student number
+	holding   map[config.Target]string // the holding OU, if there is one
+	password  *tmpl.Template           // nil for a passphrase
 	linked    map[linkKey][]core.Account
 	saved     map[string]bool // student numbers with a saved username
 
@@ -245,6 +259,10 @@ func newBuilder(in AccountInput) (*builder, error) {
 		settings:  in.Settings,
 		templates: templates,
 		hold:      in.Hold,
+		turnOn:    map[linkKey]bool{},
+		gone:      in.Gone,
+		exists:    map[linkKey]bool{},
+		holding:   map[config.Target]string{},
 		password:  password,
 		linked:    map[linkKey][]core.Account{},
 		saved:     map[string]bool{},
@@ -255,7 +273,19 @@ func newBuilder(in AccountInput) (*builder, error) {
 		b.saved[u.StudentNumber] = true
 	}
 	for _, target := range in.Settings.Targets {
+		if names := in.Settings.Lifecycle.HoldingOU; len(names) > 0 {
+			if target == config.TargetEntra {
+				names = in.Settings.EntraPlacement(names)
+			}
+			if b.holding[target], err = Placement(target, names); err != nil {
+				return nil, fmt.Errorf("lifecycle.holding_ou in %s: %w", target, err)
+			}
+		}
+		for _, number := range in.TurnOn[target] {
+			b.turnOn[linkKey{target, number}] = true
+		}
 		for _, a := range in.Accounts[target] {
+			b.exists[linkKey{target, a.TargetID}] = true
 			if a.StudentNumber != "" {
 				key := linkKey{target, a.StudentNumber}
 				b.linked[key] = append(b.linked[key], a)
@@ -345,7 +375,7 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 					hasEmail = hasEmail || a.Email != ""
 				}
 			}
-			held := b.hold && b.hasEveryAccount(s.StudentNumber)
+			held := b.holdsAll(s.StudentNumber)
 			if always && !held || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail || b.password != nil && uses(b.password) && needsAccount {
 				return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
 			}
@@ -356,8 +386,12 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 	return students, nil
 }
 
-// hasEveryAccount reports whether no account is going to be created for a student.
-func (b *builder) hasEveryAccount(number string) bool {
+// holdsAll reports whether every account of a student keeps what a rollover
+// changes. That is not so if one is going to be created or turned on.
+func (b *builder) holdsAll(number string) bool {
+	if !b.hold || slices.ContainsFunc(b.settings.Targets, func(target config.Target) bool { return b.turnOn[linkKey{target, number}] }) {
+		return false
+	}
 	has := func(target config.Target) bool { return len(b.linked[linkKey{target, number}]) > 0 }
 	return !slices.ContainsFunc(b.settings.Targets, func(target config.Target) bool {
 		switch target {
@@ -384,10 +418,14 @@ func (b *builder) disable(number string) []core.DesiredAccount {
 	var result []core.DesiredAccount
 	for _, target := range b.settings.Targets {
 		if a, ok := b.account(target, number); ok {
-			result = append(result, core.DesiredAccount{
+			want := core.DesiredAccount{
 				Target: string(target), StudentNumber: number, Username: a.Username, Email: a.Email,
 				Placement: a.Placement, Groups: slices.Clone(a.Groups),
-			})
+			}
+			if ou, ok := b.holding[target]; ok {
+				want.Placement = ou
+			}
+			result = append(result, want)
 		}
 	}
 	return result
@@ -423,7 +461,7 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 	shared, more, gradeProblems := b.render(data)
 	problems = append(problems, more...)
 	// A value that is held on every account needs no result yet.
-	if !b.hold || !b.hasEveryAccount(s.StudentNumber) {
+	if !b.holdsAll(s.StudentNumber) {
 		problems = append(problems, gradeProblems...)
 	}
 	if len(problems) > 0 {
@@ -440,6 +478,10 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 			continue
 		}
 		if exists && !on {
+			continue
+		}
+		if !exists && b.reviewGone(target, s.StudentNumber) {
+			d.held = true
 			continue
 		}
 		if !exists && b.password != nil && !passwordChecked {
@@ -460,7 +502,7 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 		if exists && account.Email != "" {
 			want.Email = account.Email
 		}
-		held := b.hold && exists
+		held := b.hold && exists && !b.turnOn[linkKey{target, s.StudentNumber}]
 		if held {
 			want.Groups = slices.DeleteFunc(want.Groups, func(name string) bool { return shared.gradeGroups[core.FoldCase(name)] })
 			maps.DeleteFunc(want.Fields, func(name, _ string) bool {
@@ -489,6 +531,32 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 		d.accounts = append(d.accounts, want)
 	}
 	return d
+}
+
+// reviewGone reports whether a student must not get a new account in a target,
+// because an earlier one is gone.
+func (b *builder) reviewGone(target config.Target, number string) bool {
+	targets := []config.Target{target}
+	if target == config.TargetAD {
+		// With both, a student who had just an Entra account would now get one in AD.
+		targets = append(targets, config.TargetEntra)
+	}
+	found := false
+	for _, t := range targets {
+		id, gone := b.gone[t][number]
+		if !gone {
+			continue
+		}
+		found = true
+		what := "is gone"
+		if b.exists[linkKey{t, id}] {
+			what = "no longer has this student number"
+		}
+		b.flag(number, ReviewAccountDeleted,
+			"the student's account %q in %s %s, so they get no new account yet. Restore the old one, or allow a new one with \"enrollwright account allow-new\"",
+			id, t, what)
+	}
+	return found
 }
 
 // canUseNames reports whether the target would accept the username and email.

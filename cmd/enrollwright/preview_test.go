@@ -210,8 +210,10 @@ func TestPreviewSampleDistrict(t *testing.T) {
 		p = d.latest()
 		wantStudents(t, "transfer creates", who(p, core.ChangeCreate), "001009")
 		wantStudents(t, "transfer disables", who(p, core.ChangeDisable), "001012")
-		if steps := len(p.Checked.Steps()); steps != 3 { // one of them puts Riley in a group
-			t.Errorf("%d changes after the transfers, want 3", steps)
+		// Riley is created and put in a group. The other account is disabled, taken out
+		// of its group and moved.
+		if steps := len(p.Checked.Steps()); steps != 5 {
+			t.Errorf("%d changes after the transfers, want 5", steps)
 		}
 		d.apply(p)
 

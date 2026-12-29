@@ -366,7 +366,7 @@ func TestApply(t *testing.T) {
 	}
 	want := `target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash,field.first_name
 g-1,1,s1,s1@example.org,true,/Students/300,students-300;all,false,,Mei
-g-2,2,s2,s2@example.org,false,/Students/300,students-300,false,,
+g-2,2,s2,s2@example.org,false,/Students/300,,false,,
 g-3,3,s3,s3@example.org,true,/Students/300,students-300;all,false,,Mei
 g-9,,teacher,teacher@example.org,true,/Staff,,true,,
 file-4,4,s4,s4@example.org,true,/Students/300,students-300;all,false,HASH,Mei
@@ -739,7 +739,7 @@ func TestLimitsAreCheckedAgain(t *testing.T) {
 			compare.Students = append(compare.Students, number)
 			students = append(students, core.Student{StudentNumber: number, Status: core.StatusInactive, First: "Mei", Last: "Li", Grade: grade, School: "300"})
 			if i < 120 { // exactly at the limit of 2 percent
-				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number})
+				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number, Placement: "/Students/300"})
 			}
 		}
 		made, err := plan.Make(compare)
@@ -793,9 +793,17 @@ func TestDisabledByAPersonFirst(t *testing.T) {
 	d := newDistrict(t)
 	id := d.plan(google)
 	d.write(google, strings.Replace(d.read(google), "s2@example.org,true", "s2@example.org,false", 1))
-	d.wantDone(id)
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
 	if off := d.turnedOff(); len(off) != 0 {
 		t.Errorf("turned off by Enrollwright: %+v", off)
+	}
+	// So it also stays where that person left it.
+	if len(r.Skipped) != 1 || r.Skipped[0].Kind != core.ChangeRemoveGroup || !strings.Contains(r.Skipped[0].Why, "someone else") {
+		t.Errorf("skipped %+v", r.Skipped)
+	}
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,students-300,") {
+		t.Errorf("the account was changed:\n%s", text)
 	}
 }
 
@@ -1070,7 +1078,7 @@ func TestPasswordsStayOutOfTheReport(t *testing.T) {
 	}
 }
 
-// A hold that is newer than the plan stops the disable, and nothing else.
+// A hold that is newer than the plan stops the disable and what goes with it.
 func TestHoldAddedAfterThePlan(t *testing.T) {
 	today := time.Date(2027, time.June, 10, 12, 0, 0, 0, time.UTC)
 	for name, tt := range map[string]struct {
@@ -1098,7 +1106,10 @@ func TestHoldAddedAfterThePlan(t *testing.T) {
 				}
 				return
 			}
-			if len(r.Skipped) != 2 || r.Made != len(r.Plan.Steps)-2 || !strings.Contains(r.Skipped[0].Why, "on hold through 2027-06-10") {
+			if !strings.Contains(d.read(google), "s2@example.org,true,/Students/300,students-300,") {
+				t.Error("the held account lost its OU or groups")
+			}
+			if len(r.Skipped) != 2 || r.Made != len(r.Plan.Steps)-4 || !strings.Contains(r.Skipped[0].Why, "on hold through 2027-06-10") {
 				t.Errorf("made %d of %d, skipped %+v", r.Made, len(r.Plan.Steps), r.Skipped)
 			}
 			if state := d.state(id); state != planstore.StatePartial {
@@ -1108,5 +1119,34 @@ func TestHoldAddedAfterThePlan(t *testing.T) {
 			d.with(func(in Input) { d.must(in.DB.RemoveHold(t.Context(), "2")) })
 			d.wantDone(id)
 		})
+	}
+}
+
+// If a later step fails, the account is off all the same, and applying the plan
+// again does the rest.
+func TestAccountIsOffFirst(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.wrap = failing(func(_ config.Target, c core.Change) error {
+		if c.StudentNumber == "2" && c.Kind == core.ChangeRemoveGroup {
+			return errors.New("not now")
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Skipped[0].Kind != core.ChangeRemoveGroup {
+		t.Errorf("skipped %+v", r.Skipped)
+	}
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,students-300,") {
+		t.Errorf("the account is on:\n%s", text)
+	}
+	if off := d.turnedOff(); len(off) != 1 {
+		t.Errorf("turned off by Enrollwright: %+v", off)
+	}
+	d.wrap = nil
+	d.wantDone(id)
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,,") {
+		t.Errorf("the group is still there:\n%s", text)
 	}
 }

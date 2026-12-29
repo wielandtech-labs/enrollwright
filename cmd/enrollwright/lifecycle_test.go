@@ -15,7 +15,6 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
-	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
@@ -36,7 +35,7 @@ func newSchool(t *testing.T, lifecycle string) *school {
 	// school year.
 	text := strings.ReplaceAll(readFile(t, s.settings), "\r\n", "\n") // git may check it out with these
 	for line := range strings.Lines(text) {
-		if !strings.Contains(line, ".GradYear") {
+		if !strings.Contains(line, ".GradYear") && !strings.HasPrefix(line, "lifecycle:") && !strings.Contains(line, "holding_ou:") {
 			s.base += line
 		}
 		if strings.HasPrefix(line, "  templates:") {
@@ -50,8 +49,10 @@ func newSchool(t *testing.T, lifecycle string) *school {
 	return s
 }
 
+// setLifecycle writes the settings. Disabled accounts go to a holding OU.
 func (s *school) setLifecycle(lifecycle string) {
 	s.t.Helper()
+	lifecycle = strings.TrimSuffix("holding_ou: /Students/Disabled, "+lifecycle, ", ")
 	write(s.t, s.settings, s.base+"lifecycle: {"+lifecycle+"}\nlimits: {max_import_drop_percent: 25}\n")
 }
 
@@ -149,6 +150,12 @@ func (s *school) wantPending(want map[string]string) {
 	}
 }
 
+// What happens to an account when a student leaves, and when they return.
+var (
+	leaves  = []core.ChangeKind{core.ChangeDisable, core.ChangeRemoveGroup, core.ChangeMove}
+	returns = []core.ChangeKind{core.ChangeMove, core.ChangeAddGroup, core.ChangeSetPassword, core.ChangeEnable}
+)
+
 const (
 	pupil  = "000001"
 	active = "0,Mei,,Li,9,300,,"
@@ -200,7 +207,7 @@ func TestLifecycleTable(t *testing.T) {
 			s.start()
 			s.rows[pupil] = "2,Mei,,Li,9,300,2027-03-01,T1"
 			s.export()
-			s.run(pupil, core.ChangeDisable)
+			s.run(pupil, leaves...)
 			s.run(pupil)
 		},
 		"Student graduates": func(t *testing.T) {
@@ -214,7 +221,7 @@ func TestLifecycleTable(t *testing.T) {
 			sleepUntil(2027, time.August, 2)
 			s.run(pupil)
 			sleepUntil(2027, time.August, 3)
-			s.run(pupil, core.ChangeDisable)
+			s.run(pupil, leaves...)
 			s.wantPending(nil)
 		},
 		"Student vanishes from the export": func(t *testing.T) {
@@ -231,25 +238,22 @@ func TestLifecycleTable(t *testing.T) {
 			}
 			sleepUntil(2027, time.March, 4)
 			s.export()
-			s.run(pupil, core.ChangeDisable)
+			s.run(pupil, leaves...)
 		},
-		// Turning the account on needs a new password, which comes later.
 		"Student returns": func(t *testing.T) {
 			s := newSchool(t, "")
 			s.start()
 			s.rows[pupil] = "2,Mei,,Li,9,300,2027-03-01,T1"
 			s.export()
-			s.run(pupil, core.ChangeDisable)
+			s.run(pupil, leaves...)
 			sleepUntil(2027, time.March, 9)
 			s.rows[pupil] = active
 			s.export()
-			p := s.run(pupil)
-			found := slices.ContainsFunc(p.Checked.Review(), func(item rules.ReviewItem) bool {
-				return item.StudentNumber == pupil && item.Kind == "account_disabled" && strings.Contains(item.Detail, "They are back")
-			})
-			if !found {
-				t.Errorf("review items %+v", p.Checked.Review())
+			s.run(pupil, returns...)
+			if !s.enabled(pupil) {
+				t.Error("the account is still off")
 			}
+			s.run(pupil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) { synctest.Test(t, run) })
@@ -323,7 +327,7 @@ func TestPendingDisable(t *testing.T) {
 		if !s.enabled("000002") {
 			t.Fatal("the account is off already")
 		}
-		s.run("000002", core.ChangeDisable)
+		s.run("000002", leaves...)
 		if s.enabled("000002") || !s.enabled(pupil) {
 			t.Error("the wrong account was turned off")
 		}
@@ -371,7 +375,7 @@ func TestHoldCommands(t *testing.T) {
 		sleepUntil(2027, time.March, 4)
 		s.run(pupil)
 		s.hold(0, "remove", pupil, "--reason", "finished early")
-		s.run(pupil, core.ChangeDisable)
+		s.run(pupil, leaves...)
 		s.hold(0, "add", pupil, "--until", "2027-03-20", "--reason", "too late")
 		s.wantOutput("doesn't turn it on again")
 		if s.enabled(pupil) {
