@@ -361,8 +361,8 @@ func TestReturningStudent(t *testing.T) {
 				kinds = append(kinds, step.Change.Kind)
 			}
 			want := [][]core.ChangeKind{
-				{core.ChangeDisable, core.ChangeDisable},
-				{core.ChangeSetPassword, core.ChangeSetPassword, core.ChangeEnable, core.ChangeEnable},
+				{core.ChangeDisable, core.ChangeDisable, core.ChangeRemoveGroup, core.ChangeRemoveGroup, core.ChangeRemoveGroup, core.ChangeRemoveGroup},
+				{core.ChangeAddGroup, core.ChangeAddGroup, core.ChangeAddGroup, core.ChangeAddGroup, core.ChangeSetPassword, core.ChangeSetPassword, core.ChangeEnable, core.ChangeEnable},
 			}[i-1]
 			if !slices.Equal(kinds, want) {
 				t.Fatalf("run %d: %q, want %q", i, kinds, want)

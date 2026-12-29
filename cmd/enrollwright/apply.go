@@ -146,7 +146,12 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	if err != nil {
 		return nil, nil, err
 	}
-	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, p.Servers)
+	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, func(target config.Target, conn pinned) error {
+		if err := conn.Require(p.Servers[target]); err != nil {
+			return fmt.Errorf("%w: %w", err, core.ErrNewPlan)
+		}
+		return nil
+	})
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return nil, nil, err
@@ -169,10 +174,10 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	return report, settings, err
 }
 
-// openConnectors opens the targets that are turned on, for writing. Servers holds
-// those that the plan was made with. CloseAll must be called even if there is an
-// error.
-func openConnectors(settings *config.Settings, secretsFolder string, enabled []store.EnabledTarget, servers map[config.Target]string) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
+// openConnectors opens the targets that are turned on, for writing. If pin is not
+// nil, it chooses the server of each connector that can use several. CloseAll must be
+// called even if there is an error.
+func openConnectors(settings *config.Settings, secretsFolder string, enabled []store.EnabledTarget, pin func(config.Target, pinned) error) (connectors map[config.Target]core.Connector, closeAll func() error, err error) {
 	connectors = map[config.Target]core.Connector{}
 	var open []io.Closer
 	closeAll = func() error {
@@ -202,9 +207,9 @@ func openConnectors(settings *config.Settings, secretsFolder string, enabled []s
 		if closer != nil {
 			open = append(open, closer)
 		}
-		if p, ok := conn.(pinned); ok {
-			if err := p.Require(servers[target]); err != nil {
-				return nil, closeAll, fmt.Errorf("%w: %w", err, core.ErrNewPlan)
+		if p, ok := conn.(pinned); ok && pin != nil {
+			if err := pin(target, p); err != nil {
+				return nil, closeAll, err
 			}
 		}
 		connectors[target] = conn

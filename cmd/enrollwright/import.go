@@ -203,7 +203,7 @@ func readExport(ctx context.Context, db *store.Store, settings *config.Settings,
 }
 
 func runImporter(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
-	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, GraduatesUntil: settings.Rollover.Closes, Accept: accept}
+	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, Graduation: settings.IsGraduation, Accept: accept}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}

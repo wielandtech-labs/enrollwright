@@ -34,6 +34,10 @@ type Options struct {
 	// PlacementGroups gives the group that stands for each placement.
 	PlacementGroups map[string]string
 
+	// NumberFrom is one of extensionAttribute1 to 15 that may have the student number
+	// too, for OtherNumbers. It is never written.
+	NumberFrom string
+
 	HTTP *http.Client // nil for the usual one; tests use another
 }
 
@@ -44,7 +48,8 @@ type Reader struct {
 	now     func() time.Time
 
 	mu      sync.Mutex
-	catalog *catalog // nil until it is needed
+	catalog *catalog          // nil until it is needed
+	numbers map[string]string // what the last List found in Options.NumberFrom, by ID
 }
 
 // Connector reads and changes the tenant.

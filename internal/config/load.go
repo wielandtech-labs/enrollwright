@@ -50,7 +50,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra", "adopt")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -130,14 +130,23 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	}
 
 	const days = "whole days, such as 0d or 60d, up to 9999d"
-	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive", "create_pre_enrolled")
+	lifecycle := root.section("lifecycle", "inactive_disable_after", "graduate_disable_after", "missing_imports_before_inactive", "create_pre_enrolled", "graduates_from", "holding_ou")
 	optional(lifecycle, "inactive_disable_after", days, &out.Lifecycle.InactiveDisableAfter, parseDays)
 	optional(lifecycle, "graduate_disable_after", days, &out.Lifecycle.GraduateDisableAfter, parseDays)
 	optional(lifecycle, "missing_imports_before_inactive", "a whole number, 1 or more",
 		&out.Lifecycle.MissingImportsBeforeInactive, parseCount)
 	optional(lifecycle, "create_pre_enrolled", "true or false", &out.Lifecycle.CreatePreEnrolled, parseBool)
+	graduatesOK := optional(lifecycle, "graduates_from", monthDay, &out.Lifecycle.GraduatesFrom, parseMonthDay)
+	c.holdingOU(lifecycle, out)
 
-	c.rollover(root, out)
+	if c.rollover(root, out) && graduatesOK && !out.Lifecycle.GraduatesFrom.Before(out.Rollover.Closes) {
+		node, path := lifecycle.fields["graduates_from"], lifecycle.join("graduates_from")
+		if node == nil {
+			node, path = root.fields["rollover"], "rollover.closes"
+		}
+		c.add(node.Line, path, fmt.Sprintf("lifecycle.graduates_from must be before rollover.closes; the defaults are %s and %s",
+			defaults().Lifecycle.GraduatesFrom, defaults().Rollover.Closes))
+	}
 
 	percent := fmt.Sprintf("a number from 0 to %d", MaxLimitPercent)
 	limits := root.section("limits", "max_disable_percent", "max_import_drop_percent", "stop_after_failures")
@@ -152,6 +161,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	c.dashboard(root, out)
 	c.google(root, out)
 	c.entra(root, out) // after targets, placement and groups
+	c.adopt(root, out)
 }
 
 // template reports every mistake in a template that has been read. An empty one
@@ -248,10 +258,9 @@ func (c *checker) targets(root *section, out *Settings) {
 }
 
 func (c *checker) fileTargets(root *section, out *Settings) {
-	all := []Target{TargetAD, TargetEntra, TargetGoogle}
 	s := root.section("file_targets", string(TargetAD), string(TargetEntra), string(TargetGoogle))
 	users := map[string]Target{} // path to the target that uses it
-	for _, target := range all {
+	for _, target := range allTargets {
 		key, path := string(target), ""
 		if !optional(s, key, "the path of a CSV file, in 'single quotes'", &path, parseText) || path == "" {
 			continue
@@ -299,11 +308,27 @@ func (c *checker) google(root *section, out *Settings) {
 	}
 }
 
-func (c *checker) rollover(root *section, out *Settings) {
-	const date = "a date as MM-DD, such as '07-01', but not 02-29"
+// holdingOU also checks that the OU is one that accounts can be moved to.
+func (c *checker) holdingOU(s *section, out *Settings) {
+	if !optional(s, "holding_ou", "a path such as '/Students/Disabled'. It can't be a template", &out.Lifecycle.HoldingOU, parseOU) || len(out.Lifecycle.HoldingOU) == 0 {
+		return
+	}
+	line, path, names := s.fields["holding_ou"].Line, s.join("holding_ou"), out.Lifecycle.HoldingOU
+	if managed := out.Placement.ManagedOUs; len(managed) > 0 && !slices.ContainsFunc(managed, func(ou []string) bool { return within(names, ou) }) {
+		c.add(line, path, "not inside any of placement.managed_ous, so every move to it would be refused")
+	}
+	if slices.Contains(out.Targets, TargetAD) && slices.ContainsFunc(names, func(name string) bool { return utf8.RuneCountInString(name) > 64 }) {
+		c.add(line, path, "an OU name is longer than 64 characters, the limit in AD")
+	}
+}
+
+const monthDay = "a date as MM-DD, such as '07-01', but not 02-29"
+
+// rollover reports whether the window is valid.
+func (c *checker) rollover(root *section, out *Settings) bool {
 	s := root.section("rollover", "opens", "closes", "reset_passwords", "ready_percent", "ready_imports")
-	opensOK := optional(s, "opens", date, &out.Rollover.Opens, parseMonthDay)
-	closesOK := optional(s, "closes", date, &out.Rollover.Closes, parseMonthDay)
+	opensOK := optional(s, "opens", monthDay, &out.Rollover.Opens, parseMonthDay)
+	closesOK := optional(s, "closes", monthDay, &out.Rollover.Closes, parseMonthDay)
 	optional(s, "reset_passwords", "true or false", &out.Rollover.ResetPasswords, parseBool)
 	optional(s, "ready_percent", fmt.Sprintf("a number from %d to 100", MinReadyPercent), &out.Rollover.ReadyPercent, parseReadyPercent)
 	optional(s, "ready_imports", fmt.Sprintf("a whole number from 1 to %d", MaxReadyImports), &out.Rollover.ReadyImports,
@@ -320,7 +345,9 @@ func (c *checker) rollover(root *section, out *Settings) {
 		c.add(s.fields[key].Line, s.join(key), fmt.Sprintf(
 			"the window must open before it closes in the same calendar year; the defaults are opens %s and closes %s",
 			defaults().Rollover.Opens, defaults().Rollover.Closes))
+		return false
 	}
+	return opensOK && closesOK
 }
 
 // parseText refuses control characters. In double quotes, YAML turns

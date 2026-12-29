@@ -26,7 +26,7 @@ func number(i int) string { return fmt.Sprintf("%05d", i) }
 // empty plan.
 func input(t *testing.T, n int) Input {
 	t.Helper()
-	in := Input{ManagedOUs: [][]string{{"Students"}}, MaxDisablePercent: 2}
+	in := Input{ManagedOUs: [][]string{{"Students"}}, MaxDisablePercent: 2, Scanned: map[config.Target]bool{google: true}}
 	var accounts []core.Account
 	for i := range n {
 		in.Students = append(in.Students, number(i))
@@ -121,12 +121,27 @@ func TestPlanLimits(t *testing.T) {
 		{core.ChangeCreate, 0, 0, 2, false},
 		{core.ChangeCreate, 0, 25, 2, false},
 		{core.ChangeCreate, 0, 26, 2, true},
+
+		// The same for accounts that are turned on.
+		{core.ChangeEnable, 1000, 100, 2, false},
+		{core.ChangeEnable, 1000, 101, 2, true},
+		{core.ChangeEnable, 100, 25, 2, false},
+		{core.ChangeEnable, 100, 26, 2, true},
 	} {
 		in := input(t, tt.active)
 		in.MaxDisablePercent = tt.percent
 		first := 0
-		if tt.kind == core.ChangeCreate {
+		if tt.kind != core.ChangeDisable {
 			first = 50_000
+		}
+		if tt.kind == core.ChangeEnable {
+			existing := in.Existing[google]
+			for i := range tt.count {
+				existing.Accounts = append(existing.Accounts, core.Account{
+					TargetID: "id-" + number(first+i), StudentNumber: number(first + i), Placement: "/Students/300", Version: "1",
+				})
+			}
+			in.Existing[google] = existing
 		}
 		in.add(google, tt.kind, first, tt.count, "/Students/300")
 		c := check(t, in)
@@ -359,7 +374,7 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 		}
 		return list
 	}
-	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "ManagedOUs", "MaxDisablePercent"}) {
+	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "Scanned", "Undecided", "ManagedOUs", "MaxDisablePercent"}) {
 		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
 	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent", "StopAfterFailures"}) {

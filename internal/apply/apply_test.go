@@ -52,8 +52,8 @@ type district struct {
 	// wrap can change how a connector behaves.
 	wrap func(config.Target, core.Connector) core.Connector
 	off  config.Target
-	real bool // act as if the targets were real directories
 	stop int  // limits.stop_after_failures
+	lost bool // the answer to a change was lost, and its plan was never finished
 }
 
 // emptyDatabase is a database without rows. Copying it is much faster than
@@ -69,7 +69,13 @@ var emptyDatabase = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.Close(); err != nil {
+	// As if a scan had found that nobody has an account yet.
+	err = db.SaveAdoptScan(context.Background(), func(int64) (store.AdoptScan, error) {
+		return store.AdoptScan{Person: "tester", FinishedAt: time.Now(), Targets: map[string]string{
+			"active_directory (file)": string(ad), "google (file)": string(google),
+		}}, nil
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
 		return nil, err
 	}
 	return os.ReadFile(path)
@@ -150,7 +156,7 @@ func (d *district) handOuts() map[string]string {
 			for _, use := range h.Uses {
 				d.checkPassword(config.Target(strings.TrimSuffix(use.Connector, " (file)")), h.StudentNumber, password)
 			}
-			if h.Unclear {
+			if h.Unclear && !d.lost {
 				d.t.Errorf("student %s: the result is unclear", h.StudentNumber)
 			}
 		}
@@ -227,11 +233,6 @@ limits: {stop_after_failures: %d}
 			in.Connectors[target] = d.wrap(target, dir)
 		}
 	}
-	if d.real {
-		copied := *settings
-		copied.FileTargets = nil
-		in.Settings = &copied
-	}
 	use(in)
 }
 
@@ -274,6 +275,7 @@ func (d *district) plan(targets ...config.Target) int64 {
 		saved.Checked, err = guard.Check(guard.Input{
 			Plan: made, Existing: compare.Existing, Students: compare.Students,
 			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
+			Scanned: map[config.Target]bool{ad: true, google: true},
 		})
 		d.must(err)
 		imported, err := in.DB.SaveImport(ctx, store.Import{Source: "a.csv", FileHash: "x", ImportedAt: d.now()}, students)
@@ -366,7 +368,7 @@ func TestApply(t *testing.T) {
 	}
 	want := `target_id,student_number,username,email,enabled,placement,groups,privileged,password_hash,field.first_name
 g-1,1,s1,s1@example.org,true,/Students/300,students-300;all,false,,Mei
-g-2,2,s2,s2@example.org,false,/Students/300,students-300,false,,
+g-2,2,s2,s2@example.org,false,/Students/300,,false,,
 g-3,3,s3,s3@example.org,true,/Students/300,students-300;all,false,,Mei
 g-9,,teacher,teacher@example.org,true,/Staff,,true,,
 file-4,4,s4,s4@example.org,true,/Students/300,students-300;all,false,HASH,Mei
@@ -503,6 +505,91 @@ func TestHalfMadeAccount(t *testing.T) {
 	}
 	if !strings.Contains(d.read(google), "g-4,4,s4,s4@example.org,false") {
 		t.Error("the account was changed")
+	}
+}
+
+// Only in AD is an account there for a while before it is turned on. If the plan that
+// began it is not applied again, a newer one finishes it.
+func TestNewPlanFinishesAHalfMadeAccount(t *testing.T) {
+	// again makes a plan as "plan create" does, applies it, and says whether
+	// student 4's account is on after that.
+	again := func(d *district) bool {
+		t.Helper()
+		var id int64
+		d.with(func(in Input) {
+			readers := map[config.Target]core.Reader{}
+			for target, c := range in.Connectors {
+				readers[target] = c
+			}
+			p, err := preview.Make(t.Context(), preview.Input{Settings: in.Settings, Students: &in.DB.View, Readers: readers, Today: d.now()})
+			d.must(err)
+			d.must(in.DB.SaveSeen(t.Context(), p.Seen, d.now()))
+			made, err := in.Plans.Create(t.Context(), planstore.NewPlan{
+				Checked: p.Checked, ImportID: p.Import.ID, Person: "maker", Usernames: p.Usernames, TargetNames: p.TargetNames, Groups: p.Groups,
+			})
+			d.must(err)
+			id = made.ID
+		})
+		if id != 0 {
+			d.wantDone(id)
+		}
+		return !strings.Contains(d.read(ad), "s4@example.org,false")
+	}
+	cutOff := func() *district {
+		t.Helper()
+		d := newDistrict(t)
+		id := d.plan(ad, google)
+		d.wrap = func(target config.Target, conn core.Connector) core.Connector {
+			return connector{conn, func(ctx context.Context, c core.Change) (core.Result, error) {
+				if target != ad || c.StudentNumber != "4" || c.Kind != core.ChangeCreate {
+					return conn.Apply(ctx, c)
+				}
+				c.After, c.Password = maps.Clone(c.After), core.NewSecret("never handed out")
+				c.After[core.KeyEnabled] = "false"
+				if _, err := conn.Apply(ctx, c); err != nil {
+					return core.Result{}, err
+				}
+				return core.Result{}, errors.New("cut off")
+			}}
+		}
+		_, err := d.apply(t.Context(), id)
+		d.must(err)
+		d.wrap, d.lost = nil, true
+		if !strings.Contains(d.read(ad), "s4@example.org,false") {
+			t.Fatalf("no account was begun:\n%s", d.read(ad))
+		}
+		return d
+	}
+
+	d := cutOff()
+	if !again(d) {
+		t.Error("the account is still off")
+	}
+	if strings.Count(d.read(ad), ",4,s4,") != 1 {
+		t.Errorf("got\n%s", d.read(ad))
+	}
+	if d.handOuts()["4"] == "" { // this also checks the password in both targets
+		t.Error("there is no password to hand out")
+	}
+	// Later, a person turns it off.
+	d.edited(ad, "s4@example.org,true", "s4@example.org,false")
+	if again(d) {
+		t.Error("an account that a person turned off was turned on")
+	}
+
+	// Another username means that a person has worked on it.
+	d = cutOff()
+	d.edited(ad, ",4,s4,", ",4,renamed,")
+	if again(d) {
+		t.Error("a changed account was turned on")
+	}
+
+	// An account that is off, but that Enrollwright never began.
+	d = newDistrict(t)
+	d.plan(ad, google)
+	d.write(ad, d.read(ad)+"a-4,4,s4,s4@example.org,false,\"OU=300,OU=Students\",students-300,false,\n")
+	if again(d) {
+		t.Error("someone else's account was turned on")
 	}
 }
 
@@ -703,7 +790,7 @@ func TestRetries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start, tries := time.Now(), 0
-				err := retry(t.Context(), func(context.Context) error {
+				err := Retry(t.Context(), func(context.Context) error {
 					if tries++; tries <= tt.failures {
 						return tt.err
 					}
@@ -739,7 +826,7 @@ func TestLimitsAreCheckedAgain(t *testing.T) {
 			compare.Students = append(compare.Students, number)
 			students = append(students, core.Student{StudentNumber: number, Status: core.StatusInactive, First: "Mei", Last: "Li", Grade: grade, School: "300"})
 			if i < 120 { // exactly at the limit of 2 percent
-				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number})
+				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number, Placement: "/Students/300"})
 			}
 		}
 		made, err := plan.Make(compare)
@@ -793,30 +880,61 @@ func TestDisabledByAPersonFirst(t *testing.T) {
 	d := newDistrict(t)
 	id := d.plan(google)
 	d.write(google, strings.Replace(d.read(google), "s2@example.org,true", "s2@example.org,false", 1))
-	d.wantDone(id)
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
 	if off := d.turnedOff(); len(off) != 0 {
 		t.Errorf("turned off by Enrollwright: %+v", off)
 	}
+	// So it also stays where that person left it.
+	if len(r.Skipped) != 1 || r.Skipped[0].Kind != core.ChangeRemoveGroup || !strings.Contains(r.Skipped[0].Why, "someone else") {
+		t.Errorf("skipped %+v", r.Skipped)
+	}
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,students-300,") {
+		t.Errorf("the account was changed:\n%s", text)
+	}
 }
 
-func TestNoNewAccountsInRealDirectories(t *testing.T) {
+// An account that was made by hand after the plan could be the student's.
+func TestNoSecondAccount(t *testing.T) {
 	d := newDistrict(t)
-	id := d.plan(google)
-	d.real = true
-	d.with(func(in Input) { // the plan would expire with other settings, so check only the part that decides
-		p, err := in.Plans.Get(t.Context(), id)
-		d.must(err)
-		r := &run{Input: in, report: &Report{Plan: p}, skipped: map[account]int{}}
-		left := r.withoutNewAccounts(slices.Clone(p.Steps))
-		for _, step := range left {
-			if n := step.Change.StudentNumber; n == "4" || n == "5" {
-				t.Errorf("%s for the new student %s is left", step.Change.Kind, n)
-			}
+	id := d.plan(ad, google)
+	d.edited(google, "g-9,", "g-4,,mei.li,S4@Example.org,true,/Students/300,,false,\ng-9,")
+	report, err := d.apply(t.Context(), id)
+	d.must(err)
+	for _, target := range []config.Target{ad, google} {
+		if strings.Contains(d.read(target), ",4,s4,") {
+			t.Errorf("student 4 got an account in %s", target)
 		}
-		if len(left) == 0 || len(r.report.Skipped) != 2 || r.report.Skipped[0].Kind != core.ChangeCreate || r.report.Skipped[0].Changes != 3 {
-			t.Errorf("%d left, skipped %+v", len(left), r.report.Skipped)
+		if !strings.Contains(d.read(target), ",5,s5,") {
+			t.Errorf("student 5 got no account in %s", target)
 		}
-	})
+		if !slices.ContainsFunc(report.Skipped, func(s Skip) bool {
+			return s.Target == target && s.StudentNumber == "4" && strings.HasPrefix(s.Why, string(rules.ReviewAccountMayExist))
+		}) {
+			t.Errorf("%s: skipped %+v", target, report.Skipped)
+		}
+	}
+}
+
+// The plan can be older than the settings of the target, or its scan.
+func TestNoNewAccountsWithoutAScan(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(ad, google)
+	d.edit("DELETE FROM adopt_targets WHERE target = 'google'")
+	report, err := d.apply(t.Context(), id)
+	d.must(err)
+	if strings.Contains(d.read(google), ",5,s5,") || !strings.Contains(d.read(ad), ",5,s5,") {
+		t.Errorf("only AD was scanned:\n%s\n%s", d.read(google), d.read(ad))
+	}
+	found := 0
+	for _, s := range report.Skipped {
+		if s.Kind == core.ChangeCreate && s.Target == google && strings.HasPrefix(s.Why, string(guard.ReviewScanNeeded)) {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("skipped %+v", report.Skipped)
+	}
 }
 
 func TestInterrupted(t *testing.T) {
@@ -1070,7 +1188,7 @@ func TestPasswordsStayOutOfTheReport(t *testing.T) {
 	}
 }
 
-// A hold that is newer than the plan stops the disable, and nothing else.
+// A hold that is newer than the plan stops the disable and what goes with it.
 func TestHoldAddedAfterThePlan(t *testing.T) {
 	today := time.Date(2027, time.June, 10, 12, 0, 0, 0, time.UTC)
 	for name, tt := range map[string]struct {
@@ -1098,7 +1216,10 @@ func TestHoldAddedAfterThePlan(t *testing.T) {
 				}
 				return
 			}
-			if len(r.Skipped) != 2 || r.Made != len(r.Plan.Steps)-2 || !strings.Contains(r.Skipped[0].Why, "on hold through 2027-06-10") {
+			if !strings.Contains(d.read(google), "s2@example.org,true,/Students/300,students-300,") {
+				t.Error("the held account lost its OU or groups")
+			}
+			if len(r.Skipped) != 2 || r.Made != len(r.Plan.Steps)-4 || !strings.Contains(r.Skipped[0].Why, "on hold through 2027-06-10") {
 				t.Errorf("made %d of %d, skipped %+v", r.Made, len(r.Plan.Steps), r.Skipped)
 			}
 			if state := d.state(id); state != planstore.StatePartial {
@@ -1108,5 +1229,34 @@ func TestHoldAddedAfterThePlan(t *testing.T) {
 			d.with(func(in Input) { d.must(in.DB.RemoveHold(t.Context(), "2")) })
 			d.wantDone(id)
 		})
+	}
+}
+
+// If a later step fails, the account is off all the same, and applying the plan
+// again does the rest.
+func TestAccountIsOffFirst(t *testing.T) {
+	d := newDistrict(t)
+	id := d.plan(google)
+	d.wrap = failing(func(_ config.Target, c core.Change) error {
+		if c.StudentNumber == "2" && c.Kind == core.ChangeRemoveGroup {
+			return errors.New("not now")
+		}
+		return nil
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Skipped[0].Kind != core.ChangeRemoveGroup {
+		t.Errorf("skipped %+v", r.Skipped)
+	}
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,students-300,") {
+		t.Errorf("the account is on:\n%s", text)
+	}
+	if off := d.turnedOff(); len(off) != 1 {
+		t.Errorf("turned off by Enrollwright: %+v", off)
+	}
+	d.wrap = nil
+	d.wantDone(id)
+	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,,") {
+		t.Errorf("the group is still there:\n%s", text)
 	}
 }

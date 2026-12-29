@@ -62,7 +62,11 @@ func TestQuickstart(t *testing.T) {
 			if previews == 1 && wantCode == 11 {
 				sample := strings.SplitAfter(guide, "```text\n")[1]
 				sample, _, _ = strings.Cut(sample, "```")
-				if got := strings.ReplaceAll(string(out), "\r\n", "\n"); got != sample {
+				got := strings.ReplaceAll(string(out), "\r\n", "\n")
+				if i := strings.Index(got, "Changes by"); i > 0 {
+					got = got[i:] // the lines before have a date
+				}
+				if got != sample {
 					t.Errorf("the guide shows\n%s\nbut the preview prints\n%s", sample, got)
 				}
 			}

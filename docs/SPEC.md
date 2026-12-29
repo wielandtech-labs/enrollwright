@@ -90,13 +90,14 @@ Changes run in this order, so that each one finds what it needs:
 5. Add to groups, then remove from groups
 6. Set new passwords
 7. Enable accounts
-8. Disable accounts
+8. Disable accounts, then remove them from groups, then move them to the holding OU
 
 - Each change holds the values before and after, a reason in plain language, and the version of the account it was based on. Plans hold student names, because names are among the values. Reasons and review items don’t, except that `missing_group` repeats a group’s name, which contains a student’s name if its template uses one.
 - Plans hold no passwords. A [first password](#first-passwords) is filled in when the change is applied.
 - A new password comes before the enable, so that a returning student’s old password never works on an open account.
 - A student is removed only from groups whose exact name the settings give for a student ever imported, or gave in an earlier run. A run counts once its plan starts, or if there was nothing to change, so a rejected plan with a wrong group name has no effect. A group such as `students-council`, made by staff, is left alone even if a template is `students-{{ .School }}`.
-- Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all.
+- An account is disabled before it leaves its groups and OU. If one of the later steps fails, the account is off already, and the next plan has the rest.
+- Only accounts that Enrollwright turned off, or created turned off, are turned on again. This is tracked for each target. Staff may have suspended the others on purpose, so they are not changed at all, and don’t go to the holding OU either. If staff turned such an account on again, it no longer counts as turned off by Enrollwright, starting with the first plan made more than an hour after it was turned off.
 - Enrollwright never creates groups. If a target can list its groups and a wanted one is missing, the plan leaves out adding students to it and reports it once. Everything else for those students goes ahead. The next plan after someone creates the group adds them.
 - Some groups can’t be changed at all, such as a [dynamic group in Entra](entra-setup.md#5-fill-in-the-settings). If the settings put a student in one, there is no preview or plan. The error names the group, unless its name can contain a student’s, and says what is wrong. The connector refuses such a change too.
 - OU, group and user names that differ only in letter case count as the same.
@@ -106,7 +107,7 @@ These review items come from comparing with the directory. Those under [Username
 | Review item | Meaning |
 | --- | --- |
 | `duplicate_accounts` | Several accounts in one target have the same student number. Nothing is changed for the student in any target, not even a disable, until a person fixes it |
-| `account_disabled` | The student should have an active account, but it is off, and Enrollwright may not turn it on. Someone else turned it off, or the student came back and needs a new password first |
+| `account_disabled` | The student should have an active account, but it is off, and Enrollwright did not turn it off, so it doesn’t turn it on |
 | `protected_account` | The account needs changes, but has an admin role or is managed by another system. An Entra account that AD syncs is not reported if the student has an AD account that Enrollwright manages |
 | `missing_group` | A group that students should be added to doesn’t exist. One item for each group and target, with the number of students. Only for a target that can list its groups |
 | `unknown_student` | An account has a student number that was never imported |
@@ -123,7 +124,6 @@ These review items come from comparing with the directory. Those under [Username
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, and the SIS hasn’t [clearly moved](#when-the-sis-has-moved) either, add `--school-year 2027`, the year it ends in. If the school year is settled and the option says something else, the option is used, with a warning.
 - **Waiting for the rollover:** in summer, the preview counts the changes that [wait for the rollover](#what-waits). They aren’t part of the plan. `plan create` shows them too, but doesn’t save them.
 - **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
-- **Not covered yet:** the grade 12 rule for graduates, turning returning students’ accounts on again, and the holding OU. Later releases add these.
 - **Targets:** [Active Directory](active-directory-setup.md), [Entra](entra-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). `--secrets` names the folder with the credentials.
 - **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
@@ -185,7 +185,7 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 3. The changes are made in order, each with two events in the audit log. What was made is saved after each change.
 
 - **Targets that are off** are left out, and the plan ends as `partial`. Turn them on and apply the plan again for the rest.
-- **Holds** are read again. If a student was put on [hold](#account-lifecycle) after the plan was made, the disable is left out, and the plan ends as `partial`. The rest of the plan and its approval stay valid.
+- **Holds** are read again. If a student was put on [hold](#account-lifecycle) after the plan was made, the disable is left out, the account keeps its OU and groups, and the plan ends as `partial`. The rest of the plan and its approval stay valid.
 - **When a change fails,** the later changes to the same account are left out. Everything else goes on, including changes for the same student in other targets. If an OU can’t be created, the accounts that need it are left out too.
 - **If an account changed after the plan was made,** its change is not made. Applying the plan again doesn’t help, so make a new plan.
 - **Temporary errors and rate limits:** a change is tried up to 6 times. The wait is about a second at first, doubles each time up to a minute, and has a random part. If the directory says how long to wait, that is followed up to 10 minutes. If it asks for more, the change has failed.
@@ -193,10 +193,10 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
 - **Active Directory:** a plan is applied on the domain controller that it was read from, because the others get changes only after a delay. The plan saves the controller’s name and the ID of its database. If the settings name another controller, or the database was restored from a backup, the plan no longer fits. If the controller can’t be reached, that is a temporary error, and no other one is used. `plan create` also stays with the controller of the last plan, and stops if it can’t be reached.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
-- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
-- **New accounts** are made only in file targets for now. Real directories need [a scan for existing accounts](#adopting-existing-accounts) first, which a later release adds.
+- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. A new plan can finish it too: it sets a first password and turns the account on. It does so only if the audit log shows that Enrollwright began the account and never finished it, and if it is still off with the same username and email. Only the first `plan create` after that does so. If the account is off later on, it counts as turned off by a person, who has to look at it.
+- **New accounts** need a finished [scan for existing accounts](#adopting-existing-accounts) in their target. Before the first change, `apply` looks for matches again, so a student whose account was made by hand after the plan gets no second one.
 - **First passwords** are filled in at this point. See [First passwords](#first-passwords).
-- **Accounts turned off by Enrollwright** are remembered for each target, so that a later release can turn on only those. The ones that were created turned off are turned on already, once the student is active. If a person had already turned the account off, it isn’t one of them.
+- **Accounts turned off by Enrollwright** are remembered for each target, because only those are turned on again when the student is active. If a person turned the account off after the plan was made, it isn’t one of them, and the plan leaves its OU and groups as they are.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
 
 The output uses student numbers and gives reasons in Enrollwright’s own words. `--show-names` adds the directory’s own error messages, which can contain names.
@@ -313,6 +313,8 @@ lifecycle:
   graduate_disable_after: 60d
   missing_imports_before_inactive: 3
   create_pre_enrolled: false
+  graduates_from: '05-01'      # seniors who leave from here to rollover.closes have graduated
+  holding_ou: '/Students/Disabled'
 rollover:
   opens: '07-01'
   closes: '08-31'
@@ -362,13 +364,16 @@ limits:
 | `password.force_change_from_grade` | `3` | `PK`, `K`, 1 to 12, or `never`. Students from this grade up choose a new password at the first sign-in |
 | `placement.mode` | Required | `grade` or `cohort` |
 | `placement.ou` | Required | A template that starts with `/`, with a `/` between OUs. It can't use `.Grade` in a cohort district, or `.GradYear` in a grade district |
-| `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must the OU that disabled accounts move to |
+| `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must `lifecycle.holding_ou` |
 | `groups` | No groups | A list; each item has a `name`, which is a template. If the result is empty, the student is not in that group |
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
+| `adopt.student_number_from.NAME` | None | Where the accounts in this target already have the student number, for [the scan](#adopting-existing-accounts). `username` for any target. AD also has `employeeNumber`, AD and Entra `extensionAttribute1` to `extensionAttribute15`, and Google `employee_id`, which is the Employee ID in the Admin console. It is only read |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
 | `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
 | `lifecycle.missing_imports_before_inactive` | `3` | 1 or more. See [Account lifecycle](#account-lifecycle) |
 | `lifecycle.create_pre_enrolled` | `false` | `true` or `false` |
+| `lifecycle.graduates_from` | `05-01` | `MM-DD`, before `rollover.closes`. From this day until `rollover.closes`, students in grade 12 who leave [count as graduates](#graduates) |
+| `lifecycle.holding_ou` | None | A plain OU path inside `placement.managed_ous`, for [disabled accounts](#disabled-accounts). Without it, they stay in their OU |
 | `rollover.opens`, `rollover.closes` | `07-01`, `08-31` | `MM-DD`, except `02-29`. The window must open before it closes in the same calendar year |
 | `rollover.reset_passwords` | `false` | `true` or `false` |
 | `rollover.ready_percent` | `80` | 50 to 100. See [When the SIS has moved](#when-the-sis-has-moved) |
@@ -487,7 +492,7 @@ Some students need a person to look at them. These review items use student numb
 | `no_username` | No template works for the student. It says why for each template | None |
 | `usernames_disagree` | The saved username and the linked accounts don’t agree on one name | None |
 | `username_in_use` | The student’s username is also on an account that isn’t theirs, or was saved for someone else | Kept if already saved, or if the other account isn’t linked to anyone |
-| `account_may_exist` | An unlinked account has a name the student would have got, so it may be theirs | The next free one |
+| `account_may_exist` | An unlinked account may be the student’s. They get no new account in any target until a person has decided, with [a scan](#adopting-existing-accounts) | None is saved |
 | `name_changed` | With `on_name_change: flag`, the first or last name is no longer the one the username was made from. Case, accents, spaces and punctuation don’t count | Kept |
 
 A name change is measured against the name saved with the student’s first username. The item comes back on every run.
@@ -525,8 +530,9 @@ A student with a problem is held back and gets a review item. If only one target
 | `template_failed` | The email, OU, a group, a field or the first password can't be worked out. It names the setting |
 | `email_in_use` | Another student would get the same email, or another account has it. It names both student numbers, or says that the account isn't linked. A student who already has the address keeps it |
 | `emails_disagree` | The student's accounts have different emails, so a new account can't copy one |
+| `account_deleted` | The student had an account in the target, but it is gone or no longer has the student number. They get no new one until a person decides. See [Deleted accounts](#deleted-accounts) |
 
-A student whose account should be off keeps everything else as it is. No account is made for them.
+What changes on an account that should be off is under [Disabled accounts](#disabled-accounts). No account is made for the student.
 
 **AD and Entra together.** With `allow_ad_and_entra`, new students get an account in AD, not Entra. A student with only an Entra account stays there. If that account is synced from AD but no AD account is linked, the student gets an `account_may_exist` item.
 
@@ -551,7 +557,60 @@ The exit code is 0 if the student gets a username and every other template works
 
 ### Adopting existing accounts
 
-Most districts already have thousands of accounts. The first run matches them by student number, then proposes matches by email or username. A person confirms the proposed matches; Enrollwright never links on name alone.
+Most districts already have thousands of accounts, most of them without a student number that Enrollwright can read. A scan looks for them and proposes which student each belongs to. A person decides. Until a scan has finished for a target, no account is created there. A target that was never scanned shows up as the review item `scan_needed`.
+
+1. `enrollwright import --config PATH` brings in the students.
+2. `enrollwright adopt scan --out FILE --config PATH` reads every target and writes a CSV file. It changes no directory, and works while the targets are turned off.
+3. Write `yes` or `no` in the file’s `accept` column, and save it as CSV.
+4. `enrollwright adopt apply FILE --config PATH` links the accounts with a `yes`. Their targets must be turned on.
+
+Both also take `--db` and `--secrets`. `scan` takes `--school-year`, for a scan [in summer](#graduation-year). The file has names and email addresses, so keep it as safe as the export. On Linux only its owner can read it, and it never replaces another file.
+
+**What the scan finds**
+
+| Result | Meaning | What you can write |
+| --- | --- | --- |
+| Already linked | The account has the number of a student. Only counted, not in the file | |
+| `proposed` | One account and one student fit each other | `yes`, `no` or nothing |
+| `conflict` | They may fit, but a person has to look. The column `why` says what is wrong | `no` or nothing |
+| `no match` | An unlinked account in `placement.managed_ous` that fits nobody. It is left alone | Nothing |
+
+Every student ever imported is compared, also those who left, except those who have a linked account in that target. The column `matched_by` has the best sign that fits:
+
+1. **`student_number`:** the student number is in the place that `adopt.student_number_from` names. It must be exactly the same, including zeros at the start.
+2. **`email`:** the account has the email that the student has in another target or would get, as its address or an alias.
+3. **`username`:** the same for the username, or for the part of an address before the `@`.
+4. **`name`:** the first and last name, or the display name. This is always a conflict, because Enrollwright never links on name alone. It is looked at only in the managed OUs.
+
+Letter case is ignored in the last three, and spaces, accents and punctuation in names. A surer sign wins: an account that has a student’s number is not proposed to another student with the same expected username. The number and names that the student already has are the surest, then the ones that the templates give, then the name.
+
+A match is a conflict if:
+
+- only the name fits
+- several accounts fit one student in the same target, or one account fits several students. After a `no` to all but one, the next scan proposes the one that is left
+- the account has an admin role, is managed by another system, is outside `placement.managed_ous`, or has a student number that was never imported
+- the account’s username was saved for another student
+
+**While nothing is decided,** the student gets no new account in any target and has the review item `account_may_exist`. Everyone else goes on. A `no` is remembered for that account and student, and a later `yes` takes it back. After a `no` to every account that may be theirs, the student gets a new one.
+
+**What `adopt apply` checks**
+
+- The file must be from the last scan, and every row must be as the scan wrote it, except for `accept`. Rows can be sorted or left out. If one value was changed, a row was added or is there twice, or a `yes` is on a conflict, nothing in the file is carried out, and the message names the rows. Values that a spreadsheet would change, such as `001234`, start with `'`. Files with semicolons, tabs or Windows-1252 letters are read too.
+- Each directory is read again. If an account’s username, email, name, OU or status changed after the scan, or the match is now a conflict, that account is left out and the others go on.
+- The [refusals](#limits-on-every-run) hold for links too. Nobody gets a second account, and no account a second student.
+- The username is saved for the student first, so that it is never given to anyone else. The link then writes the student number and nothing else. It has two events in the [audit log](#audit-log), as every change does. Everything else, such as groups and the OU, is up to the next plan.
+- If it is interrupted, apply the same file again. What is linked already is counted and left alone.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. There can still be undecided rows |
+| 12 | Some accounts with a `yes` were not linked. The output says why |
+| 2 | The file, settings or arguments were rejected |
+| 1 | Any other error |
+
+To undo a link, remove the student number in the directory. Enrollwright has no command for it.
+
+If AD and Entra are both targets, accounts that AD syncs are looked at only in AD.
 
 ## Account lifecycle
 
@@ -562,23 +621,32 @@ The SIS status decides what happens; the district’s rules decide when.
 | Student first appears as active | Creates the account in every target | Next run |
 | Student is pre-enrolled | Creates the account disabled, if the district turns this on | Off |
 | Name, school or grade changes | Updates owned fields, OU and groups | Next run; grade and school changes [wait for the rollover](#what-waits) in summer |
-| Student becomes inactive | Disables the account and moves it to a holding OU | Next run |
-| Student graduates | Leaves the account on, then disables it | 60 days after exit |
+| Student becomes inactive | Disables the account, takes it out of its groups and moves it to the holding OU, if there is one | Next run |
+| Student graduates | Leaves the account as it is, then does the same | 60 days after exit |
 | Student vanishes from the export | Waits, then treats the student as inactive | Three good imports |
 | Student returns | Re-enables the same account with a new password | Next run |
 
-A student counts as a graduate if the SIS says so, as PowerSchool does with status 3. If the export does not say, a student who was last seen in grade 12 and leaves between May 1 and the end of rollover counts too. Districts can change those dates.
+### Graduates
+
+A student counts as a graduate if the exit reason is `graduated`, whatever the date. PowerSchool’s status `3` gives that reason, and a district can translate its own exit codes to it under `source.values.exit_reason`.
+
+If the export gives no exit reason, or the student is just missing from it, a student in grade 12 who left from `lifecycle.graduates_from` to `rollover.closes` counts too. By default that is May 1 to August 31.
+
+- **Any other exit reason,** such as a transfer code, means the student left like anyone else, also in June. A senior who transfers in October is never a graduate.
+- **The day that counts** is the exit date. Without one, it is the day of the first import that showed the student as inactive, or that didn’t have them.
+- **In grade 12:** if the SIS moves students up before the window ends, the grade from [before the summer](#when-the-sis-has-moved) counts. A student who finished grade 11 and leaves in August is no graduate.
+
 
 **When a disable is due.** Days follow `district.timezone`, and each run works the dates out again from the saved students and the current settings. A changed delay therefore counts from the next run, and a disable that came due while Enrollwright was off is in the next plan.
 
 - **Inactive:** `lifecycle.inactive_disable_after` counts from the exit date. If there is none, it counts from the first import that showed the student as inactive. A student who goes missing after that stays inactive.
-- **Exit reason `graduated`:** `lifecycle.graduate_disable_after` counts from the exit date. Without one, the student is listed as waiting, unless the delay is `0d`.
+- **Graduates:** `lifecycle.graduate_disable_after` counts from the same day. With `60d`, the account is still on through day 59, and the plan made on day 60 disables it.
 - **Exit date of an active student:** it has no effect.
 - **Missing:** a student counts as inactive after `lifecycle.missing_imports_before_inactive` imports without them, from the day of the last of these. At most one import a day counts, and never the same file twice, so trying an export several times in an afternoon doesn’t use up the wait. An export that never changes adds nothing to the count. Rejected exports don’t count. If the student appears again, the count starts over.
-- **Missing seniors:** until the grade 12 rule above is built, a student last seen in grade 12 who goes missing between May 1 and the end of the rollover window is only reported.
+- **Missing seniors:** those who count as [graduates](#graduates) need the same number of imports, but their delay counts from the first import without them.
 - **Active again:** the pending disable is gone.
 
-**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. If staff turned it on and off again in between, Enrollwright can’t tell. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
+**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
 
 **Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
 
@@ -588,9 +656,29 @@ A student counts as a graduate if the SIS says so, as PowerSchool does with stat
 | `hold list` | Lists the holds that have not ended |
 | `hold remove STUDENT_NUMBER --reason TEXT` | Ends a hold now |
 
-All three take `--config`, `--db` and `--secrets`. A student has one hold at a time. A hold only stops a disable and never turns an account on. The [audit log](#audit-log) records who added or removed it, and why.
+All three take `--config`, `--db` and `--secrets`. A student has one hold at a time. A hold only stops a disable, with the group and OU changes that belong to it, and never turns an account on. The [audit log](#audit-log) records who added or removed it, and why.
 
-**Not built yet.** Accounts are disabled where they are. The holding OU comes with turning on the accounts of returning students. Until then, a returning student whose account is off is a review item, and a person turns it on.
+### Disabled accounts
+
+With `lifecycle.holding_ou`, disabled accounts go to that OU. Without it, they stay where they are. In both cases they leave the groups that Enrollwright manages, which are those from the settings. Groups that staff made stay. The audit log has each group and OU that an account had before.
+
+- The holding OU is created if it is missing. In Entra, give it a group under `entra.placement_groups`. Otherwise these accounts are in the first of `placement.managed_ous`, like every OU without a group.
+- If `lifecycle.holding_ou` is added or changed later, the next plan moves the accounts that Enrollwright turned off before.
+
+### Returning students
+
+A student who is active again gets the same accounts back, with the same usernames and emails, however long they were away. The OU, groups and fields are those that the settings give them now, not the earlier ones. Each account gets a new [first password](#first-passwords), and is turned on last. If only one of the accounts is off, the others keep their password.
+
+An account that staff turned off stays off, as an `account_disabled` review item.
+
+### Deleted accounts
+
+Every `plan create` saves the ID of each student’s account in each target. If the account is gone later, or no longer has the student number, an active student gets the review item `account_deleted` instead of a new account in that target. Someone may have deleted it on purpose, or by mistake, and a new account would not have the old one’s files and mail.
+
+- **Restore the account** in the directory if that is still possible. It is then the student’s again.
+- **Or allow a new one:** `enrollwright account allow-new STUDENT_NUMBER --target NAME --reason TEXT`. The next plan creates it, with the original username. The command changes no account, takes `--config`, `--db` and `--secrets`, and is recorded in the [audit log](#audit-log).
+
+An account that was deleted before the first `plan create` that saw it can’t be noticed.
 
 ## Year rollover
 
@@ -627,7 +715,8 @@ If `rollover.opens` is before June 1, everything here that starts on June 1 star
 An account that exists keeps its OU, its groups and its fields where the template uses `.Grade`, `.School` or `.GradYear`. This is so even if only the school changed, because at a rollover many students change both. A transfer between schools in summer therefore waits too.
 
 - A group that no template gives any more could be from last year, so no student is removed from it.
-- A new account gets the grade that the SIS shows now.
+- A new account gets the grade that the SIS shows now, and so does the account of a [returning student](#returning-students).
+- An account that is disabled doesn’t wait, and neither do its groups and OU.
 - Everything else goes on as usual, including a group or field that uses an extra column, such as a homeroom.
 
 ### When the SIS has moved
@@ -712,16 +801,19 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | Active students left since the latest import, even if others joined | More than 5% of active students and more than 2 | Same |
 | Accounts to disable in one run | More than 2% of active accounts and more than 10 | Whole plan waits for approval |
 | Accounts to create in one run | More than 10% of active accounts and more than 25 | Whole plan waits for approval |
+| Accounts to turn on in one run | The same | Whole plan waits for approval |
 | Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
 | Account has an admin role | Always | Enrollwright refuses to touch it |
+| No [scan](#adopting-existing-accounts) has finished for the target | Always | No account is created there |
+| An unlinked account may be the student’s | Always | No account is created for the student |
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
 
 - A count exactly at a limit doesn’t trip it.
-- **Dropped students:** the number of active students is compared with the latest import. From May 1 to the end of the rollover window, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
+- **Dropped students:** the number of active students is compared with the latest import. From `lifecycle.graduates_from` to `rollover.closes`, students in grade 12 who are now inactive with the exit reason `graduated` don’t count, because a whole class leaves on one day. New students make up for these graduates first, and only those beyond that number make up for other losses. An export that leaves graduates out, as OneRoster files do, has to be accepted once a year.
 - **Students who left:** this catches an export that swaps many students for others while the total stays the same. Likely causes are a wrong `source.student_key` or `source.columns` setting, lost zeros at the start of the student numbers, or an export from another district. A student counts if they were active in the latest import and are now missing or not active. New students make no difference. The same graduates as above don’t count. The percentage is `limits.max_import_drop_percent` for both limits, and the minimum can’t be changed.
-- **Disables and creates:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates can’t be changed.
+- **Disables, creates and enables:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates and enables can’t be changed. Enables have a limit because a wrong export or setting could show former students as active. Pre-enrolled students whose accounts are turned on count too.
 - **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
-- **Only what the kind says:** each kind of change may set only its own values, such as a move only the OU. An update can’t set a student number, a username, the OU or whether the account is on, and a new account gets the number of the student the change is for. If a plan has any other change, the check fails and nothing is applied. Enrollwright never makes such a plan.
+- **Only what the kind says:** each kind of change may set only its own values, such as a move only the OU. An update can’t set a student number, a username, the OU or whether the account is on, and a new account gets the number of the student the change is for. If a plan has any other change, the check fails and nothing is applied. Enrollwright never makes such a plan. Only [`adopt apply`](#adopting-existing-accounts) can write a student number to an existing account, with a check of its own, and it can write nothing else.
 - **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
 
 | Review item | Meaning |
@@ -729,6 +821,8 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
 | `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
 | `protected_account` | As under [Plans](#plans) |
+| `scan_needed` | Nothing has looked yet for accounts that students already have in the target, so none is created there. One item for each target |
+| `account_may_exist` | As under [Usernames](#usernames) |
 | `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one. An account that an earlier run of the plan made is not a second one |
 
 New installs start in preview mode. A person [turns on writes](#applying-a-plan) for each target separately.
@@ -809,7 +903,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover) and [accepted exports](#accepting-an-export-over-a-limit).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, and [accepted exports](#accepting-an-export-over-a-limit).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:

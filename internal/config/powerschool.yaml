@@ -87,6 +87,8 @@ lifecycle:
   graduate_disable_after: 60d
   missing_imports_before_inactive: 3
   create_pre_enrolled: false
+  graduates_from: '05-01'      # seniors who leave from here to rollover.closes have graduated
+  # holding_ou: '/Students/Disabled'       # inside managed_ous; without it, accounts are disabled where they are
 
 rollover:
   opens: '07-01'

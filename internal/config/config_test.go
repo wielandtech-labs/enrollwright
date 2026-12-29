@@ -111,7 +111,7 @@ func TestLoadExample(t *testing.T) {
 		Password:  Password{Initial: PasswordPassphrase, MinLength: 8, ForceChangeFromGrade: grade3},
 		Placement: Placement{Mode: PlacementGrade, OU: "/Students/{{ .School }}/Grade {{ .Grade }}", ManagedOUs: [][]string{{"Students"}}},
 		Groups:    []Group{{Name: "students-{{ .School }}"}},
-		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
+		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3, GraduatesFrom: MonthDay{time.May, 1}, HoldingOU: []string{"Students", "Disabled"}},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}, ReadyPercent: 80, ReadyImports: 2},
 		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}
@@ -139,9 +139,13 @@ func TestDefaultsMatchExample(t *testing.T) {
 	if got.AllowADAndEntra {
 		t.Error("allow_ad_and_entra is on by default")
 	}
+	if got.Lifecycle.HoldingOU != nil {
+		t.Errorf("holding OU = %v, want none", got.Lifecycle.HoldingOU)
+	}
+	example.Lifecycle.HoldingOU = nil
 	if got.Username.OnCollision != example.Username.OnCollision || got.Username.OnNameChange != example.Username.OnNameChange ||
 		got.Source.SettleFor != example.Source.SettleFor ||
-		got.Password != example.Password || got.Lifecycle != example.Lifecycle ||
+		got.Password != example.Password || !reflect.DeepEqual(got.Lifecycle, example.Lifecycle) ||
 		got.Rollover != example.Rollover || got.Limits != example.Limits {
 		t.Errorf("defaults differ from the example:\ngot  %+v\nwant %+v", got, example)
 	}
@@ -157,6 +161,7 @@ func TestAllowedValues(t *testing.T) {
 		{"many days", "lifecycle: {inactive_disable_after: 9999d}", func(s *Settings) bool { return s.Lifecycle.InactiveDisableAfter == 9999 }},
 		{"1 import", "lifecycle: {missing_imports_before_inactive: 1}", func(s *Settings) bool { return s.Lifecycle.MissingImportsBeforeInactive == 1 }},
 		{"pre-enrolled", "lifecycle: {create_pre_enrolled: true}", func(s *Settings) bool { return s.Lifecycle.CreatePreEnrolled }},
+		{"graduates in March", "lifecycle: {graduates_from: '03-01'}", func(s *Settings) bool { return s.Lifecycle.GraduatesFrom == MonthDay{time.March, 1} }},
 		{"date without quotes", "rollover: {opens: 06-15}", func(s *Settings) bool { return s.Rollover.Opens == MonthDay{time.June, 15} }},
 		{"reset passwords", "rollover: {reset_passwords: true}", func(s *Settings) bool { return s.Rollover.ResetPasswords }},
 		{"ready percent", "rollover: {ready_percent: 92.5}", func(s *Settings) bool { return s.Rollover.ReadyPercent == 92.5 }},
@@ -313,6 +318,12 @@ func TestProblems(t *testing.T) {
 		{"too many days", "lifecycle:\n  graduate_disable_after: 10000d", 2, "lifecycle.graduate_disable_after", "9999d"},
 		{"no imports", "lifecycle:\n  missing_imports_before_inactive: 0", 2, "lifecycle.missing_imports_before_inactive", "1 or more"},
 		{"too many imports", "lifecycle:\n  missing_imports_before_inactive: 99999999999999999999", 2, "lifecycle.missing_imports_before_inactive", "whole number"},
+		{"holding OU outside the managed ones", "lifecycle:\n  holding_ou: /Disabled", 2, "lifecycle.holding_ou", "not inside any"},
+		{"holding OU that is a template", "lifecycle:\n  holding_ou: '/Students/{{ .School }}'", 2, "lifecycle.holding_ou", "can't be a template"},
+		{"holding OU too long for AD", "targets: [active_directory]\nlifecycle:\n  holding_ou: /Students/" + strings.Repeat("a", 65), 3, "lifecycle.holding_ou", "64 characters"},
+		{"graduates on a leap day", "lifecycle:\n  graduates_from: '02-29'", 2, "lifecycle.graduates_from", "not 02-29"},
+		{"graduates after the window", "lifecycle:\n  graduates_from: '08-31'", 2, "lifecycle.graduates_from", "before rollover.closes"},
+		{"window that ends before the graduates", "rollover:\n  opens: '03-01'\n  closes: '04-01'", 2, "rollover.closes", "before rollover.closes"},
 		{"leap day", "rollover:\n  closes: '02-29'", 2, "rollover.closes", "not 02-29"},
 		{"impossible date", "rollover:\n  opens: '06-31'", 2, "rollover.opens", "MM-DD"},
 		{"short date", "rollover:\n  opens: '7-1'", 2, "rollover.opens", "MM-DD"},

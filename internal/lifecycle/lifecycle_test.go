@@ -18,7 +18,7 @@ func TestDecide(t *testing.T) {
 	}
 	settings := &config.Settings{
 		District:  config.District{Timezone: zone},
-		Lifecycle: config.Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
+		Lifecycle: config.Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3, GraduatesFrom: config.MonthDay{Month: time.May, Day: 1}},
 		Rollover:  config.Rollover{Closes: config.MonthDay{Month: time.August, Day: 31}},
 	}
 	delayed := *settings
@@ -98,7 +98,7 @@ func districtSettings(t *testing.T, delay config.Days) *config.Settings {
 	t.Helper()
 	return &config.Settings{
 		District:  config.District{Timezone: detroit(t)},
-		Lifecycle: config.Lifecycle{InactiveDisableAfter: delay, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
+		Lifecycle: config.Lifecycle{InactiveDisableAfter: delay, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3, GraduatesFrom: config.MonthDay{Month: time.May, Day: 1}},
 		Rollover:  config.Rollover{Closes: config.MonthDay{Month: time.August, Day: 31}},
 	}
 }
@@ -130,9 +130,12 @@ func TestMissing(t *testing.T) {
 		"more than enough":          {imports: []string{"2027-03-01 02:00 a", "2027-03-02 02:00 b", "2027-03-03 02:00 c", "2027-03-04 02:00 d"}, want: Decision{State: StateOff, Due: day(t, "2027-03-03")}},
 		"delay, last day":           {imports: []string{"2027-03-01 02:00 a", "2027-03-02 02:00 b", "2027-03-03 02:00 c"}, delay: 5, now: "2027-03-07 23:59", want: Decision{State: StateWaiting, Due: day(t, "2027-03-08")}},
 		"delay is over":             {imports: []string{"2027-03-01 02:00 a", "2027-03-02 02:00 b", "2027-03-03 02:00 c"}, delay: 5, now: "2027-03-08 00:00", want: Decision{State: StateOff, Due: day(t, "2027-03-08")}},
-		"senior in June":            {imports: []string{"2027-06-05 02:00 a", "2027-06-06 02:00 b", "2027-06-07 02:00 c"}, grade: "12", now: "2027-12-01 00:00", want: Decision{State: StateMissing, Missed: 3}},
-		"senior on May 1":           {imports: []string{"2027-05-01 00:00 a", "2027-05-02 02:00 b", "2027-05-03 02:00 c"}, grade: "12", want: Decision{State: StateMissing, Missed: 3}},
-		"senior on August 31":       {imports: []string{"2027-08-31 23:59 a", "2027-09-02 02:00 b", "2027-09-03 02:00 c"}, grade: "12", want: Decision{State: StateMissing, Missed: 3}},
+		"senior in June":            {imports: []string{"2027-06-05 02:00 a", "2027-06-06 02:00 b", "2027-06-07 02:00 c"}, grade: "12", now: "2027-08-03 23:59", want: Decision{State: StateWaiting, Due: day(t, "2027-08-04")}},
+		"senior in June, day 60":    {imports: []string{"2027-06-05 02:00 a", "2027-06-06 02:00 b", "2027-06-07 02:00 c"}, grade: "12", now: "2027-08-04 00:00", want: Decision{State: StateOff, Due: day(t, "2027-08-04")}},
+		"senior missing once":       {imports: []string{"2027-06-05 02:00 a"}, grade: "12", now: "2027-12-01 00:00", want: Decision{State: StateMissing, Missed: 1}},
+		"senior in October":         {imports: []string{"2027-10-05 02:00 a", "2027-10-06 02:00 b", "2027-10-07 02:00 c"}, grade: "12", want: Decision{State: StateOff, Due: day(t, "2027-10-07")}},
+		"senior on May 1":           {imports: []string{"2027-05-01 00:00 a", "2027-05-02 02:00 b", "2027-05-03 02:00 c"}, grade: "12", want: Decision{State: StateWaiting, Due: day(t, "2027-06-30")}},
+		"senior on August 31":       {imports: []string{"2027-08-31 23:59 a", "2027-09-02 02:00 b", "2027-09-03 02:00 c"}, grade: "12", want: Decision{State: StateWaiting, Due: day(t, "2027-10-30")}},
 		"senior who left in April":  {imports: []string{"2027-04-30 23:59 a", "2027-05-01 02:00 b", "2027-05-02 02:00 c"}, grade: "12", want: Decision{State: StateOff, Due: day(t, "2027-05-02")}},
 		"senior after the window":   {imports: []string{"2027-09-01 00:00 a", "2027-09-02 02:00 b", "2027-09-03 02:00 c"}, grade: "12", want: Decision{State: StateOff, Due: day(t, "2027-09-03")}},
 		"grade 11 in June":          {imports: []string{"2027-06-05 02:00 a", "2027-06-06 02:00 b", "2027-06-07 02:00 c"}, grade: "11", want: Decision{State: StateOff, Due: day(t, "2027-06-07")}},
@@ -259,5 +262,65 @@ func TestPreEnrolled(t *testing.T) {
 	r.Missed = []Import{{}}
 	if got := Decide(r, settings, time.Now()); got.State != StateNone {
 		t.Errorf("missing: %+v", got)
+	}
+}
+
+// Whether a student who left counts as a graduate, seen from the delay: 60 days
+// instead of none.
+func TestGraduates(t *testing.T) {
+	const senior, junior = "12", "11"
+	for name, tt := range map[string]struct {
+		grade, before string // before the summer of 2027
+		exit          string // none if the student is just missing
+		reason        string
+		graduate      bool
+	}{
+		"transfers in October":                {grade: senior, exit: "2026-10-15", reason: "T1"},
+		"leaves in October without a reason":  {grade: senior, exit: "2026-10-15"},
+		"leaves on April 30":                  {grade: senior, exit: "2027-04-30"},
+		"leaves on May 1":                     {grade: senior, exit: "2027-05-01", graduate: true},
+		"leaves on August 31":                 {grade: senior, exit: "2027-08-31", graduate: true},
+		"leaves on September 1":               {grade: senior, exit: "2027-09-01"},
+		"blank reason":                        {grade: senior, exit: "2027-06-04", reason: "  ", graduate: true},
+		"transfers in June":                   {grade: senior, exit: "2027-06-04", reason: "T1"},
+		"grade 11 in June":                    {grade: junior, exit: "2027-06-04"},
+		"SIS says so in January":              {grade: senior, exit: "2027-01-15", reason: "graduated", graduate: true},
+		"SIS says so for grade 11":            {grade: junior, exit: "2027-06-04", reason: "graduated", graduate: true},
+		"moved up, then leaves in August":     {grade: senior, before: junior, exit: "2027-08-10"},
+		"grade 12 all year, leaves in August": {grade: senior, before: senior, exit: "2027-08-10", graduate: true},
+		"spring grade of another year":        {grade: senior, before: junior, exit: "2028-06-02", graduate: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings, exit := districtSettings(t, 0), day(t, tt.exit)
+			parse := func(text string) core.Grade {
+				grade, err := core.ParseGrade(text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return grade
+			}
+			r := Record{Student: core.Student{Status: core.StatusInactive, Grade: parse(tt.grade), ExitReason: tt.reason}}
+			if tt.before != "" {
+				r.GradeBefore, r.GradeBeforeYear = parse(tt.before), 2027
+			}
+			due := exit
+			if tt.graduate {
+				due = exit.AddDate(0, 0, 60)
+			}
+			check := func(how string) {
+				t.Helper()
+				on := time.Date(due.Year(), due.Month(), due.Day(), 0, 0, 0, 0, settings.District.Timezone)
+				if got := Decide(r, settings, on.Add(-time.Second)); got.State != StateWaiting || !got.Due.Equal(due) {
+					t.Errorf("%s, a second before %s: %+v", how, due.Format(time.DateOnly), got)
+				}
+				if got := Decide(r, settings, on); got.State != StateOff || !got.Due.Equal(due) {
+					t.Errorf("%s, on %s: %+v", how, due.Format(time.DateOnly), got)
+				}
+			}
+			r.Student.ExitDate = &exit
+			check("with an exit date")
+			r.Student.ExitDate, r.InactiveSince = nil, time.Date(exit.Year(), exit.Month(), exit.Day(), 23, 0, 0, 0, settings.District.Timezone)
+			check("without one")
+		})
 	}
 }

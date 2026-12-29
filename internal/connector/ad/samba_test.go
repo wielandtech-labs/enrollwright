@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -186,6 +187,84 @@ func TestHalfMadeAccountIsFinished(t *testing.T) {
 		}
 		_ = student.Close()
 	}
+}
+
+func TestLink(t *testing.T) {
+	c, _ := openDomain(t)
+	// unlinked makes an account and takes its student number away.
+	unlinked := func(id string) core.Account {
+		t.Helper()
+		a := mustApply(t, c, newAccount(id, true))
+		err := c.call(t.Context(), func() error {
+			f, err := c.get(t.Context(), a.TargetID)
+			if err != nil {
+				return err
+			}
+			request := modify(f)
+			request.Replace(attrStudentNumber, nil)
+			request.Replace("employeeNumber", []string{id})
+			return c.conn.Modify(request)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a, err = c.Get(t.Context(), a.TargetID); err != nil || a.StudentNumber != "" {
+			t.Fatalf("%+v, %v", a, err)
+		}
+		return a
+	}
+	link := func(a core.Account, number string) core.Change {
+		return core.Change{
+			ID: "link-" + number, Kind: core.ChangeUpdate, StudentNumber: number, TargetID: a.TargetID, BaseVersion: a.Version,
+			After: map[string]string{core.KeyStudentNumber: number},
+		}
+	}
+
+	prefix := newPrefix()
+	before := unlinked(prefix + "a")
+	other := link(before, prefix+"a")
+	other.After = map[string]string{core.KeyEmail: "x@example.org"}
+	if _, err := c.Apply(t.Context(), other); !errors.Is(err, core.ErrRefused) {
+		t.Errorf("another change to an unlinked account: got %v, want ErrRefused", err)
+	}
+	stale := link(before, prefix+"a")
+	stale.BaseVersion = "older"
+	if _, err := c.Apply(t.Context(), stale); !errors.Is(err, core.ErrStaleVersion) {
+		t.Errorf("got %v, want ErrStaleVersion", err)
+	}
+	mustApply(t, c, link(before, prefix+"a"))
+	after := mustApply(t, c, link(before, prefix+"a")) // its answer was lost
+	if after.StudentNumber != prefix+"a" {
+		t.Errorf("the student number is %q", after.StudentNumber)
+	}
+	after.StudentNumber, after.Version = before.StudentNumber, before.Version
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("more than the student number changed: before %+v, after %+v", before, after)
+	}
+	if _, err := c.Apply(t.Context(), link(mustGet(t, c, before.TargetID), prefix+"z")); !errors.Is(err, core.ErrRefused) {
+		t.Errorf("another student's account: got %v, want ErrRefused", err)
+	}
+	if _, err := c.Apply(t.Context(), link(unlinked(prefix+"b"), prefix+"a")); !errors.Is(err, core.ErrRefused) {
+		t.Errorf("a second account for one student: got %v, want ErrRefused", err)
+	}
+
+	c.options.NumberFrom = "employeeNumber"
+	if _, err := c.List(t.Context()); err != nil || c.OtherNumbers()[before.TargetID] != prefix+"a" {
+		t.Errorf("employeeNumber was not read: %v", err)
+	}
+	c.options.NumberFrom = "extensionAttribute1" // this domain has no such attribute
+	if _, err := c.List(t.Context()); err != nil || len(c.OtherNumbers()) != 0 {
+		t.Errorf("got %v, %v", c.OtherNumbers(), err)
+	}
+}
+
+func mustGet(t *testing.T, c Connector, id string) core.Account {
+	t.Helper()
+	a, err := c.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func TestCreateRefusesADifferentAccount(t *testing.T) {

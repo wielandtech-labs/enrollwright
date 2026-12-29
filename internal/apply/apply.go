@@ -139,12 +139,17 @@ type run struct {
 	failedOUs map[config.Target][]string
 	failures  int // in a row
 
-	students map[string]core.Student         // with graduation years, by student number
-	existing map[config.Target]plan.Existing // of the targets with changes left
+	students map[string]core.Student // with graduation years, by student number
+	// schoolYear is the year that the last import's school year ends in, or zero.
+	schoolYear int
+	existing   map[config.Target]plan.Existing // of the targets with changes left
 	// By student number: who has an account in one of these targets, and who gets a
 	// new password for one.
 	hasAccount, resets map[string]bool
 	allListed          bool // existing has every target
+
+	disables map[account]bool // the accounts that the plan disables
+	ours     map[account]bool // those that are off because of Enrollwright
 }
 
 // check looks at the changes that are left, with the directory as it is now.
@@ -167,7 +172,6 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 	if len(left) == 0 && len(r.report.Off) > 0 {
 		return guard.Checked{}, ErrTargetsOff
 	}
-	left = r.withoutNewAccounts(left)
 	if left, err = r.withoutHeld(ctx, left); err != nil {
 		return guard.Checked{}, err
 	}
@@ -177,7 +181,7 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 		if _, ok := existing[step.Target]; ok {
 			continue
 		}
-		err := retryWithin(ctx, timeForReading, func(ctx context.Context) (err error) {
+		err := RetryReading(ctx, func(ctx context.Context) (err error) {
 			existing[step.Target], err = preview.ReadTarget(ctx, r.Connectors[step.Target])
 			return err
 		})
@@ -197,14 +201,19 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 		return guard.Checked{}, err
 	}
 	neverOn := map[account]bool{}
+	r.ours, r.disables = map[account]bool{}, map[account]bool{}
 	for _, a := range off {
 		for target, name := range r.report.Plan.TargetNames {
-			if a.Created && a.Connector == name {
-				neverOn[account{target, a.StudentNumber}] = true
+			if a.Connector == name {
+				id := account{target, a.StudentNumber}
+				neverOn[id], r.ours[id] = a.Created, true
 			}
 		}
 	}
 	for _, step := range r.report.Plan.Steps {
+		if step.Change.Kind == core.ChangeDisable {
+			r.disables[accountOf(step)] = true
+		}
 		// An account that was never on has no password that has to stop working.
 		if step.Change.Kind == core.ChangeSetPassword && !neverOn[accountOf(step)] {
 			r.resets[step.Change.StudentNumber] = true
@@ -218,8 +227,19 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 	if err != nil {
 		return guard.Checked{}, err
 	}
+	matches, err := preview.FindMatches(ctx, preview.MatchInput{
+		Settings: r.Settings, Students: &r.DB.View, Existing: existing, Names: r.report.Plan.TargetNames, SchoolYearEnd: r.schoolYear,
+	})
+	if err != nil {
+		return guard.Checked{}, err
+	}
+	scanned, err := preview.Scanned(ctx, &r.DB.View, r.report.Plan.TargetNames)
+	if err != nil {
+		return guard.Checked{}, err
+	}
 	checked, err := guard.Check(guard.Input{
 		Plan: plan.Plan{Steps: left}, Existing: existing, Students: numbers, Started: started,
+		Scanned: scanned, Undecided: matches.Undecided(),
 		ManagedOUs: r.Settings.Placement.ManagedOUs, MaxDisablePercent: r.Settings.Limits.MaxDisablePercent,
 	})
 	if err != nil {
@@ -270,6 +290,7 @@ func (r *run) readStudents(ctx context.Context) ([]string, error) {
 		}
 		year, _ = rules.SchoolYearEnd(imported.ImportedAt, r.Settings)
 	}
+	r.schoolYear = year
 	numbers := make([]string, len(students))
 	r.students = make(map[string]core.Student, len(students))
 	for i, s := range students {
@@ -320,25 +341,9 @@ func (r *run) withResult(step plan.Step) plan.Step {
 	return step
 }
 
-// withoutNewAccounts leaves out the students who would get an account in a real
-// directory. Nothing has looked for accounts that they already have there but that
-// aren't linked to them.
-func (r *run) withoutNewAccounts(steps []plan.Step) []plan.Step {
-	refused := map[account]bool{}
-	return slices.DeleteFunc(steps, func(step plan.Step) bool {
-		if _, isFile := r.Settings.FileTargets[step.Target]; !isFile && step.Change.Kind == core.ChangeCreate {
-			refused[accountOf(step)] = true
-		}
-		if !refused[accountOf(step)] {
-			return false
-		}
-		r.skip(step, "this version can't create accounts in a real directory", nil)
-		return true
-	})
-}
-
-// withoutHeld leaves out the disables of students who are on hold now. The hold can
-// be newer than the plan.
+// withoutHeld leaves out the disables of students who are on hold now, and what
+// goes with them: the account keeps its OU and groups too. The hold can be newer
+// than the plan. If the account was disabled already, the rest goes on.
 func (r *run) withoutHeld(ctx context.Context, steps []plan.Step) ([]plan.Step, error) {
 	holds, err := r.DB.Holds(ctx, lifecycle.Day(r.Now().In(r.Settings.District.Timezone)))
 	if err != nil {
@@ -348,9 +353,15 @@ func (r *run) withoutHeld(ctx context.Context, steps []plan.Step) ([]plan.Step, 
 	for _, h := range holds {
 		until[h.StudentNumber] = h.Until
 	}
+	disables := map[account]bool{}
+	for _, step := range steps {
+		if step.Change.Kind == core.ChangeDisable {
+			disables[accountOf(step)] = true
+		}
+	}
 	return slices.DeleteFunc(steps, func(step plan.Step) bool {
 		day, held := until[step.Change.StudentNumber]
-		if !held || step.Change.Kind != core.ChangeDisable {
+		if !held || !disables[accountOf(step)] {
 			return false
 		}
 		r.skip(step, "the student is on hold through "+day.Format(time.DateOnly), nil)
@@ -375,7 +386,10 @@ func (r *run) reportRefused(steps []plan.Step, checked guard.Checked) {
 		reason := "no account needs it any more, or it is outside placement.managed_ous"
 		if step.Change.Kind != core.ChangeCreateOU {
 			reason = "Enrollwright refuses to touch the account"
-			for _, item := range why[step.Change.StudentNumber] {
+			for _, item := range slices.Concat(why[""], why[step.Change.StudentNumber]) {
+				if item.Kind == guard.ReviewScanNeeded && step.Change.Kind != core.ChangeCreate {
+					continue
+				}
 				if strings.Contains(item.Detail, " in "+string(step.Target)+" ") {
 					reason = string(item.Kind) + ": " + item.Detail
 				}
@@ -414,6 +428,11 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 			r.skip(step, "", nil)
 			continue
 		}
+		if id := accountOf(step); r.disables[id] && !r.ours[id] && step.Change.Kind != core.ChangeDisable {
+			// It has to stay where they left it.
+			r.skip(step, "someone else turned the account off first", nil)
+			continue
+		}
 		if r.needsFailedOU(step) {
 			r.skip(step, "an OU that it needs could not be created", nil)
 			continue
@@ -440,6 +459,9 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 				return err
 			}
 			r.latest[accountOf(step)] = result
+			if step.Change.Kind == core.ChangeDisable {
+				r.ours[accountOf(step)] = turned != nil
+			}
 			r.report.Made++
 			r.failures = 0
 			continue
@@ -447,7 +469,7 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 			r.report.Stopped = "it was interrupted"
 			return nil
 		}
-		r.skip(step, reasonFor(err), err)
+		r.skip(step, ReasonFor(err), err)
 		if errors.Is(err, core.ErrNewPlan) {
 			r.report.Stopped = fmt.Sprintf("the plan no longer fits %s. Make a new plan", step.Target)
 			return nil
@@ -475,7 +497,7 @@ func (r *run) change(ctx context.Context, step plan.Step) (result core.Result, t
 			return core.Result{}, nil, err
 		}
 	}
-	err = retry(ctx, func(ctx context.Context) (err error) {
+	err = Retry(ctx, func(ctx context.Context) (err error) {
 		result, err = r.Log.Change(ctx, r.by, target, c)
 		return err
 	})
@@ -483,7 +505,7 @@ func (r *run) change(ctx context.Context, step plan.Step) (result core.Result, t
 		return core.Result{}, nil, err
 	}
 	if enabled, ok := c.After[core.KeyEnabled]; ok && ours {
-		turned = &store.Switch{Connector: target.Name(), StudentNumber: c.StudentNumber,
+		turned = &store.Switch{Connector: target.Name(), Target: string(step.Target), StudentNumber: c.StudentNumber,
 			On: enabled == strconv.FormatBool(true), Created: c.Kind == core.ChangeCreate}
 	}
 	return result, turned, nil
@@ -493,7 +515,7 @@ func (r *run) change(ctx context.Context, step plan.Step) (result core.Result, t
 // If a person got there first, it must never be turned on again for them.
 func (r *run) disableIsOurs(ctx context.Context, step plan.Step) (bool, error) {
 	var now core.Account
-	err := retry(ctx, func(ctx context.Context) (err error) {
+	err := Retry(ctx, func(ctx context.Context) (err error) {
 		now, err = r.Connectors[step.Target].Get(ctx, step.Change.TargetID)
 		return err
 	})
@@ -523,9 +545,9 @@ func within(target config.Target, path, ou string) bool {
 	})
 }
 
-// reasonFor says why a change failed in words of our own, because a directory's
+// ReasonFor says why a change failed in words of our own, because a directory's
 // message can contain a student's name.
-func reasonFor(err error) string {
+func ReasonFor(err error) string {
 	_, again := temporary(err)
 	switch {
 	case errors.Is(err, core.ErrStaleVersion):

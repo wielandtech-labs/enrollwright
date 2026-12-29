@@ -44,6 +44,10 @@ type Settings struct {
 	// Nil if the settings don't say how to reach it. Leaving it out of the JSON
 	// then keeps the hash of such settings as it was.
 	ActiveDirectory *ActiveDirectory `json:",omitempty"`
+
+	// NumberFields says where a target already has the student number, apart from
+	// the place where Enrollwright keeps it. It is nil if the settings don't say.
+	NumberFields map[Target]NumberField `json:",omitempty"`
 }
 
 // Google says which Google Workspace a district has.
@@ -275,6 +279,19 @@ type Lifecycle struct {
 	GraduateDisableAfter         Days
 	MissingImportsBeforeInactive int // at least 1
 	CreatePreEnrolled            bool
+	// GraduatesFrom is the first day on which a student in grade 12 who leaves
+	// counts as a graduate, even if the SIS doesn't say so. The last one is
+	// Rollover.Closes.
+	GraduatesFrom MonthDay
+	// HoldingOU is where disabled accounts go, from the top down. It is inside a
+	// managed OU. If it is empty, they stay where they are.
+	HoldingOU []string
+}
+
+// IsGraduation reports whether a day is one on which a whole class may leave.
+func (s *Settings) IsGraduation(t time.Time) bool {
+	day := MonthDay{t.Month(), t.Day()}
+	return !day.Before(s.Lifecycle.GraduatesFrom) && !s.Rollover.Closes.Before(day)
 }
 
 // Days is a number of calendar days in the district's time zone. It is not a
@@ -356,7 +373,7 @@ func defaults() Settings {
 		Source:    Source{SettleFor: time.Minute},
 		Username:  Username{OnCollision: CollisionAppendNumber, OnNameChange: NameChangeKeep},
 		Password:  Password{Initial: PasswordPassphrase, MinLength: MinPasswordLength, ForceChangeFromGrade: grade3},
-		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3},
+		Lifecycle: Lifecycle{InactiveDisableAfter: 0, GraduateDisableAfter: 60, MissingImportsBeforeInactive: 3, GraduatesFrom: MonthDay{time.May, 1}},
 		Rollover:  Rollover{Opens: MonthDay{time.July, 1}, Closes: MonthDay{time.August, 31}, ReadyPercent: 80, ReadyImports: 2},
 		Limits:    Limits{MaxDisablePercent: 2, MaxImportDropPercent: 5, StopAfterFailures: 20},
 	}

@@ -17,6 +17,7 @@ import (
 // plan runs a plan command, and checks that the directory stays as it was.
 func (d *district) plan(wantCode int, args ...string) {
 	d.t.Helper()
+	d.scanned(args)
 	before := readFile(d.t, d.directory)
 	var stdout, stderr bytes.Buffer
 	args = append(args, "--config", d.settings, "--db", d.db, "--secrets", filepath.Join(d.folder, "secrets"))

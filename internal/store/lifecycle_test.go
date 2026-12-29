@@ -5,6 +5,7 @@ package store
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,4 +119,56 @@ func TestPendingDisables(t *testing.T) {
 	if got, err := s.PendingDisables(t.Context()); err != nil || !reflect.DeepEqual(got, second) {
 		t.Errorf("got %+v, %v, want %+v", got, err, second)
 	}
+}
+
+func TestKnownAccounts(t *testing.T) {
+	s, _ := newStore(t)
+	account := func(number, id string, enabled bool) SeenAccount {
+		return SeenAccount{KnownAccount{Connector: "google (file)", Target: "google", StudentNumber: number, TargetID: id}, enabled, 0}
+	}
+	save := func(now time.Time, accounts ...SeenAccount) {
+		t.Helper()
+		if err := s.SaveSeen(t.Context(), accounts, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(ids ...string) {
+		t.Helper()
+		known, err := s.KnownAccounts(t.Context())
+		var got []string
+		for _, a := range known {
+			got = append(got, a.StudentNumber+" "+a.TargetID)
+		}
+		if err != nil || !slices.Equal(got, ids) {
+			t.Errorf("got %q, %v, want %q", got, err, ids)
+		}
+	}
+	save(testTime, account("1", "a", true), account("2", "b", true))
+	save(testTime, account("2", "c", true)) // 1 is gone, and 2 has another account
+	want("1 a", "2 c")
+	if err := s.ForgetAccount(t.Context(), "google", "1"); err != nil {
+		t.Error(err)
+	}
+	want("2 c")
+	for _, target := range []string{"google", "entra"} {
+		if err := s.ForgetAccount(t.Context(), target, map[string]string{"google": "1", "entra": "2"}[target]); !errors.Is(err, ErrNotKnown) {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+
+	// A directory can show an old state for a while after Enrollwright's change.
+	mustExec(t, s.db, "PRAGMA foreign_keys = OFF") // there is no plan
+	mustExec(t, s.db, "INSERT INTO turned_off (connector, target_id, student_number, plan_id, at, created) VALUES ('google (file)', 'c', '2', 1, ?, 0)", formatTime(testTime))
+	off := func(want int) {
+		t.Helper()
+		if got, err := s.TurnedOff(t.Context()); err != nil || len(got) != want {
+			t.Errorf("turned off: %+v, %v, want %d", got, err, want)
+		}
+	}
+	save(testTime.Add(time.Minute), account("2", "c", true))
+	off(1)
+	save(testTime.Add(48*time.Hour), account("2", "c", false))
+	off(1)
+	save(testTime.Add(48*time.Hour), account("2", "c", true))
+	off(0)
 }

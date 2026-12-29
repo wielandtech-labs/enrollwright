@@ -66,6 +66,8 @@ type Options struct {
 	GroupDomain string
 	Key         core.Secret // the JSON key file of a service account
 	ManagedOUs  [][]string  // only Check uses these
+	// EmployeeID says that OtherNumbers returns the Employee ID of each account.
+	EmployeeID bool
 }
 
 // Reader reads accounts, OUs and groups. The scopes it signs in with can't write.
@@ -73,6 +75,9 @@ type Reader struct {
 	options  Options
 	service  *admin.Service
 	requests *rate.Limiter
+
+	numbersMu sync.Mutex
+	numbers   map[string]string // the Employee IDs that the last List found
 }
 
 // Directory reads and changes Google Workspace.
@@ -190,6 +195,7 @@ func (r *Reader) List(ctx context.Context) ([]core.Account, error) {
 		return nil, err
 	}
 	accounts := make([]core.Account, 0, len(users))
+	numbers := map[string]string{}
 	seen := map[string]bool{}
 	for _, u := range users {
 		if seen[u.Id] { // an account that moved to a later page meanwhile
@@ -201,8 +207,28 @@ func (r *Reader) List(ctx context.Context) ([]core.Account, error) {
 			return nil, err
 		}
 		accounts = append(accounts, acct)
+		if r.options.EmployeeID {
+			number, err := employeeID(u)
+			if err != nil {
+				return nil, err
+			}
+			if number != "" {
+				numbers[u.Id] = number
+			}
+		}
 	}
+	r.numbersMu.Lock()
+	r.numbers = numbers
+	r.numbersMu.Unlock()
 	return accounts, nil
+}
+
+// OtherNumbers returns the Employee ID of each account of the last List that has
+// one, by target ID. It is empty without Options.EmployeeID.
+func (r *Reader) OtherNumbers() map[string]string {
+	r.numbersMu.Lock()
+	defer r.numbersMu.Unlock()
+	return maps.Clone(r.numbers)
 }
 
 // Get returns one account.

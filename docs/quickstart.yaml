@@ -21,5 +21,7 @@ placement:
   mode: grade
   ou: '/Students/{{ .School }}/Grade {{ .Grade }}'
   managed_ous: ['/Students']
+lifecycle:
+  holding_ou: '/Students/Disabled'   # where accounts go when they are disabled
 groups:
   - name: 'students-{{ .School }}'

@@ -406,6 +406,23 @@ func TestDisable(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 
+	in.Settings.Lifecycle.HoldingOU = []string{"Students", "Disabled"}
+	in.Settings.Targets = []config.Target{config.TargetAD, config.TargetEntra, config.TargetGoogle}
+	in.Settings.Entra = &config.Entra{PlacementGroups: []config.PlacementGroup{{OU: []string{"Students", "Disabled"}, Group: "off"}}}
+	in.Accounts[config.TargetAD] = []core.Account{{StudentNumber: "1", Username: "a", Placement: "OU=Old"}}
+	in.Accounts[config.TargetEntra] = []core.Account{{StudentNumber: "1", Username: "a", Placement: "/Old"}}
+	var placements []string
+	for _, a := range mustAccounts(t, in).Accounts {
+		placements = append(placements, a.Placement)
+	}
+	if !slices.Equal(placements, []string{"OU=Disabled,OU=Students", "/Students/Disabled", "/Students/Disabled"}) {
+		t.Errorf("with a holding OU: %q", placements)
+	}
+	in.Settings.Entra.PlacementGroups = nil // so the OU has no group that stands for it
+	if got := mustAccounts(t, in).Accounts[1].Placement; got != "/Students" {
+		t.Errorf("without a group in Entra: %q", got)
+	}
+
 	for _, disable := range [][]string{{""}, {"1", "1"}, {"3"}} {
 		in.Disable = disable
 		in.Enable = []core.Student{pupil("3", "Mei", "Li")}
@@ -637,9 +654,42 @@ func TestHold(t *testing.T) {
 		t.Errorf("the account that exists: %+v", kept)
 	}
 
+	// An account that is turned on again has values from when the student left.
+	in.TurnOn = map[config.Target][]string{config.TargetGoogle: {"1"}}
+	in.Accounts[config.TargetGoogle][0].Enabled = false
+	back := mustAccounts(t, in).Accounts[1]
+	if back.Placement == google.Placement || !slices.Equal(back.Groups, created.Groups) || back.Fields["department"] != created.Fields["department"] {
+		t.Errorf("the account that is turned on: %+v", back)
+	}
+
 	// Names that no template gives any more could be last year's, so they are kept.
 	names, err := HeldGroups(settings, []core.Student{s}, nil, in.Today, 2027, []string{"students-old", "homeroom-7", "Students-" + s.School})
 	if err != nil || !slices.Equal(names, []string{"students-old", "Students-" + s.School}) {
 		t.Errorf("held groups %q, %v", names, err)
 	}
+}
+
+// An account that is gone isn't replaced, and the others go on as usual.
+func TestGone(t *testing.T) {
+	in := accountInput(district(t, "grade", gradeOU, "active_directory, google", ""), pupil("1", "Alex", "Smith"), pupil("2", "Mei", "Li"))
+	in.SavedUsernames = []Username{{StudentNumber: "1", Username: "30asmith"}}
+	in.Accounts[config.TargetAD] = []core.Account{{TargetID: "a", StudentNumber: "1", Username: "30asmith", Email: "30asmith@students.example.org", Enabled: true}}
+	in.Gone = map[config.Target]map[string]string{config.TargetGoogle: {"1": "g"}}
+	want := []string{
+		"1 active_directory 30asmith@students.example.org",
+		"2 active_directory 30mli@students.example.org", "2 google 30mli@students.example.org",
+	}
+	got := mustAccounts(t, in)
+	expect(t, got, want, []string{"1:account_deleted"})
+	if !strings.Contains(got.Review[0].Detail, "is gone") {
+		t.Errorf("detail %q", got.Review[0].Detail)
+	}
+	in.Accounts[config.TargetGoogle] = []core.Account{{TargetID: "g", Username: "someone"}}
+	if got = mustAccounts(t, in); !strings.Contains(got.Review[0].Detail, "no longer has this student number") {
+		t.Errorf("detail %q", got.Review[0].Detail)
+	}
+
+	// With no account left anywhere, the student waits.
+	in.Accounts = map[config.Target][]core.Account{config.TargetAD: {}, config.TargetGoogle: {}}
+	expect(t, mustAccounts(t, in), want[1:], []string{"1:account_deleted"})
 }

@@ -13,6 +13,14 @@ import (
 const usage = `Usage: enrollwright <command>
 
 Commands:
+  account allow-new STUDENT_NUMBER --target NAME --reason TEXT --config PATH
+                               Let a student get a new account after theirs was
+                               deleted by hand
+  adopt scan --out FILE --config PATH
+                               Look for accounts that students already have, and
+                               write the matches to a file for you to decide
+  adopt apply FILE --config PATH
+                               Link the accounts that you accepted in that file
   apply PLAN_ID --config PATH  Carry out a saved plan, or go on with one that was
                                cut off
   audit search                 Show who changed an account, when and why
@@ -72,6 +80,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	if len(args) > 0 && args[0] == "account" {
+		return runAccount(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "adopt" {
+		return runAdopt(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "apply" {
 		return runApply(args[1:], stdout, stderr)

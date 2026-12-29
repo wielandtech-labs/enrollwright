@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,27 @@ type district struct {
 	export, directory    string
 	stdout, stderr       string
 	schoolYear           string
+	unscanned            bool // no scan for existing accounts has finished
+}
+
+// scanned acts as if a scan had finished before the first plan.
+func (d *district) scanned(args []string) {
+	d.t.Helper()
+	if d.unscanned || !slices.Contains(args, "--create-db") {
+		return
+	}
+	db, err := store.Open(d.t.Context(), d.db)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	err = db.SaveAdoptScan(d.t.Context(), func(int64) (store.AdoptScan, error) {
+		return store.AdoptScan{Person: "tester", FinishedAt: time.Now(), Targets: map[string]string{
+			"active_directory (file)": "active_directory", "google (file)": "google",
+		}}, nil
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		d.t.Fatal(err)
+	}
 }
 
 // newDistrict uses the settings of docs/quickstart.yaml, which are those in
@@ -77,6 +99,7 @@ func (d *district) receive(name string) {
 // preview checks the exit code, and that the directory stays as it was.
 func (d *district) preview(wantCode int, args ...string) {
 	d.t.Helper()
+	d.scanned(args)
 	before := readFile(d.t, d.directory)
 	var stdout, stderr bytes.Buffer
 	args = append([]string{"--config", d.settings, "--db", d.db, "--school-year", d.schoolYear}, args...)
@@ -210,8 +233,10 @@ func TestPreviewSampleDistrict(t *testing.T) {
 		p = d.latest()
 		wantStudents(t, "transfer creates", who(p, core.ChangeCreate), "001009")
 		wantStudents(t, "transfer disables", who(p, core.ChangeDisable), "001012")
-		if steps := len(p.Checked.Steps()); steps != 3 { // one of them puts Riley in a group
-			t.Errorf("%d changes after the transfers, want 3", steps)
+		// Riley is created and put in a group. The other account is disabled, taken out
+		// of its group and moved.
+		if steps := len(p.Checked.Steps()); steps != 5 {
+			t.Errorf("%d changes after the transfers, want 5", steps)
 		}
 		d.apply(p)
 
@@ -249,8 +274,8 @@ func TestPreviewExistingDirectory(t *testing.T) {
 		d.preview(10, "--create-db", "--details")
 		d.wantOutput("account_may_exist", "unlinked_accounts")
 		p := d.latest()
-		if created := who(p, core.ChangeCreate); len(created) != 9 || slices.Contains(created, "001012") {
-			t.Errorf("creates for %q, but Ivy Dunn already has an account", created)
+		if created := who(p, core.ChangeCreate); len(created) != 8 || slices.Contains(created, "001012") || slices.Contains(created, "001003") {
+			t.Errorf("creates for %q, but Ivy Dunn already has an account, and José may have one", created)
 		}
 		for _, step := range p.Checked.Steps() {
 			if step.Change.TargetID != "" && step.Change.TargetID != "g-1" {
@@ -303,6 +328,9 @@ func TestPreviewOutput(t *testing.T) {
 		d := newDistrict(t, "google.csv")
 		sleepUntil(2027, time.March, 1)
 		d.receive("01-spring.csv")
+		// Otherwise José waits for a person to look at the account.
+		rows := strings.Split(readFile(t, d.directory), "\n")
+		write(t, d.directory, strings.Join(slices.DeleteFunc(rows, func(row string) bool { return strings.Contains(row, "31jobriennune") }), "\n"))
 		names := []string{"Alex", "Smith", "Dunn", "asmith", "@students", "José", "Núñez", "obrien"}
 		check := func(what, text string, wantNames bool) {
 			t.Helper()
@@ -326,9 +354,9 @@ func TestPreviewOutput(t *testing.T) {
 		}
 		d.preview(10, "--format", "csv", "--out", csvFile)
 		check("csv", readFile(t, csvFile), false)
-		rows, err := csv.NewReader(strings.NewReader(readFile(t, csvFile))).ReadAll()
-		if err != nil || len(rows) != 1+len(report.Changes)+len(report.Review) {
-			t.Errorf("the CSV file has %d rows (%v)", len(rows), err)
+		lines, err := csv.NewReader(strings.NewReader(readFile(t, csvFile))).ReadAll()
+		if err != nil || len(lines) != 1+len(report.Changes)+len(report.Review) {
+			t.Errorf("the CSV file has %d rows (%v)", len(lines), err)
 		}
 
 		d.preview(2, "--format", "csv", "--out", csvFile)

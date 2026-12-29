@@ -11,7 +11,7 @@ Import these three in order.
 | File | What happens | Expected result |
 | --- | --- | --- |
 | `powerschool/01-spring.csv` | First import, school year ending 2027 | 10 active students. Riley Stone (`001009`) is inactive and gets no account. Theo Marsh (`001011`) is pre-registered and gets no account yet, because `lifecycle.create_pre_enrolled` is off |
-| `powerschool/02-transfers.csv` | Riley returns; Ivy Dunn (`001012`) transfers out | Riley's account is created. Ivy's is disabled |
+| `powerschool/02-transfers.csv` | Riley returns; Ivy Dunn (`001012`) transfers out | Riley's account is created. Ivy's is disabled, leaves its group and moves to `/Students/Disabled` |
 | `powerschool/03-after-rollover.csv` | School year ending 2028 | Theo and a third Alex Smith (`001013`) get accounts. Sam Carter and Dana Fox graduated June 4, so their accounts are due to be disabled August 3. Nora Beck (`001010`) is retained in grade 3 and does not move |
 
 Two files must be rejected if imported after `01-spring.csv`, leaving the earlier data in place.
@@ -23,7 +23,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 
 ### After each run
 
-`expected/` holds the directories after each of the three is applied, starting from `directory/empty.csv`, and once more on August 3, when the graduates' accounts are turned off. `google-1-spring.csv` is Google after the first export, and so on. A test compares them. Every password hash has its own salt, so these files have `HASH` in its place. The third is as it is once the [year rollover](../docs/SPEC.md#year-rollover) is done. Until then, the accounts that exist keep their OU and groups.
+`expected/` holds the directories after each of the three is applied, starting from `directory/empty.csv`, and once more on August 3, when the graduates' accounts are turned off and moved to `/Students/Disabled` too. `google-1-spring.csv` is Google after the first export, and so on. A test compares them. Every password hash has its own salt, so these files have `HASH` in its place. The third is as it is once the [year rollover](../docs/SPEC.md#year-rollover) is done. Until then, the accounts that exist keep their OU and groups.
 
 ## Usernames worth checking
 
@@ -41,7 +41,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 | Account | Expected result of an adoption scan |
 | --- | --- |
 | `29idunn` | Already linked to Ivy Dunn |
-| `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email |
+| `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email. José gets no other account until a person decides |
 | `itadmin` | Never touched, because it is an admin outside the student OUs |
 
 `directory/empty.csv` has the same header and no accounts, to test a district that starts from nothing.

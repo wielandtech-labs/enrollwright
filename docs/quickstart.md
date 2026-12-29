@@ -1,6 +1,6 @@
 # Quickstart
 
-Make up a district, then preview the accounts it would get and create them. You need no real student data, and no AD, Entra or Google account: a CSV file stands in for Google.
+Make up a district, look for accounts that exist already, then preview the new accounts and create them. You need no real student data, and no AD, Entra or Google account: a CSV file stands in for Google.
 
 Run every command from the repository’s folder. They are the same in a Linux terminal and in Windows PowerShell.
 
@@ -27,17 +27,26 @@ cp testdata/directory/empty.csv demo/google.csv
 
 Open `demo/settings.yaml` to see the rules for usernames, OUs and groups. [Account rules](SPEC.md#account-rules) describes every setting.
 
-## 3. Preview
+## 3. Import, and look for accounts
 
 ```sh
-./bin/enrollwright preview --config demo/settings.yaml --db demo/enrollwright.db --school-year 2027 --create-db
+./bin/enrollwright import --config demo/settings.yaml --db demo/enrollwright.db --create-db
+./bin/enrollwright adopt scan --out demo/existing.csv --config demo/settings.yaml --db demo/enrollwright.db --secrets demo/secrets --school-year 2027
 ```
 
-Enrollwright waits ten seconds to be sure that the export is complete. Then it imports the students and prints a summary like this:
+The import waits ten seconds to be sure that the export is complete. `--create-db` is only for the first time.
+
+A real district already has accounts, and nobody should get a second one. So no account is created before [a scan](SPEC.md#adopting-existing-accounts) has looked for them. This directory is empty, so the scan finds nothing and `demo/existing.csv` has only a header. `--school-year 2027` is there because the made-up students are always in the school year that ends in 2027.
+
+## 4. Preview
+
+```sh
+./bin/enrollwright preview --config demo/settings.yaml --db demo/enrollwright.db --school-year 2027
+```
+
+There is no newer export, so the preview uses the students from before. It ends like this:
 
 ```text
-Imported students.csv: 200 students, 188 active.
-
 Changes by target and school:
 TARGET         SCHOOL  CREATE  ADD_GROUP
 google (file)  100     44      44
@@ -54,11 +63,8 @@ Over a limit: google: 188 accounts to create, which is over the limit of 10% of 
 - Every active student would get an account and be added to their school’s group.
 - So many new accounts at once are over a [limit](SPEC.md#limits-on-every-run), so a real run would wait for a person. The exit code, 11, says the same.
 - `demo/google.csv` is still empty. A preview changes no account.
-- `--create-db` is only for the first time. `--school-year 2027` is there because the made-up students are always in the school year that ends in 2027.
 
-## 4. Look closer
-
-The export was moved to `demo/archive`, so these commands use the students that were imported before.
+## 5. Look closer
 
 List every change:
 
@@ -76,7 +82,7 @@ A spreadsheet can drop the zeros at the start of a student number, so import tha
 
 [Preview command](SPEC.md#preview-command) explains the options and exit codes.
 
-## 5. Apply a plan
+## 6. Apply a plan
 
 A plan saves the changes, so that what you approve is what gets applied. This makes one with [`plan create`](SPEC.md#saved-plans). It saves the usernames for good, so be sure of the preview first. It also refuses a school year that doesn’t fit today’s date. If it does, leave this step out.
 
@@ -89,7 +95,7 @@ A plan saves the changes, so that what you approve is what gets applied. This ma
 
 `demo/google.csv` now has the accounts. Every target is turned off until someone runs `target enable`. [Applying a plan](SPEC.md#applying-a-plan) says what happens when something goes wrong.
 
-## 6. Try a broken export
+## 7. Try a broken export
 
 Now half of the students are missing from the next export. Enrollwright rejects it, with exit code 2, and keeps the students it had.
 
