@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -269,10 +271,26 @@ func (d *bigDistrict) wantRolledOver(repeats int) {
 	}
 }
 
+// districtSize is 1,000 students, unless ENROLLWRIGHT_TEST_STUDENTS says otherwise.
+// "make test" also runs TestRolloverResumes with 10,000. Those take minutes with the
+// race detector, or on a disk that is slow to confirm each write.
+func districtSize(t *testing.T) int {
+	t.Helper()
+	text := os.Getenv("ENROLLWRIGHT_TEST_STUDENTS")
+	if text == "" {
+		return 1_000
+	}
+	size, err := strconv.Atoi(text)
+	if err != nil || size < 100 {
+		t.Fatalf("ENROLLWRIGHT_TEST_STUDENTS is %q, want a number from 100", text)
+	}
+	return size
+}
+
 // A run that is cut off halfway goes on where it stopped, with the same plan.
 func TestRolloverResumes(t *testing.T) {
 	t.Parallel()
-	d := newBigDistrict(t, districtSize)
+	d := newBigDistrict(t, districtSize(t))
 	p := d.preview("9,10,11,12")
 	if limits := p.Limits; len(limits) != 0 {
 		t.Errorf("moves count toward a limit: %+v", limits)

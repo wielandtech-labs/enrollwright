@@ -46,9 +46,11 @@ vet:
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
-# The race detector needs a C compiler. The program itself never does.
+# The race detector needs a C compiler. The program itself never does. It is too slow
+# for a rollover of a whole district, so that test runs without it.
 test:
 	CGO_ENABLED=1 go test -race ./...
+	ENROLLWRIGHT_TEST_STUDENTS=10000 go test -run '^TestRolloverResumes$$' ./internal/apply
 
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
