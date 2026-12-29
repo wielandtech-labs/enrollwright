@@ -49,8 +49,8 @@ func Parse(name string, data []byte) (*Settings, error) {
 // the table in docs/SPEC.md.
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
-		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard")
+		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -61,6 +61,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	optional(root, "allow_ad_and_entra", "true or false", &out.AllowADAndEntra, parseBool)
 	c.targets(root, out)
 	c.fileTargets(root, out)
+	c.activeDirectory(root, out)
 
 	username := root.section("username", "templates", "on_collision", "on_name_change")
 	const templates = "a list of one or more templates"
@@ -76,7 +77,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	required(root, "email", "a template, such as '{{ .Username }}@students.example.org'", &out.Email, parseText)
 	root.template("email", out.Email, tmpl.Scope{Username: true, Extra: extra})
 
-	password := root.section("password", "initial", "force_change_from_grade")
+	password := root.section("password", "initial", "min_length", "force_change_from_grade")
 	optional(password, "initial",
 		"passphrase, or a template containing {{ }}. One fixed password for every student is not allowed. "+
 			"For a connector's password, "+secretsHint,
@@ -84,7 +85,8 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	if out.Password.Initial != PasswordPassphrase {
 		password.template("initial", out.Password.Initial, tmpl.Scope{Username: true, Extra: extra, Password: true})
 	}
-	optional(password, "force_change_from_grade", "PK, K or 1 to 12", &out.Password.ForceChangeFromGrade, parseGrade)
+	optional(password, "min_length", "a whole number from 8 to 100", &out.Password.MinLength, parsePasswordLength)
+	optional(password, "force_change_from_grade", "PK, K, 1 to 12, or never", &out.Password.ForceChangeFromGrade, parseGradeOrNever)
 
 	placement := root.section("placement", "mode", "ou", "managed_ous")
 	required(placement, "mode", "grade or cohort", &out.Placement.Mode, oneOf(PlacementGrade, PlacementCohort))
@@ -148,6 +150,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 		})
 
 	c.dashboard(root, out)
+	c.google(root, out)
 }
 
 // template reports every mistake in a template that has been read. An empty one
@@ -270,6 +273,31 @@ func (c *checker) fileTargets(root *section, out *Settings) {
 	}
 }
 
+var customerIDPattern = regexp.MustCompile(`^C[0-9A-Za-z]{3,40}$`)
+
+func (c *checker) google(root *section, out *Settings) {
+	s := root.section("google", "customer_id", "group_domain")
+	pattern := func(p *regexp.Regexp) func(string) (string, bool) {
+		return func(text string) (string, bool) { return text, p.MatchString(text) }
+	}
+	const (
+		id     = "the customer ID, such as C01abc234, from Account > Account settings in the Google Admin console"
+		domain = "the domain of the groups' addresses in lower case, such as students.example.org"
+	)
+	_, isFile := out.FileTargets[TargetGoogle]
+	isReal := !isFile && slices.Contains(out.Targets, TargetGoogle)
+	if isReal {
+		required(s, "customer_id", id, &out.Google.CustomerID, pattern(customerIDPattern))
+	} else {
+		optional(s, "customer_id", id, &out.Google.CustomerID, pattern(customerIDPattern))
+	}
+	if isReal && len(out.Groups) > 0 {
+		required(s, "group_domain", domain, &out.Google.GroupDomain, pattern(domainPattern))
+	} else {
+		optional(s, "group_domain", domain, &out.Google.GroupDomain, pattern(domainPattern))
+	}
+}
+
 func (c *checker) rollover(root *section, out *Settings) {
 	const date = "a date as MM-DD, such as '07-01', but not 02-29"
 	s := root.section("rollover", "opens", "closes", "reset_passwords", "ready_percent", "ready_imports")
@@ -341,6 +369,18 @@ func parseTimezone(s string) (*time.Location, bool) {
 func parseGrade(s string) (core.Grade, bool) {
 	grade, err := core.ParseGrade(s)
 	return grade, err == nil
+}
+
+func parseGradeOrNever(s string) (core.Grade, bool) {
+	if s == "never" {
+		return core.Grade{}, true
+	}
+	return parseGrade(s)
+}
+
+func parsePasswordLength(s string) (int, bool) {
+	n, ok := parseCount(s)
+	return n, ok && n >= MinPasswordLength && n <= MaxPasswordLength
 }
 
 var templateAction = regexp.MustCompile(`(?s)\{\{.+\}\}`)

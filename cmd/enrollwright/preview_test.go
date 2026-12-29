@@ -386,7 +386,13 @@ func TestPreviewErrors(t *testing.T) {
 		says("unknown key")
 		write(t, d.settings, strings.Replace(good, "targets: [google]", "targets: [google, active_directory]", 1))
 		d.preview(2)
-		says("can't connect to real directories")
+		says("the settings need an active_directory section")
+		write(t, d.settings, strings.Replace(good, "targets: [google]", "targets: [google, active_directory]\nactive_directory: {domain: ad.example.test, user: e@ad.example.test}", 1))
+		d.preview(1)
+		says("connecting to Active Directory needs the password of its service account: secret not found")
+		write(t, d.settings, strings.Replace(good, "targets: [google]", "targets: [google, entra]", 1))
+		d.preview(2)
+		says("can't connect to a real directory of this kind")
 		write(t, d.settings, good)
 		accounts := readFile(t, d.directory)
 		write(t, d.directory, "not,a,directory\n")
@@ -457,7 +463,7 @@ func TestReadersCannotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readers, err := openReaders(settings)
+	readers, err := openReaders(settings, "")
 	if err != nil {
 		t.Fatal(err)
 	}

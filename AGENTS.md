@@ -51,6 +51,7 @@ internal/guard/          limits and refusals
 internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans
 internal/audit/          append-only log
+internal/passwords/      first passwords, their word lists and the printed sheet
 internal/connector/      ad, entra, google, file, contracttest
 internal/web/            dashboard
 internal/devdata/        made-up students, exports and school years

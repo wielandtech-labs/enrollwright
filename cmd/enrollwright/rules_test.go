@@ -16,12 +16,13 @@ import (
 const rulesSettings = `district: {timezone: America/Detroit}
 source: {type: oneroster-csv, path: in, after_import: delete, student_key: identifier}
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username:
   templates:
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Middle | initial }}{{ .Last | slug | max 10 }}'
 email: '{{ .Username }}@students.example.org'
-password: {initial: 'Hunter{{ .StudentNumber }}'}
+password: {initial: 'Hunter-{{ .StudentNumber }}'}
 placement: {mode: grade, ou: '/Students/{{ .School }}/Grade {{ .Grade }}', managed_ous: [/Students]}
 groups: [{name: 'students-{{ .School }}'}]
 `

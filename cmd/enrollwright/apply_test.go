@@ -5,11 +5,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/secrets"
+	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
 func (d *district) command(run func(context.Context, []string, *bytes.Buffer, *bytes.Buffer) int, wantCode int, args ...string) {
@@ -56,12 +63,15 @@ func (d *district) addAD() string {
 	return path
 }
 
+// passwordHashes finds what the file connector saves. Every hash has its own salt.
+var passwordHashes = regexp.MustCompile(`pbkdf2-sha256\$[^,\n]+`)
+
 // wantFile compares a CSV file with one in testdata/expected.
 func wantFile(t *testing.T, path, expected string) {
 	t.Helper()
 	lines := func(path string) string { return strings.ReplaceAll(readFile(t, path), "\r\n", "\n") }
 	want := lines(filepath.Join(sampleData, "expected", expected))
-	if got := lines(path); got != want {
+	if got := passwordHashes.ReplaceAllString(lines(path), "HASH"); got != want {
 		t.Errorf("%s: got\n%s\nwant\n%s", expected, got, want)
 	}
 }
@@ -236,10 +246,80 @@ func TestTargetCommands(t *testing.T) {
 				return applyCommand(ctx, args, stdout, stderr)
 			}, 2, append(args, "--show-names")...)
 		}
-		// A real directory can't be reached yet.
-		text := strings.ReplaceAll(readFile(t, d.settings), "\r\n", "\n")
-		write(t, d.settings, strings.Replace(text, "file_targets:\n  google:", "#", 1))
-		d.target(2, "enable", "google")
-		d.applyPlan(2, "1")
 	})
+}
+
+// A real Google Workspace is another target than the CSV file that stood in for
+// it. None of this sends anything.
+func TestRealGoogleTarget(t *testing.T) {
+	d := newDistrict(t, "google.csv")
+	text := strings.ReplaceAll(readFile(t, d.settings), "\r\n", "\n")
+	db, err := store.Open(t.Context(), d.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d.target(0, "enable", "google")
+	d.target(0, "check", "google")
+	d.wantOutput("is a CSV file")
+
+	real := strings.Replace(text, "file_targets:\n  google:", "#", 1)
+	if real == text {
+		t.Fatal("the settings have no file target")
+	}
+	write(t, d.settings, real)
+	d.target(2, "list")
+	if !strings.Contains(d.stderr, "google.customer_id") || !strings.Contains(d.stderr, "google.group_domain") {
+		t.Errorf("settings without the section: %s", d.stderr)
+	}
+	write(t, d.settings, real+"\ngoogle:\n  customer_id: C0test\n  group_domain: students.example.org\n")
+	for _, command := range []string{"check", "enable"} {
+		d.target(1, command, "google")
+		if !strings.Contains(d.stderr, "google-service-account") {
+			t.Errorf("%s without a key: %s", command, d.stderr)
+		}
+	}
+
+	key, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "a@example.iam.gserviceaccount.com", "private_key": "made up",
+		"token_uri": "https://oauth2.googleapis.com/token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Set(googleKeyName, core.NewSecret(string(key))); err != nil {
+		t.Fatal(err)
+	}
+	d.target(0, "list")
+	d.wantOutput("google (C0test)", "off") // only the file was turned on
+	d.target(0, "enable", "google")
+	d.target(0, "list")
+	d.wantOutput("google (C0test)", "on")
+	write(t, d.settings, strings.Replace(readFile(t, d.settings), "C0test", "C0real", 1))
+	d.target(0, "list")
+	d.wantOutput("google (C0real)", "off")
+}
+
+func TestPrintChecks(t *testing.T) {
+	for _, tc := range []struct {
+		state connector.CheckState
+		ok    bool
+		want  string
+	}{
+		{connector.CheckOK, true, "nothing is missing"},
+		{connector.CheckMissing, false, "1 missing"},
+		{connector.CheckUnconfirmed, true, "1 could not be confirmed"},
+	} {
+		var out bytes.Buffer
+		ok, err := printChecks("google (C0test)", []connector.Check{{Permission: "Users > Read", State: tc.state, Detail: "why"}}, &out)
+		if err != nil || ok != tc.ok || !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), "Users > Read") {
+			t.Errorf("%s: %t, %v\n%s", tc.state, ok, err, out.String())
+		}
+	}
 }

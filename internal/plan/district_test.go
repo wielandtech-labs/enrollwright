@@ -28,6 +28,7 @@ source:
   after_import: delete
   columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
 targets: [active_directory, google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username:
   templates:
     - '{{ .GradYear | last 2 }}{{ .First | initial }}{{ .Last | slug | max 10 }}'
@@ -348,7 +349,10 @@ func TestReturningStudent(t *testing.T) {
 		students[0].Status = status
 		in, usernames := s.input(t, students, day)
 		if i == 2 {
-			in.SetPassword = []string{students[0].StudentNumber}
+			in.SetPassword = map[config.Target][]string{}
+			for _, target := range in.Targets {
+				in.SetPassword[target] = []string{students[0].StudentNumber}
+			}
 		}
 		p := mustMake(t, in)
 		if i > 0 {

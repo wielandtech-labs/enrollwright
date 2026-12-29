@@ -23,7 +23,7 @@ source:
   file: a.csv
   after_import: delete
   columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
-targets: [google]
+targets: [active_directory]
 username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: '/Students/{{ .School }}/{{ .Grade }}', managed_ous: [/Students]}

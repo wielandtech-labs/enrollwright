@@ -22,6 +22,7 @@ username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: '/Students/{{ .School }}', managed_ous: [/Students]}
 password: {force_change_from_grade: 3}
+google: {customer_id: C0test}
 `
 
 func hashOf(t *testing.T, text string) string {
@@ -46,15 +47,23 @@ func TestHash(t *testing.T) {
 		{"America/Detroit", "America/Chicago"},
 		{"force_change_from_grade: 3", "force_change_from_grade: 4"},
 		{"file: a.csv", "file: b.csv"},
+		{"C0test", "C0other"},
 		{"[/Students]", "[/Students, /Other]"},
 		{"s{{ .StudentNumber }}", "t{{ .StudentNumber }}"},
 		{"targets: [google]", "targets: [google]\nlimits: {max_disable_percent: 3}"},
 		{"targets: [google]", "targets: [google]\nrollover: {closes: 08-30}"},
 		{"targets: [google]", "targets: [google]\nfile_targets: {google: g.csv}"},
+		{"targets: [google]", "targets: [active_directory]"},
 	} {
 		if hashOf(t, strings.Replace(hashSettings, change[0], change[1], 1)) == want {
 			t.Errorf("%q instead of %q gives the same hash", change[1], change[0])
 		}
+	}
+
+	reached := strings.Replace(hashSettings, "targets: [google]",
+		"targets: [active_directory]\nactive_directory: {domain: ad.example.org, user: e@ad.example.org}", 1)
+	if hashOf(t, reached) == hashOf(t, strings.Replace(reached, "domain: ad.", "domain: ad2.", 1)) {
+		t.Error("another domain gives the same hash")
 	}
 
 	s, err := Parse("test.yaml", []byte(hashSettings))

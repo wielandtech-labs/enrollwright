@@ -182,7 +182,7 @@ func TestLifecycleTable(t *testing.T) {
 			sleepUntil(2027, time.March, 9)
 			s.rows["000099"] = "0,Theo,,Marsh,9,200,,"
 			s.export()
-			s.run("000099", core.ChangeMove, core.ChangeAddGroup, core.ChangeRemoveGroup, core.ChangeEnable)
+			s.run("000099", core.ChangeMove, core.ChangeAddGroup, core.ChangeRemoveGroup, core.ChangeSetPassword, core.ChangeEnable)
 			if !s.enabled("000099") {
 				t.Error("the account is still off after the student started")
 			}

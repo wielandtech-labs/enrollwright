@@ -34,6 +34,7 @@ source:
   after_import: delete
   columns: {student_number: a, status: b, first_name: c, last_name: d, grade: e, school_code: f}
 targets: [google]
+google: {customer_id: C0test, group_domain: students.example.org}
 username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@students.example.org'
 placement: {mode: grade, ou: '/Students/{{ .School }}', managed_ous: [/Students]}
@@ -504,6 +505,31 @@ func TestEditedPlans(t *testing.T) {
 	}
 }
 
+func TestSchoolYear(t *testing.T) {
+	f := newFixture(t)
+	in := f.newPlan(1)
+	in.SchoolYear = 2027
+	created, err := f.plans.Create(t.Context(), in)
+	f.must(err)
+	p, err := f.plans.Get(t.Context(), created.ID)
+	f.must(err)
+	if p.SchoolYear != 2027 {
+		t.Errorf("school year %d, want 2027", p.SchoolYear)
+	}
+	// The same changes in another year can have other passwords.
+	in = f.newPlan(1)
+	in.SchoolYear = 2028
+	if created, err = f.plans.Create(t.Context(), in); err != nil || created.Kept {
+		t.Errorf("another school year: %+v, %v", created, err)
+	}
+	for _, query := range []string{"UPDATE plans SET school_year = 2029 WHERE id = 2", "UPDATE plans SET school_year = 0 WHERE id = 2"} {
+		f.edit(query)
+		if _, err := f.plans.Start(t.Context(), 2); !errors.Is(err, ErrEdited) {
+			t.Errorf("%s: %v, want ErrEdited", query, err)
+		}
+	}
+}
+
 func TestChangesCannotMoveBetweenPlans(t *testing.T) {
 	f := newFixture(t)
 	first := f.create(1)
@@ -528,6 +554,16 @@ func TestOnePlanAtATime(t *testing.T) {
 	f.must(err)
 	if created.ID != first || !created.Kept || created.Replaced != nil || f.state(first) != StateApproved {
 		t.Errorf("the same plan again: %+v", created)
+	}
+
+	// The school year is saved, but a year that was given for no reason makes no
+	// difference.
+	year := f.newPlan(26)
+	year.SchoolYear = 2027
+	created, err = f.plans.Create(t.Context(), year)
+	f.must(err)
+	if created.ID != first {
+		t.Errorf("the same plan with a school year: %+v", created)
 	}
 
 	created, err = f.plans.Create(t.Context(), f.newPlan(27))
@@ -673,5 +709,51 @@ func TestReaderBeforeTheFirstPlan(t *testing.T) {
 	}
 	if _, err := r.Get(t.Context(), 1); !errors.Is(err, store.ErrNoPlan) {
 		t.Errorf("got %v, want ErrNoPlan", err)
+	}
+}
+
+// A plan is tied to the server that its accounts were read from.
+func TestServers(t *testing.T) {
+	f := newFixture(t)
+	names := map[config.Target]string{config.TargetGoogle: "google"}
+	last := func() string {
+		t.Helper()
+		servers, err := f.plans.LastServers(t.Context(), names)
+		f.must(err)
+		return servers[config.TargetGoogle]
+	}
+	f.create(1)
+	if got := last(); got != "" {
+		t.Errorf("got %q from a plan without a server", got)
+	}
+	save := func(server string) int64 {
+		t.Helper()
+		in := f.newPlan(1)
+		in.Servers = map[config.Target]string{config.TargetGoogle: server}
+		created, err := f.plans.Create(t.Context(), in)
+		f.must(err)
+		return created.ID
+	}
+	first := save("dc1")
+	if again := save("dc1"); again != first {
+		t.Error("the same plan was saved twice")
+	}
+	second := save("dc2")
+	if second == first {
+		t.Error("a plan for another server is not the same plan")
+	}
+	p, err := f.plans.Get(t.Context(), second)
+	f.must(err)
+	if p.Servers[config.TargetGoogle] != "dc2" || last() != "dc2" {
+		t.Errorf("servers %v, last %q", p.Servers, last())
+	}
+	names[config.TargetGoogle] = "another domain"
+	if got := last(); got != "" {
+		t.Errorf("got %q for another domain", got)
+	}
+	names[config.TargetGoogle] = "google"
+	f.edit(fmt.Sprintf(`UPDATE plans SET servers = '{"google":"dc3"}' WHERE id = %d`, second))
+	if got := last(); got != "dc1" {
+		t.Errorf("got %q after an edit, want the plan before it", got)
 	}
 }
