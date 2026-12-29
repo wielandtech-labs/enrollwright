@@ -516,6 +516,47 @@ func TestNoGoingOnWithoutAutoApply(t *testing.T) {
 	})
 }
 
+// A person asked for the reset, so it is finished even without auto_apply.
+func TestScheduleRetriesPasswordResets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSchool(t, "")
+		s.addAD()
+		d := &scheduled{district: s.district, log: &syncBuffer{}}
+		sleepUntil(2027, time.March, 1)
+		s.export()
+		d.plan(10, "create", "--create-db")
+		d.target(0, "enable", "active_directory")
+		d.target(0, "enable", "google")
+		d.applyPlan(0, "1")
+		username := strings.Split(s.row(pupil), ",")[2]
+		time.Sleep(time.Minute)
+		d.reset(0, "reset", "--student-number", pupil)
+		const late = "Quiet-Maple-Lantern-42"
+		d.leaveReset(late)
+
+		d.schedule("{times: ['12:30', '13:30']}")
+		d.serve()
+		d.target(0, "disable", "google")
+		d.wait(time.Hour)
+		if signsIn(t, d.directory, username, late) || !strings.Contains(d.log.String(), "did not reach every account: 1.") {
+			t.Errorf("while Google is off:\n%s", d.log)
+		}
+		d.target(0, "enable", "google")
+		d.wait(time.Hour)
+		d.stop()
+		if !signsIn(t, d.directory, username, late) || !strings.Contains(d.log.String(), "finished now: 1.") {
+			t.Errorf("the reset is not finished:\n%s", d.log)
+		}
+		d.wantRuns("2027-03-01 12:30 nothing_to_change", "2027-03-01 13:30 nothing_to_change")
+		for _, private := range []string{late, username, pupil} {
+			if strings.Contains(d.log.String(), private) {
+				t.Errorf("the log has %q:\n%s", private, d.log)
+			}
+		}
+		d.reset(0, "status")
+	})
+}
+
 // A directory's own message can hold a student's name.
 func TestReasonOf(t *testing.T) {
 	secret := errors.New("Alex Smith already exists")

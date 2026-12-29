@@ -19,6 +19,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/reset"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/schedule"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
@@ -291,6 +292,11 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 		return nil
 	}
 
+	// Before the plan, because a change to an account, such as a move, ends its retry.
+	s.retryResets(ctx, db, keys)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	plans, err := planstore.Open(ctx, db, keys, s.settings, time.Now)
 	if err != nil {
 		return err
@@ -320,6 +326,47 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 		return nil
 	}
 	return s.apply(ctx, db, r)
+}
+
+// retryResets finishes password resets that did not reach every account. A person
+// asked for each of them, so this doesn't depend on auto_apply. If it fails, the run
+// goes on.
+func (s *scheduler) retryResets(ctx context.Context, db *store.Store, keys *secrets.Store) {
+	failed := func(err error) {
+		if ctx.Err() == nil {
+			s.problems.Printf("Trying password resets again failed. %s", reasonOf(err))
+		}
+	}
+	resets, err := db.PasswordResets(ctx)
+	if err != nil {
+		failed(err)
+		return
+	}
+	if !slices.ContainsFunc(resets, func(r store.PasswordReset) bool { return !r.Done() && len(r.Ciphertext) > 0 }) {
+		return // don't read the directories for nothing
+	}
+	var notes bytes.Buffer
+	defer s.pass(&notes)
+	var list []reset.Retried
+	err = resetIn(ctx, db, keys, s.settings, s.files.secrets, s.person, &notes, func(in reset.Input) (err error) {
+		list, err = reset.Retry(ctx, in)
+		return err
+	})
+	done := 0
+	for _, r := range list {
+		if r.Done() {
+			done++
+		}
+	}
+	if done > 0 {
+		s.info.Printf("Password resets that are finished now: %d.", done)
+	}
+	if left := len(list) - done; left > 0 {
+		s.problems.Printf("Password resets that did not reach every account: %d. To see them, run \"enrollwright passwords status\".", left)
+	}
+	if err != nil {
+		failed(err)
+	}
 }
 
 // apply carries out the run's plan, which must be one that needs no approval.
