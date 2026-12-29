@@ -902,7 +902,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 - `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
 - `enrollwright import` refuses a database that does not exist, because a mistyped path would look like a district with no students. Add `--create-db` for the first import.
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
-- Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run.
+- Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run. A run lets a waiting sign-in write first, but waits no longer than a second for it before each of its own writes.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
 - Backups leave out [first passwords](#first-passwords), which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
 - To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.

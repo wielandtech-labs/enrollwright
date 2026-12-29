@@ -172,7 +172,7 @@ func (v *View) EnabledTargets(ctx context.Context) ([]EnabledTarget, error) {
 
 // EnableTarget lets changes be written to a target.
 func (s *Store) EnableTarget(ctx context.Context, t EnabledTarget) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec(ctx, `
 		INSERT INTO enabled_targets (target, connector, enabled_by, enabled_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT (target) DO UPDATE SET
 			connector = excluded.connector, enabled_by = excluded.enabled_by, enabled_at = excluded.enabled_at`,
@@ -185,7 +185,7 @@ func (s *Store) EnableTarget(ctx context.Context, t EnabledTarget) error {
 
 // DisableTarget stops changes from being written to a target.
 func (s *Store) DisableTarget(ctx context.Context, target string) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM enabled_targets WHERE target = ?", target); err != nil {
+	if _, err := s.exec(ctx, "DELETE FROM enabled_targets WHERE target = ?", target); err != nil {
 		return fmt.Errorf("turn off %s: %w", target, err)
 	}
 	return nil

@@ -18,6 +18,7 @@
 *.pfx
 *.db
 *.db-*
+*.db.turns
 
 # Exports: only the made-up files in testdata belong in this repository
 *.csv
