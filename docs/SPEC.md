@@ -777,11 +777,44 @@ A first password is made when a plan is applied, just before the student's first
 
 - A slip has the name, grade, username, email and password, and says where the password works. Slips are grouped by `source.extra.homeroom` if it is mapped, and otherwise by grade.
 - It has the school's active students whose password was really set in an account. A student whose change has an unknown result is named by number on the screen instead. Applying the plan again settles that.
-- It can be written again until the passwords are erased. A password that the student or staff changed since then still shows the first one.
+- It can be written again until the passwords are erased. A password that was changed in a directory since then still shows the first one. After a [reset by staff](#password-resets), the student is left out.
 - The file is never replaced, and on Linux only its owner can read it. Anyone who has it can sign in as those students, so print it and delete it.
 - The audit log gets one event before the file is written and one with the result, with the person, the school code and the number of students.
 
 The exit code is 0 if the page was written, 2 if the settings or arguments were rejected or no student has the school code, and 1 if there is nothing to print or something else failed.
+
+### Password resets
+
+`enrollwright passwords reset --student-number N --config PATH` gives one student a new passphrase in every target, and shows it once on the screen. It is a passphrase also in a district that uses a template for first passwords, because a template can be easy to guess.
+
+**Refusals.** Nothing is changed in any target if one of these is true, because the passwords would differ:
+
+- The student is not active in the latest import, or no account is linked to them.
+- One of their accounts is turned off.
+- One of their accounts is in a target that is [turned off](#applying-a-plan).
+- One of their accounts must not be touched, by the same [refusals](#limits-on-every-run) as in a run.
+
+A target where the student has no account is named, and the others are reset. An account that is made there later gets another password.
+
+**Order.** AD or Entra is written first, then Google. The password is saved, encrypted, before anything is sent. Each write is tried as often as in a run, and has two events in the [audit log](#audit-log), which never have the password.
+
+| What happened | The password | Afterward |
+| --- | --- | --- |
+| Every write worked | Is shown | Nothing is saved |
+| The first write was refused | Is not shown. The old one still works | Nothing is saved, and an earlier reset that waits for a retry still does |
+| The first write had no clear answer | Is not shown. The old one may or may not work, and no other target is written | The student is out of step until another reset |
+| A later write failed | Is shown, with the target that doesn’t have it | The password stays saved for a retry, and the student is out of step |
+
+- **Retry:** `enrollwright passwords retry` sends every saved password again, after the same checks as a reset. If it works, the warning is gone and the password is erased.
+- **A newer password wins.** If an account that has the reset password changed in any way since, the student may have chosen another password. The retry then sends nothing and erases the saved one, and the student needs another reset. In AD, one case can’t be noticed: someone resets the password again in AD’s own tools, and also makes the student change it at the next sign-in, before the student has done so.
+- **A newer reset** cancels the retry of an older one.
+- **Out of step:** `enrollwright passwords status` lists these students by number, with what to do.
+- **Erased after 14 days.** A password that is still saved then is erased like a first password. The student stays out of step until another reset.
+- **First passwords:** a reset erases the student’s saved first password, so no sheet shows an outdated one. `apply` leaves out a new password from a plan that was made before the reset.
+- **Must change at the next sign-in** follows `password.force_change_from_grade`, in the same target as for a first password. The exception is a district with Entra and Google but not AD: there, nobody is asked to change it. A change in Entra doesn’t reach Google, and the settings don’t say whether the district uses single sign-on.
+- **One at a time:** a reset can’t run while another command writes to the database, such as `apply`. It says so and changes nothing. It reads all accounts of every target first, to find duplicates, so it can take a while in a large Google Workspace.
+
+The exit code is 0 if every account has the password, 12 if some don’t or may not, 2 if the settings or arguments were rejected, and 1 if the reset was refused or something else failed. `status` and `retry` give 12 if any student is still out of step.
 
 ### Why not write our own agent
 
@@ -891,7 +924,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 ### Student data
 
 - Enrollwright sends no usage data. Logs use student numbers, never names, birth dates or passwords.
-- First passwords are encrypted, shown to authorized staff, and erased after 14 days.
+- First passwords are encrypted, shown to authorized staff, and erased after 14 days. A [reset](#password-resets) password is shown once, and saved only while a directory doesn’t have it yet.
 - Every change is written to an append-only audit log with the time, the reason and the person who approved it.
 - Developers and coding agents use generated students only. Real exports never enter the repository or an issue.
 
@@ -998,7 +1031,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
 - Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run. A run lets a waiting sign-in write first, but waits no longer than a second for it before each of its own writes.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
-- Backups leave out [first passwords](#first-passwords), which must not outlive their 14 days. After a restore, reset any password that was not handed out yet.
+- Backups leave out [first passwords](#first-passwords) and those of unfinished [resets](#password-resets), which must not outlive their 14 days. After a restore, reset any password that was not handed out yet, and those that `passwords status` lists.
 - To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.
 - The database and its backups hold student names. On Linux only their owner can read them. On Windows they get the permissions of their folder.
 

@@ -108,7 +108,7 @@ func ReadSheet(ctx context.Context, db *store.View, keys *secrets.Store, school 
 			continue
 		}
 		password, err := keys.Decrypt(h.Ciphertext, h.StudentNumber)
-		if unreadable(err) {
+		if Unreadable(err) {
 			sheet.Unreadable = append(sheet.Unreadable, h.StudentNumber)
 			continue
 		}
