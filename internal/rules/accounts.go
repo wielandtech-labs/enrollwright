@@ -468,13 +468,19 @@ func (b *builder) enable(s core.Student, username AssignedUsername, on bool) *dr
 				return t != nil && dependsOnGrade(t.Uses)
 			})
 		}
-		var err error
 		if held && dependsOnGrade(b.templates.OU.Uses) {
 			want.Placement = account.Placement
-		} else if want.Placement, err = Placement(target, shared.ous); err != nil {
-			b.flag(s.StudentNumber, ReviewTemplateFailed, "placement.ou in %s: %v", target, err)
-			d.held = true
-			continue
+		} else {
+			var err error
+			if want.Placement, err = Placement(target, shared.ous); err != nil {
+				b.flag(s.StudentNumber, ReviewTemplateFailed, "placement.ou in %s: %v", target, err)
+				d.held = true
+				continue
+			}
+			if target == config.TargetEntra {
+				// These names come from the settings or were checked above.
+				want.Placement, _ = Placement(target, b.settings.EntraPlacement(shared.ous))
+			}
 		}
 		if !b.canUseNames(d, want, exists, account.Email) {
 			d.held = true

@@ -392,7 +392,7 @@ func TestPreviewErrors(t *testing.T) {
 		says("connecting to Active Directory needs the password of its service account: secret not found")
 		write(t, d.settings, strings.Replace(good, "targets: [google]", "targets: [google, entra]", 1))
 		d.preview(2)
-		says("can't connect to a real directory of this kind")
+		says("a section with tenant, client_id and administrative_unit")
 		write(t, d.settings, good)
 		accounts := readFile(t, d.directory)
 		write(t, d.directory, "not,a,directory\n")

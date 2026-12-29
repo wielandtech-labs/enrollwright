@@ -48,6 +48,9 @@ groups:
 	if !strings.Contains(more, "email:") {
 		text += "email: '{{ .Username }}@students.example.org'\n"
 	}
+	if strings.Contains(targets, "entra") {
+		text += "file_targets: {entra: a.csv}\n"
+	}
 	settings, err := config.Parse("test.yaml", []byte(text))
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +308,37 @@ func TestExistingEmailIsKeptAndCopied(t *testing.T) {
 	in.Accounts[config.TargetAD] = []core.Account{{StudentNumber: "1", Username: "old", Email: "a@example.org"}}
 	in.Accounts[config.TargetEntra] = []core.Account{{StudentNumber: "1", Username: "old", Email: "b@example.org"}}
 	expect(t, mustAccounts(t, in), []string{"1 active_directory a@example.org", "1 entra b@example.org"}, []string{"1:emails_disagree"})
+}
+
+func TestEntraPlacementGroups(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "entra, google", "")
+	settings.Entra = &config.Entra{}
+	placements := func(student core.Student) []string {
+		var got []string
+		for _, a := range mustAccounts(t, accountInput(settings, student)).Accounts {
+			got = append(got, a.Placement)
+		}
+		return got
+	}
+	s := pupil("1", "Alex", "Smith")
+	s.School = "High"
+	if got := placements(s); !slices.Equal(got, []string{"/Students", "/Students/High/Grade 9"}) {
+		t.Errorf("without placement groups: %q", got)
+	}
+	settings.Entra.PlacementGroups = []config.PlacementGroup{{OU: []string{"Students", "High"}, Group: "high"}}
+	if got := placements(s); !slices.Equal(got, []string{"/Students/High", "/Students/High/Grade 9"}) {
+		t.Errorf("with a group for the school: %q", got)
+	}
+	in := accountInput(settings, s)
+	in.Hold = true
+	in.Accounts[config.TargetEntra] = []core.Account{{StudentNumber: "1", Username: "30asmith", Placement: "/Students/Middle"}}
+	if got := mustAccounts(t, in).Accounts; len(got) != 2 || got[0].Placement != "/Students/Middle" || got[1].Placement != "/Students/High/Grade 9" {
+		t.Errorf("while grade changes wait: %+v", got)
+	}
+	s.School = "A/B" // held back, as in Google, although the path isn't used
+	if got := placements(s); got != nil {
+		t.Errorf("a slash in a name: %q", got)
+	}
 }
 
 func TestUsernameTakenInOneTarget(t *testing.T) {

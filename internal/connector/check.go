@@ -29,4 +29,6 @@ const (
 	CheckOK          CheckState = "ok"
 	CheckMissing     CheckState = "missing"
 	CheckUnconfirmed CheckState = "not confirmed"
+	// CheckNote is something for a person to consider. A run works all the same.
+	CheckNote CheckState = "note"
 )

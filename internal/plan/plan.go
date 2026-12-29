@@ -428,6 +428,9 @@ func (p *planner) compare(want core.DesiredAccount) {
 			why := "has an admin role"
 			if !a.Privileged {
 				why = "is managed by another system"
+				if target == config.TargetEntra {
+					why = "is synced from Active Directory and can only be changed there, through the active_directory target"
+				}
 			}
 			p.flag(want.StudentNumber, ReviewProtectedAccount,
 				"the account of student number %q in %s needs changes, but it %s, so Enrollwright does not touch it",

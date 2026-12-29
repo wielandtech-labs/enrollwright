@@ -157,11 +157,11 @@ type Connector interface {
 
 Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused`, `ErrNewPlan` and `RetryableError`.
 
-Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister` or a `GroupLister`, which only read.
+Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister`, a `GroupLister` or a `preview.GroupChecker`, which only read.
 
 A connector that supports `create_ou` must implement `OULister`. One `create_ou` makes one OU, and fails if the parent OU is missing.
 
-Enrollwright never creates groups. A connector whose target can list them should implement `GroupLister`, so that a missing group is reported before a run.
+Enrollwright never creates groups. A connector whose target can list them should implement `GroupLister`, so that a missing group is reported before a run. If the target has groups that must not be changed, such as dynamic ones, it should also implement `preview.GroupChecker`.
 
 ## Finishing an issue
 

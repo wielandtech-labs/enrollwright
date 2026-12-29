@@ -18,6 +18,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/ad"
+	"github.com/wielandtech-labs/enrollwright/internal/connector/entra"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -148,7 +149,7 @@ func previewFailed(err error, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
 	_, invalid := errors.AsType[config.Problems](err)
 	_, rejected := errors.AsType[*importer.Rejection](err)
-	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) {
+	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) || errors.Is(err, preview.ErrGroups) {
 		return 2
 	}
 	return 1
@@ -257,6 +258,11 @@ func openReaders(settings *config.Settings, secretsFolder string) (map[config.Ta
 			var options ad.Options
 			if options, err = adOptions(settings, secretsFolder); err == nil {
 				reader, err = ad.OpenReader(options)
+			}
+		case target == config.TargetEntra:
+			var options entra.Options
+			if options, err = entraOptions(settings, secretsFolder); err == nil {
+				reader, err = entra.OpenReader(options)
 			}
 		default:
 			err = fmt.Errorf("%w, so %s needs a CSV file under file_targets", errNoConnector, target)
