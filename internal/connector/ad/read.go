@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,10 +79,16 @@ func (r *Reader) List(ctx context.Context) ([]core.Account, error) {
 			return err
 		}
 		accounts = []core.Account{}
-		return r.search(ctx, users, accountAttributes, func(e *ldap.Entry) error {
+		r.numbers = map[string]string{}
+		return r.search(ctx, users, r.accountAttributes(), func(e *ldap.Entry) error {
 			f, _, err := r.account(e)
 			if err == nil {
 				accounts = append(accounts, f.Account)
+				if r.options.NumberFrom != "" {
+					if number := strings.TrimSpace(e.GetEqualFoldAttributeValue(r.options.NumberFrom)); number != "" {
+						r.numbers[f.TargetID] = number
+					}
+				}
 			}
 			return err
 		})
@@ -90,6 +97,21 @@ func (r *Reader) List(ctx context.Context) ([]core.Account, error) {
 		return nil, err
 	}
 	return accounts, nil
+}
+
+func (r *Reader) accountAttributes() []string {
+	if r.options.NumberFrom == "" {
+		return accountAttributes
+	}
+	return append(slices.Clone(accountAttributes), r.options.NumberFrom)
+}
+
+// OtherNumbers returns the value of Options.NumberFrom for each account of the last
+// List that has one, by target ID.
+func (r *Reader) OtherNumbers() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.numbers)
 }
 
 // Get returns one account.

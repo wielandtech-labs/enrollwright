@@ -4,7 +4,7 @@ This guide connects Enrollwright to an Entra tenant whose student accounts exist
 
 It covers the worldwide Microsoft cloud. Government clouds and the one in China are not supported yet.
 
-> **Not yet tried in a real tenant.** The connector passes its tests against a stand-in for Microsoft Graph. [Issue #24](https://github.com/wielandtech-labs/enrollwright/issues/24) tries it in a test tenant. Until then, don't use it on a district's own tenant. New accounts in Entra are planned but not made yet.
+> **Not yet tried in a real tenant.** The connector passes its tests against a stand-in for Microsoft Graph. [Issue #24](https://github.com/wielandtech-labs/enrollwright/issues/24) tries it in a test tenant. Until then, don't use it on a district's own tenant.
 
 ## What the app can do
 
@@ -57,7 +57,7 @@ Add these **application** permissions for Microsoft Graph, and grant admin conse
 | `User.Create` | Only to create accounts | Makes a new account |
 | `AdministrativeUnit.ReadWrite.All` | Only to create accounts | Puts a new account in the unit |
 
-**Leave the last two out until a release of Enrollwright can create accounts and you want it to.** They cover the whole tenant. Someone who steals a certificate with `AdministrativeUnit.ReadWrite.All` could add a staff account to the unit and then reset its password.
+**Leave the last two out until you want Enrollwright to create accounts.** They cover the whole tenant. Someone who steals a certificate with `AdministrativeUnit.ReadWrite.All` could add a staff account to the unit and then reset its password.
 
 Don't add a permission such as `User.ReadWrite.All` or `Group.ReadWrite.All`. Enrollwright doesn't need it, and `target check` warns about it.
 
@@ -116,7 +116,7 @@ enrollwright preview --config enrollwright.yaml
 | Email | `userPrincipalName`, the sign-in name |
 | Fields | `givenName`, `surname`, `displayName`, `department`, `jobTitle`, `officeLocation`, `companyName` |
 
-`mail` and the other addresses are only read. An existing account without an `employeeId` isn't linked to a student, so it is never changed.
+`mail` and the other addresses are only read. An existing account without an `employeeId` isn't linked to a student, so it is never changed until you [link it](SPEC.md#adopting-existing-accounts). If your accounts have the student number in an `extensionAttribute`, name it under `adopt.student_number_from`. It is only read.
 
 These accounts are always refused:
 

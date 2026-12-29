@@ -601,3 +601,54 @@ func TestCheck(t *testing.T) {
 		t.Errorf("a refused sign-in: %v", err)
 	}
 }
+
+func TestLinkKeepsTheRest(t *testing.T) {
+	f := newFake(t)
+	f.addUser("other@students.example.org", object{"externalIds": studentID("001001")})
+	id := f.addUser("ana@students.example.org", object{"externalIds": []any{object{"type": "organization", "value": "77"}}})
+	d := f.directory()
+	before := mustGet(t, d, id)
+	if before.StudentNumber != "" {
+		t.Fatalf("the Employee ID counts as linked: %+v", before)
+	}
+	link := core.Change{
+		ID: "link", Kind: core.ChangeUpdate, StudentNumber: "001002", TargetID: id, BaseVersion: before.Version,
+		After: map[string]string{core.KeyStudentNumber: "001002"},
+	}
+	f.bodies = nil
+	for range 2 { // the second time, it is there already
+		if _, err := d.Apply(t.Context(), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := mustGet(t, d, id)
+	if after.StudentNumber != "001002" || after.Email != before.Email || after.Username != before.Username || after.Enabled != before.Enabled {
+		t.Errorf("before %+v, after %+v", before, after)
+	}
+	if got, _ := json.Marshal(f.users[id]["externalIds"]); !strings.Contains(string(got), `{"type":"organization","value":"77"}`) {
+		t.Errorf("the Employee ID is gone: %s", got)
+	}
+	sent := slices.DeleteFunc(f.bodies, func(body string) bool { return body == "" }) // a read has none
+	if len(sent) != 1 || !strings.HasPrefix(sent[0], `{"externalIds":[`) || strings.Contains(sent[0], "primaryEmail") {
+		t.Errorf("sent %q", sent)
+	}
+}
+
+func TestEmployeeID(t *testing.T) {
+	f := newFake(t)
+	employee := func(value string) object { return object{"type": "organization", "value": value} }
+	one := f.addUser("one@students.example.org", object{"externalIds": []any{employee(" 0012 "), object{"type": "custom", "customType": "x", "value": "5"}}})
+	f.addUser("two@students.example.org", object{"externalIds": []any{employee("1"), employee("2")}}) // which one is a guess
+	f.addUser("none@students.example.org", nil)
+	r := f.reader()
+	if _, err := r.List(t.Context()); err != nil || len(r.OtherNumbers()) != 0 {
+		t.Errorf("not asked for: %v, %v", r.OtherNumbers(), err)
+	}
+	r.options.EmployeeID = true
+	if _, err := r.List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.OtherNumbers(); len(got) != 1 || got[one] != "0012" {
+		t.Errorf("got %v", got)
+	}
+}

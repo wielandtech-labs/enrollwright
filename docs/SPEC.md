@@ -193,8 +193,8 @@ This holds for a plan that was cut off too. A new plan compares with the directo
 - **The plan no longer fits:** if a connector finds that the directory can't be compared with the plan any more, the run stops at once, in every target. Make a new plan.
 - **Active Directory:** a plan is applied on the domain controller that it was read from, because the others get changes only after a delay. The plan saves the controller’s name and the ID of its database. If the settings name another controller, or the database was restored from a backup, the plan no longer fits. If the controller can’t be reached, that is a temporary error, and no other one is used. `plan create` also stays with the controller of the last plan, and stops if it can’t be reached.
 - **Stopping:** Ctrl+C lets the current change finish. If the program is killed or the server restarts, apply the plan again. A change whose result was lost is sent again, and the connector finds that it was already made. A create is sent again only if the student’s account has every value that the create sets. Otherwise it is refused.
-- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. For any other plan, the account counts as turned off by a person, who has to look at it.
-- **New accounts** are made only in file targets for now. Real directories need [a scan for existing accounts](#adopting-existing-accounts) first, which a later release adds.
+- **Accounts made halfway:** in AD, an account is made turned off, then gets its password, and is turned on last. If that is cut off, the account stays off. Applying the same plan again finishes it, but only if the audit log shows that this plan began it and every other value is right. A new plan can finish it too: it sets a first password and turns the account on. It does so only if the audit log shows that Enrollwright began the account and never finished it, and if it is still off with the same username and email. Only the first `plan create` after that does so. If the account is off later on, it counts as turned off by a person, who has to look at it.
+- **New accounts** need a finished [scan for existing accounts](#adopting-existing-accounts) in their target. Before the first change, `apply` looks for matches again, so a student whose account was made by hand after the plan gets no second one.
 - **First passwords** are filled in at this point. See [First passwords](#first-passwords).
 - **Accounts turned off by Enrollwright** are remembered for each target, because only those are turned on again when the student is active. If a person turned the account off after the plan was made, it isn’t one of them, and the plan leaves its OU and groups as they are.
 - **Edits:** the saved progress has codes like those of the plan. If it was edited in the database, the plan can’t go on.
@@ -367,6 +367,7 @@ limits:
 | `placement.managed_ous` | Required | A list of one or more plain OU paths, such as `/Students`. Enrollwright never touches an account outside them and what is below them. The top level `/` is refused, because it would cover every account. `placement.ou` must be inside one of them, and so must `lifecycle.holding_ou` |
 | `groups` | No groups | A list; each item has a `name`, which is a template. If the result is empty, the student is not in that group |
 | `fields` | None | Extra [account fields](#account-contents): `department`, `title`, `office` and `company`, each with a template. No other field can be set, so a mistake can't touch one that controls access |
+| `adopt.student_number_from.NAME` | None | Where the accounts in this target already have the student number, for [the scan](#adopting-existing-accounts). `username` for any target. AD also has `employeeNumber`, AD and Entra `extensionAttribute1` to `extensionAttribute15`, and Google `employee_id`, which is the Employee ID in the Admin console. It is only read |
 | `lifecycle.inactive_disable_after` | `0d` | Whole days, `0d` to `9999d` |
 | `lifecycle.graduate_disable_after` | `60d` | Whole days, `0d` to `9999d` |
 | `lifecycle.missing_imports_before_inactive` | `3` | 1 or more. See [Account lifecycle](#account-lifecycle) |
@@ -491,7 +492,7 @@ Some students need a person to look at them. These review items use student numb
 | `no_username` | No template works for the student. It says why for each template | None |
 | `usernames_disagree` | The saved username and the linked accounts don’t agree on one name | None |
 | `username_in_use` | The student’s username is also on an account that isn’t theirs, or was saved for someone else | Kept if already saved, or if the other account isn’t linked to anyone |
-| `account_may_exist` | An unlinked account has a name the student would have got, so it may be theirs | The next free one |
+| `account_may_exist` | An unlinked account may be the student’s. They get no new account in any target until a person has decided, with [a scan](#adopting-existing-accounts) | None is saved |
 | `name_changed` | With `on_name_change: flag`, the first or last name is no longer the one the username was made from. Case, accents, spaces and punctuation don’t count | Kept |
 
 A name change is measured against the name saved with the student’s first username. The item comes back on every run.
@@ -556,7 +557,60 @@ The exit code is 0 if the student gets a username and every other template works
 
 ### Adopting existing accounts
 
-Most districts already have thousands of accounts. The first run matches them by student number, then proposes matches by email or username. A person confirms the proposed matches; Enrollwright never links on name alone.
+Most districts already have thousands of accounts, most of them without a student number that Enrollwright can read. A scan looks for them and proposes which student each belongs to. A person decides. Until a scan has finished for a target, no account is created there. A target that was never scanned shows up as the review item `scan_needed`.
+
+1. `enrollwright import --config PATH` brings in the students.
+2. `enrollwright adopt scan --out FILE --config PATH` reads every target and writes a CSV file. It changes no directory, and works while the targets are turned off.
+3. Write `yes` or `no` in the file’s `accept` column, and save it as CSV.
+4. `enrollwright adopt apply FILE --config PATH` links the accounts with a `yes`. Their targets must be turned on.
+
+Both also take `--db` and `--secrets`. `scan` takes `--school-year`, for a scan [in summer](#graduation-year). The file has names and email addresses, so keep it as safe as the export. On Linux only its owner can read it, and it never replaces another file.
+
+**What the scan finds**
+
+| Result | Meaning | What you can write |
+| --- | --- | --- |
+| Already linked | The account has the number of a student. Only counted, not in the file | |
+| `proposed` | One account and one student fit each other | `yes`, `no` or nothing |
+| `conflict` | They may fit, but a person has to look. The column `why` says what is wrong | `no` or nothing |
+| `no match` | An unlinked account in `placement.managed_ous` that fits nobody. It is left alone | Nothing |
+
+Every student ever imported is compared, also those who left, except those who have a linked account in that target. The column `matched_by` has the best sign that fits:
+
+1. **`student_number`:** the student number is in the place that `adopt.student_number_from` names. It must be exactly the same, including zeros at the start.
+2. **`email`:** the account has the email that the student has in another target or would get, as its address or an alias.
+3. **`username`:** the same for the username, or for the part of an address before the `@`.
+4. **`name`:** the first and last name, or the display name. This is always a conflict, because Enrollwright never links on name alone. It is looked at only in the managed OUs.
+
+Letter case is ignored in the last three, and spaces, accents and punctuation in names. A surer sign wins: an account that has a student’s number is not proposed to another student with the same expected username. The number and names that the student already has are the surest, then the ones that the templates give, then the name.
+
+A match is a conflict if:
+
+- only the name fits
+- several accounts fit one student in the same target, or one account fits several students. After a `no` to all but one, the next scan proposes the one that is left
+- the account has an admin role, is managed by another system, is outside `placement.managed_ous`, or has a student number that was never imported
+- the account’s username was saved for another student
+
+**While nothing is decided,** the student gets no new account in any target and has the review item `account_may_exist`. Everyone else goes on. A `no` is remembered for that account and student, and a later `yes` takes it back. After a `no` to every account that may be theirs, the student gets a new one.
+
+**What `adopt apply` checks**
+
+- The file must be from the last scan, and every row must be as the scan wrote it, except for `accept`. Rows can be sorted or left out. If one value was changed, a row was added or is there twice, or a `yes` is on a conflict, nothing in the file is carried out, and the message names the rows. Values that a spreadsheet would change, such as `001234`, start with `'`. Files with semicolons, tabs or Windows-1252 letters are read too.
+- Each directory is read again. If an account’s username, email, name, OU or status changed after the scan, or the match is now a conflict, that account is left out and the others go on.
+- The [refusals](#limits-on-every-run) hold for links too. Nobody gets a second account, and no account a second student.
+- The username is saved for the student first, so that it is never given to anyone else. The link then writes the student number and nothing else. It has two events in the [audit log](#audit-log), as every change does. Everything else, such as groups and the OU, is up to the next plan.
+- If it is interrupted, apply the same file again. What is linked already is counted and left alone.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. There can still be undecided rows |
+| 12 | Some accounts with a `yes` were not linked. The output says why |
+| 2 | The file, settings or arguments were rejected |
+| 1 | Any other error |
+
+To undo a link, remove the student number in the directory. Enrollwright has no command for it.
+
+If AD and Entra are both targets, accounts that AD syncs are looked at only in AD.
 
 ## Account lifecycle
 
@@ -750,6 +804,8 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | Accounts to turn on in one run | The same | Whole plan waits for approval |
 | Account is outside the managed OUs or not linked to a student | Always | Enrollwright refuses to touch it |
 | Account has an admin role | Always | Enrollwright refuses to touch it |
+| No [scan](#adopting-existing-accounts) has finished for the target | Always | No account is created there |
+| An unlinked account may be the student’s | Always | No account is created for the student |
 | Directory changed after the plan was made | Always | That change is skipped and planned again |
 
 - A count exactly at a limit doesn’t trip it.
@@ -757,7 +813,7 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 - **Students who left:** this catches an export that swaps many students for others while the total stays the same. Likely causes are a wrong `source.student_key` or `source.columns` setting, lost zeros at the start of the student numbers, or an export from another district. A student counts if they were active in the latest import and are now missing or not active. New students make no difference. The same graduates as above don’t count. The percentage is `limits.max_import_drop_percent` for both limits, and the minimum can’t be changed.
 - **Disables, creates and enables:** these are counted for each target on its own. If one target is over a limit, the whole plan waits. Only accounts that Enrollwright may touch count as active, because staff accounts would raise the limit. The numbers for creates and enables can’t be changed. Enables have a limit because a wrong export or setting could show former students as active. Pre-enrolled students whose accounts are turned on count too.
 - **Refusals:** no setting and no approval turns one off. If one change to an account is refused, all its changes in that target are left out and it becomes a review item. The rest of the plan goes on.
-- **Only what the kind says:** each kind of change may set only its own values, such as a move only the OU. An update can’t set a student number, a username, the OU or whether the account is on, and a new account gets the number of the student the change is for. If a plan has any other change, the check fails and nothing is applied. Enrollwright never makes such a plan.
+- **Only what the kind says:** each kind of change may set only its own values, such as a move only the OU. An update can’t set a student number, a username, the OU or whether the account is on, and a new account gets the number of the student the change is for. If a plan has any other change, the check fails and nothing is applied. Enrollwright never makes such a plan. Only [`adopt apply`](#adopting-existing-accounts) can write a student number to an existing account, with a check of its own, and it can write nothing else.
 - **Two checks:** a plan is checked when it is made, and again just before it is applied, against the directory as it is then. If the second check finds that approval is needed and there is none, nothing is applied.
 
 | Review item | Meaning |
@@ -765,6 +821,8 @@ The numbers are proposed defaults, to be tuned with pilot districts.
 | `outside_managed_ous` | The account is, or would be put, outside `placement.managed_ous`. It also reports an OU that would have to be created outside them |
 | `not_linked` | The account doesn’t belong to the student the change is for, or that student was never imported |
 | `protected_account` | As under [Plans](#plans) |
+| `scan_needed` | Nothing has looked yet for accounts that students already have in the target, so none is created there. One item for each target |
+| `account_may_exist` | As under [Usernames](#usernames) |
 | `duplicate_accounts` | Since the plan was made, another account got the student’s number, or a new account would now be a second one. An account that an earlier run of the plan made is not a second one |
 
 New installs start in preview mode. A person [turns on writes](#applying-a-plan) for each target separately.
@@ -845,7 +903,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, and [accepted exports](#accepting-an-export-over-a-limit).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, and [accepted exports](#accepting-an-export-over-a-limit).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:

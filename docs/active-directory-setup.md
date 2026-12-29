@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Not yet run on Windows.** The connector passes its tests on a Samba domain, which behaves like Active Directory in most ways but not all. Nobody has run it against a Windows domain controller yet. Don’t use it on a district’s domain until [the Windows tests](dev/windows-ad.md) have passed.
 
-Enrollwright signs in to one domain controller with a service account that may change only students. It can update, move, turn off and turn on accounts, and change their groups. It can’t create accounts in a real directory yet, because [a scan for existing accounts](SPEC.md#adopting-existing-accounts) comes in a later release.
+Enrollwright signs in to one domain controller with a service account that may change only students. It can create, update, move, turn off and turn on accounts, and change their groups. It creates none until [a scan for existing accounts](SPEC.md#adopting-existing-accounts) has finished.
 
 ## What you need
 
@@ -11,7 +11,7 @@ Enrollwright signs in to one domain controller with a service account that may c
 - **An OU for students**, the same as `placement.managed_ous`. Keep staff out of it.
 - **An OU for student groups** that holds nothing else, if you use `groups`. Enrollwright never creates groups, so make them there first. Every group name in the settings is a group’s `sAMAccountName`.
 - **The UPN suffix of the student email addresses.** Students get their email address as sign-in name (UPN). If its domain isn’t the domain’s own name, [add it as a UPN suffix](https://learn.microsoft.com/en-us/microsoft-365/identity/prepare-a-non-routable-domain-for-directory-synchronization?view=o365-worldwide).
-- **Student numbers of at most 16 characters.** They are kept in [`employeeID`](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/9b7eea1c-f3f3-4248-8570-bad026b18285), which holds no more.
+- **Student numbers of at most 16 characters.** They are kept in [`employeeID`](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/9b7eea1c-f3f3-4248-8570-bad026b18285), which holds no more. Accounts that have it already count as linked. If your accounts have the number in `employeeNumber`, in an `extensionAttribute` or as the username, name that place under [`adopt.student_number_from`](SPEC.md#adopting-existing-accounts).
 
 ## 1. Create the service account
 

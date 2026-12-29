@@ -26,7 +26,7 @@ func number(i int) string { return fmt.Sprintf("%05d", i) }
 // empty plan.
 func input(t *testing.T, n int) Input {
 	t.Helper()
-	in := Input{ManagedOUs: [][]string{{"Students"}}, MaxDisablePercent: 2}
+	in := Input{ManagedOUs: [][]string{{"Students"}}, MaxDisablePercent: 2, Scanned: map[config.Target]bool{google: true}}
 	var accounts []core.Account
 	for i := range n {
 		in.Students = append(in.Students, number(i))
@@ -374,7 +374,7 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 		}
 		return list
 	}
-	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "ManagedOUs", "MaxDisablePercent"}) {
+	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "Scanned", "Undecided", "ManagedOUs", "MaxDisablePercent"}) {
 		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
 	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent", "StopAfterFailures"}) {

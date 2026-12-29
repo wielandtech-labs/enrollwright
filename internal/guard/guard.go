@@ -24,6 +24,9 @@ const (
 	// ReviewNotLinked means the account doesn't belong to the student the change
 	// is for, or that student was never imported.
 	ReviewNotLinked rules.ReviewKind = "not_linked"
+	// ReviewScanNeeded counts the new accounts in a target that no finished scan
+	// has read. The item has no student number.
+	ReviewScanNeeded rules.ReviewKind = "scan_needed"
 )
 
 // Up to these many accounts, no percentage makes a plan wait for approval.
@@ -46,6 +49,14 @@ type Input struct {
 	// without a clear answer. The account may then be there but still turned off,
 	// because a connector turns it on last.
 	Started map[config.Target][]string
+
+	// Scanned holds the targets in which a finished scan has looked for accounts
+	// that exist but aren't linked. No account is created in the others.
+	Scanned map[config.Target]bool
+	// Undecided says for each student, by number, which account may be theirs. Until
+	// a person has decided, they get no new account in any target. It has no names
+	// in it.
+	Undecided map[string]string
 
 	ManagedOUs        [][]string // config.Placement.ManagedOUs
 	MaxDisablePercent float64    // config.Limits.MaxDisablePercent
@@ -108,6 +119,10 @@ func Check(in Input) (Checked, error) {
 			c.checkAccount(step)
 		}
 	}
+	for _, target := range slices.Sorted(maps.Keys(c.waiting)) {
+		c.flag("", ReviewScanNeeded, "new accounts in %s are refused (%d in this plan), because nothing has looked yet for accounts that students already have there. "+
+			"Run \"enrollwright adopt scan\"", target, c.waiting[target])
+	}
 	out := Checked{steps: c.allowed(in.Plan.Steps), review: append(slices.Clone(in.Plan.Review), c.review...)}
 	plan.SortReview(out.review)
 	out.trips = c.trips(out.steps)
@@ -124,6 +139,9 @@ type checker struct {
 	linked   map[key][]core.Account // by student number
 	created  map[key]bool           // student numbers that the plan creates an account for
 	started  map[key]bool           // the same, if an earlier run may have made it
+	scanned  map[config.Target]bool
+	unsure   map[string]string     // from Input.Undecided
+	waiting  map[config.Target]int // new accounts that wait for a scan
 	students map[string]bool
 	managed  map[config.Target][]string // folded OU paths
 	active   map[config.Target]int
@@ -140,6 +158,7 @@ func newChecker(in Input) (*checker, error) {
 		accounts: map[key]core.Account{}, linked: map[key][]core.Account{}, created: map[key]bool{}, started: map[key]bool{}, students: map[string]bool{},
 		managed: map[config.Target][]string{}, active: map[config.Target]int{},
 		refused: map[key]bool{}, refusedOUs: map[key]bool{},
+		scanned: in.Scanned, unsure: in.Undecided, waiting: map[config.Target]int{},
 	}
 	var err error
 	if c.disable, err = newLimit(in.MaxDisablePercent, minDisables); err != nil {
@@ -350,6 +369,10 @@ func (c *checker) checkAccount(step plan.Step) {
 		return
 	}
 	c.refused[id] = true
+	if kind == ReviewScanNeeded {
+		c.waiting[id.target]++ // all of them have the same reason
+		return
+	}
 	c.flag(id.name, kind, "the changes for student number %q in %s are refused, because %s", id.name, step.Target, why)
 }
 
@@ -397,6 +420,15 @@ func (c *checker) refuse(step plan.Step) (rules.ReviewKind, string) {
 		if c.refusedOUs[key{step.Target, ou}] {
 			return ReviewOutsideManagedOUs, "an OU above the account's does not exist and can't be created"
 		}
+	}
+	if change.Kind != core.ChangeCreate || made {
+		return "", ""
+	}
+	if why := c.unsure[change.StudentNumber]; why != "" {
+		return rules.ReviewAccountMayExist, why
+	}
+	if !c.scanned[step.Target] {
+		return ReviewScanNeeded, "nothing has looked for accounts that exist"
 	}
 	return "", ""
 }

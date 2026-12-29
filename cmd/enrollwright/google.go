@@ -25,5 +25,6 @@ func googleOptions(settings *config.Settings, secretsFolder string) (google.Opti
 	return google.Options{
 		CustomerID: settings.Google.CustomerID, GroupDomain: settings.Google.GroupDomain,
 		Key: key, ManagedOUs: settings.Placement.ManagedOUs,
+		EmployeeID: settings.NumberFields[config.TargetGoogle] == config.NumberInEmployeeID,
 	}, nil
 }

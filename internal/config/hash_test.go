@@ -54,6 +54,7 @@ func TestHash(t *testing.T) {
 		{"targets: [google]", "targets: [google]\nrollover: {closes: 08-30}"},
 		{"targets: [google]", "targets: [google]\nlifecycle: {graduates_from: 05-02}"},
 		{"targets: [google]", "targets: [google]\nlifecycle: {holding_ou: /Students/Off}"},
+		{"targets: [google]", "targets: [google]\nadopt: {student_number_from: {google: employee_id}}"},
 		{"targets: [google]", "targets: [google]\nfile_targets: {google: g.csv}"},
 		{"targets: [google]", "targets: [google, entra]\n" + strings.TrimSpace(entraIDs)},
 		{"targets: [google]", "targets: [active_directory]"},

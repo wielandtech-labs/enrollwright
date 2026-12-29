@@ -124,7 +124,7 @@ func TestPendingDisables(t *testing.T) {
 func TestKnownAccounts(t *testing.T) {
 	s, _ := newStore(t)
 	account := func(number, id string, enabled bool) SeenAccount {
-		return SeenAccount{KnownAccount{Connector: "google (file)", Target: "google", StudentNumber: number, TargetID: id}, enabled}
+		return SeenAccount{KnownAccount{Connector: "google (file)", Target: "google", StudentNumber: number, TargetID: id}, enabled, 0}
 	}
 	save := func(now time.Time, accounts ...SeenAccount) {
 		t.Helper()

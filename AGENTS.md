@@ -50,6 +50,7 @@ internal/planstore/      saved plans, their states and approvals
 internal/guard/          limits and refusals
 internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans
+internal/adopt/          link accounts that exist already
 internal/audit/          append-only log
 internal/passwords/      first passwords, their word lists and the printed sheet
 internal/connector/      ad, entra, google, file, contracttest

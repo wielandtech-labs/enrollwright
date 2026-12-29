@@ -48,6 +48,9 @@ type Existing struct {
 	OUs          []string       // from core.OULister; not nil if the target can create OUs
 	Groups       []string       // from core.GroupLister; nil if the target can't list groups, empty if it has none
 	Capabilities core.Capabilities
+	// OtherNumbers holds the student numbers that are not in the target's own place
+	// for them, by target ID. Only the search for matches uses them.
+	OtherNumbers map[string]string
 }
 
 // Input is what a plan is made from. The order of the lists, other than

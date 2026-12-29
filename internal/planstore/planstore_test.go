@@ -153,6 +153,7 @@ func (f *fixture) newPlan(creates int) NewPlan {
 	}
 	if in.Checked, err = guard.Check(guard.Input{
 		Plan: made, Existing: input.Existing, Students: input.Students, ManagedOUs: f.settings.Placement.ManagedOUs, MaxDisablePercent: 2,
+		Scanned: map[config.Target]bool{config.TargetGoogle: true},
 	}); err != nil {
 		f.t.Fatal(err)
 	}

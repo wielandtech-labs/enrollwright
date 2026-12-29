@@ -63,7 +63,8 @@ func check(c core.Change) error {
 		required = []string{core.KeyStudentNumber, core.KeyUsername, core.KeyEnabled, core.KeyPlacement}
 		optional, fields = []string{core.KeyEmail, core.KeyMustChangePassword}, true
 	case core.ChangeUpdate:
-		optional, fields = []string{core.KeyEmail}, true
+		// The student number links the account, and nothing else may go with it.
+		optional, fields = []string{core.KeyEmail, core.KeyStudentNumber}, true
 	case core.ChangeDisable, core.ChangeEnable:
 		required = []string{core.KeyEnabled}
 	case core.ChangeAddGroup:
@@ -95,6 +96,9 @@ func check(c core.Change) error {
 		return fmt.Errorf("%s can only be true", core.KeyMustChangePassword)
 	}
 
+	if _, ok := c.After[core.KeyStudentNumber]; ok && utf8.RuneCountInString(c.StudentNumber) > maxStudentNumber {
+		return fmt.Errorf("the student number is longer than %d characters, the limit of employeeID in AD", maxStudentNumber)
+	}
 	needsPassword := c.Kind == core.ChangeCreate || c.Kind == core.ChangeSetPassword
 	if needsPassword == c.Password.IsZero() {
 		return errors.New("the password is missing, or this kind of change can't set one")
@@ -111,9 +115,6 @@ func check(c core.Change) error {
 		if enabled != "true" && enabled != "false" {
 			return errors.New("enabled must be true or false")
 		}
-		if utf8.RuneCountInString(c.StudentNumber) > maxStudentNumber {
-			return fmt.Errorf("the student number is longer than %d characters, the limit of employeeID in AD", maxStudentNumber)
-		}
 	case core.ChangeDisable, core.ChangeEnable:
 		if enabled != strconv.FormatBool(c.Kind == core.ChangeEnable) {
 			return errors.New("the enabled value contradicts the kind of change")
@@ -121,6 +122,9 @@ func check(c core.Change) error {
 	case core.ChangeUpdate:
 		if len(values) == 0 {
 			return errors.New("the change has nothing to update")
+		}
+		if number, ok := values[core.KeyStudentNumber]; ok && (number != c.StudentNumber || len(values) > 1) {
+			return errors.New("a change that links an account must set only the student's own number")
 		}
 	}
 	return nil
@@ -294,6 +298,9 @@ func (c Connector) edit(ctx context.Context, change core.Change) (core.Result, e
 	switch f.StudentNumber {
 	case change.StudentNumber:
 	case "":
+		if _, links := change.After[core.KeyStudentNumber]; links {
+			break
+		}
 		return core.Result{}, fmt.Errorf("the account is not linked to a student: %w", core.ErrRefused)
 	default:
 		return core.Result{}, fmt.Errorf("the account is linked to another student: %w", core.ErrRefused)
@@ -315,6 +322,13 @@ func (c Connector) edit(ctx context.Context, change core.Change) (core.Result, e
 	}
 	if stale {
 		return core.Result{}, core.ErrStaleVersion
+	}
+	if f.StudentNumber == "" {
+		if _, exists, err := c.linked(ctx, change.StudentNumber); err != nil {
+			return core.Result{}, err
+		} else if exists {
+			return core.Result{}, fmt.Errorf("the student already has another account: %w", core.ErrRefused)
+		}
 	}
 	if err := c.write(ctx, f, change); err != nil {
 		return core.Result{}, err
@@ -407,6 +421,10 @@ func (c Connector) update(ctx context.Context, f found, after map[string]string)
 	}
 	for _, key := range slices.Sorted(maps.Keys(after)) {
 		value := after[key]
+		if key == core.KeyStudentNumber {
+			set(attrStudentNumber, value)
+			continue
+		}
 		if key != core.KeyEmail {
 			set(attributeFor(key), value)
 			continue

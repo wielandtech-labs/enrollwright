@@ -22,16 +22,21 @@ const (
 	timeForReading = 30 * time.Minute
 )
 
-// retry calls fn until it succeeds, fails for good or has been tried often
+// Retry calls fn until it succeeds, fails for good or has been tried often
 // enough. It returns the last error of fn, or the context's if that ended a wait.
 //
 // Fn is never interrupted, so that a change isn't cut off halfway. It gets a
 // context that ends only when the call takes too long.
-func retry(ctx context.Context, fn func(context.Context) error) error {
+func Retry(ctx context.Context, fn func(context.Context) error) error {
 	return retryWithin(ctx, timeForOneCall, fn)
 }
 
-// retryWithin is retry with another limit for each call.
+// RetryReading is Retry for listing a whole target, which can take long.
+func RetryReading(ctx context.Context, fn func(context.Context) error) error {
+	return retryWithin(ctx, timeForReading, fn)
+}
+
+// retryWithin is Retry with another limit for each call.
 func retryWithin(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
 	for try := 1; ; try++ {
 		if err := ctx.Err(); err != nil {

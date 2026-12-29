@@ -50,7 +50,7 @@ func Parse(name string, data []byte) (*Settings, error) {
 func (c *checker) settings(node *yaml.Node, out *Settings) {
 	root := c.section(node, "", 1,
 		"district", "source", "targets", "allow_ad_and_entra", "file_targets", "active_directory", "username", "email",
-		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra")
+		"password", "placement", "groups", "fields", "lifecycle", "rollover", "limits", "dashboard", "google", "entra", "adopt")
 
 	district := root.section("district", "timezone")
 	required(district, "timezone", "an IANA time zone, such as America/Detroit", &out.District.Timezone, parseTimezone)
@@ -161,6 +161,7 @@ func (c *checker) settings(node *yaml.Node, out *Settings) {
 	c.dashboard(root, out)
 	c.google(root, out)
 	c.entra(root, out) // after targets, placement and groups
+	c.adopt(root, out)
 }
 
 // template reports every mistake in a template that has been read. An empty one
@@ -257,10 +258,9 @@ func (c *checker) targets(root *section, out *Settings) {
 }
 
 func (c *checker) fileTargets(root *section, out *Settings) {
-	all := []Target{TargetAD, TargetEntra, TargetGoogle}
 	s := root.section("file_targets", string(TargetAD), string(TargetEntra), string(TargetGoogle))
 	users := map[string]Target{} // path to the target that uses it
-	for _, target := range all {
+	for _, target := range allTargets {
 		key, path := string(target), ""
 		if !optional(s, key, "the path of a CSV file, in 'single quotes'", &path, parseText) || path == "" {
 			continue

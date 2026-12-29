@@ -42,6 +42,9 @@ func adOptions(settings *config.Settings, secretsFolder string) (ad.Options, err
 		return ad.Options{}, fmt.Errorf("connecting to Active Directory needs the password of its service account: %w", err)
 	}
 	options := ad.Options{Domain: d.Domain, User: d.User, Password: password, Controller: d.Controller, CAFile: d.CAFile}
+	if field := settings.NumberFields[config.TargetAD]; field != config.NumberInUsername {
+		options.NumberFrom = string(field)
+	}
 	for _, names := range settings.Placement.ManagedOUs {
 		path, err := rules.Placement(config.TargetAD, names)
 		if err != nil {

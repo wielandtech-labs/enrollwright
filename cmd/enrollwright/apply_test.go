@@ -192,8 +192,8 @@ func TestApplyPartly(t *testing.T) {
 		d.plan(0, "show", "1")
 		d.wantOutput("Plan 1: partial", "20 of 40 changes are made.")
 
-		// Someone takes a new student's username in Google.
-		row := "x,,30ASMITH,x@example.org,true,/Staff,,false,\n"
+		// Someone gives a new student's username to another one in Google.
+		row := "x,001009,30ASMITH,x@example.org,true,/Staff,,false,\n"
 		write(t, d.directory, readFile(t, d.directory)+row)
 		d.target(0, "enable", "google")
 		d.applyPlan(12, "1")

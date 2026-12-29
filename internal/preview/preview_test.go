@@ -70,6 +70,11 @@ func newInput(t *testing.T, settings string, dir *directory, imports ...[]core.S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err := db.SaveAdoptScan(t.Context(), func(int64) (store.AdoptScan, error) {
+		return store.AdoptScan{Person: "tester", FinishedAt: today, Targets: map[string]string{dir.Name(): "active_directory"}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, students := range imports {
 		if _, err := db.SaveImport(t.Context(), store.Import{Source: "a.csv", FileHash: "x", MappingHash: "y", ImportedAt: today}, students); err != nil {
 			t.Fatal(err)

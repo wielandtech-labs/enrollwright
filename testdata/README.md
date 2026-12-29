@@ -41,7 +41,7 @@ Two files must be rejected if imported after `01-spring.csv`, leaving the earlie
 | Account | Expected result of an adoption scan |
 | --- | --- |
 | `29idunn` | Already linked to Ivy Dunn |
-| `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email |
+| `31jobriennune` | Proposed match for José O'Brien-Núñez, by expected email. José gets no other account until a person decides |
 | `itadmin` | Never touched, because it is an admin outside the student OUs |
 
 `directory/empty.csv` has the same header and no accounts, to test a district that starts from nothing.
