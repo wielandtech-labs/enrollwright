@@ -121,12 +121,27 @@ func TestPlanLimits(t *testing.T) {
 		{core.ChangeCreate, 0, 0, 2, false},
 		{core.ChangeCreate, 0, 25, 2, false},
 		{core.ChangeCreate, 0, 26, 2, true},
+
+		// The same for accounts that are turned on.
+		{core.ChangeEnable, 1000, 100, 2, false},
+		{core.ChangeEnable, 1000, 101, 2, true},
+		{core.ChangeEnable, 100, 25, 2, false},
+		{core.ChangeEnable, 100, 26, 2, true},
 	} {
 		in := input(t, tt.active)
 		in.MaxDisablePercent = tt.percent
 		first := 0
-		if tt.kind == core.ChangeCreate {
+		if tt.kind != core.ChangeDisable {
 			first = 50_000
+		}
+		if tt.kind == core.ChangeEnable {
+			existing := in.Existing[google]
+			for i := range tt.count {
+				existing.Accounts = append(existing.Accounts, core.Account{
+					TargetID: "id-" + number(first+i), StudentNumber: number(first + i), Placement: "/Students/300", Version: "1",
+				})
+			}
+			in.Existing[google] = existing
 		}
 		in.add(google, tt.kind, first, tt.count, "/Students/300")
 		c := check(t, in)

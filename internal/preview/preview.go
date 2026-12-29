@@ -81,6 +81,10 @@ type Preview struct {
 	Held        []plan.Step
 	HeldProblem string
 
+	// Seen holds the account of each student who has exactly one in a target. Save
+	// it with every plan, so that a later one notices if an account is gone.
+	Seen []store.SeenAccount
+
 	settings *config.Settings
 	students map[string]core.Student
 }
@@ -150,7 +154,15 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: schoolYearEnd,
 		SavedUsernames: usernames, Accounts: accounts, Hold: p.Rollover.Hold,
 	}
-	records, err := history(ctx, in, saved)
+	turnOn, err := p.turnedOff(ctx, in, existing)
+	if err != nil {
+		return nil, err
+	}
+	want.TurnOn = turnOn
+	if want.Gone, err = p.compareSeen(ctx, in, existing, saved); err != nil {
+		return nil, err
+	}
+	records, err := p.history(ctx, in, saved)
 	if err != nil {
 		return nil, err
 	}
@@ -215,18 +227,14 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			return nil, err
 		}
 	}
-	neverOn, returning, err := p.turnedOff(ctx, in, existing)
-	if err != nil {
-		return nil, err
-	}
 	check := func(result rules.AccountResult, keepGroups []string) (guard.Checked, error) {
-		// An account that was never on gets a fresh password when it is turned on,
-		// because the one from its creation may be erased and was never printed.
-		// Accounts that were on before are only reported.
+		// Every account gets a new password when it is turned on. An old one could be
+		// known to others, and one from the creation of an account that was never on
+		// may be erased and was never printed.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
 			Students: numbers, Groups: groups, KeepGroups: keepGroups, Reasons: reasons, MustChange: mustChange,
-			Enable: neverOn, SetPassword: neverOn, Returning: returning, CreateOff: createOff,
+			Enable: turnOn, SetPassword: turnOn, CreateOff: createOff,
 		})
 		if err != nil {
 			return guard.Checked{}, err
@@ -270,7 +278,10 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	disabled := map[string]bool{}
 	for _, step := range checked.Steps() {
-		disabled[step.Change.StudentNumber] = true
+		// Accounts that are off already may still be moved.
+		if step.Change.Kind == core.ChangeDisable {
+			disabled[step.Change.StudentNumber] = true
+		}
 	}
 	p.Waiting = slices.DeleteFunc(waiting, func(w Waiting) bool { return !disabled[w.StudentNumber] })
 	return p, nil
@@ -289,7 +300,7 @@ func heldSteps(all, now []plan.Step) []plan.Step {
 }
 
 // history returns what is known about each saved student, in the same order.
-func history(ctx context.Context, in Input, saved []store.SavedStudent) ([]lifecycle.Record, error) {
+func (p *Preview) history(ctx context.Context, in Input, saved []store.SavedStudent) ([]lifecycle.Record, error) {
 	holds, err := in.Students.Holds(ctx, lifecycle.Day(in.Today.In(in.Settings.District.Timezone)))
 	if err != nil {
 		return nil, err
@@ -310,45 +321,84 @@ func history(ctx context.Context, in Input, saved []store.SavedStudent) ([]lifec
 	for i, imp := range newer {
 		imports[i] = lifecycle.Import{At: imp.ImportedAt, FileHash: imp.FileHash}
 	}
+	before := map[string]core.Grade{}
+	if p.Rollover.Comparable {
+		if before, err = in.Students.RolloverGrades(ctx); err != nil {
+			return nil, err
+		}
+	}
 	records := make([]lifecycle.Record, len(saved))
 	for i, s := range saved {
 		missed, _ := slices.BinarySearchFunc(newer, s.LastImportID+1, func(imp store.Import, id int64) int { return cmp.Compare(imp.ID, id) })
 		records[i] = lifecycle.Record{
 			Student: s.Student, InactiveSince: s.InactiveSince, Missed: imports[missed:], HeldUntil: until[s.StudentNumber],
 		}
+		if grade, ok := before[s.StudentNumber]; ok {
+			records[i].GradeBefore, records[i].GradeBeforeYear = grade, p.Rollover.Year
+		}
 	}
 	return records, nil
 }
 
-// turnedOff returns the students whose account Enrollwright created turned off and
-// never turned on, and those whose account it turned off, for each target. Accounts
-// that are on are left out.
-func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.Target]plan.Existing) (neverOn, returning map[config.Target][]string, err error) {
-	off, err := in.Students.TurnedOff(ctx)
+// turnedOff returns the students whose account Enrollwright turned off, or created
+// turned off, for each target. Accounts that are on are left out.
+func (p *Preview) turnedOff(ctx context.Context, in Input, existing map[config.Target]plan.Existing) (map[config.Target][]string, error) {
+	saved, err := in.Students.TurnedOff(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	type account struct{ connector, id, number string }
-	created := make(map[account]bool, len(off))
-	for _, a := range off {
-		created[account{a.Connector, a.TargetID, a.StudentNumber}] = a.Created
+	ours := make(map[account]bool, len(saved))
+	for _, a := range saved {
+		ours[account{a.Connector, a.TargetID, a.StudentNumber}] = true
 	}
-	neverOn, returning = map[config.Target][]string{}, map[config.Target][]string{}
+	off := map[config.Target][]string{}
 	for target, e := range existing {
 		for _, a := range e.Accounts {
-			if a.Enabled {
-				continue // a person turned it on, so its password is in use
-			}
-			isNew, ours := created[account{p.TargetNames[target], a.TargetID, a.StudentNumber}]
-			switch {
-			case isNew:
-				neverOn[target] = append(neverOn[target], a.StudentNumber)
-			case ours:
-				returning[target] = append(returning[target], a.StudentNumber)
+			if !a.Enabled && ours[account{p.TargetNames[target], a.TargetID, a.StudentNumber}] {
+				off[target] = append(off[target], a.StudentNumber)
 			}
 		}
 	}
-	return neverOn, returning, nil
+	return off, nil
+}
+
+// compareSeen fills in Seen. It returns the ID of each account that a student had
+// when an earlier plan was made, if they have none in that target now.
+func (p *Preview) compareSeen(ctx context.Context, in Input, existing map[config.Target]plan.Existing, students []store.SavedStudent) (map[config.Target]map[string]string, error) {
+	known, err := in.Students.KnownAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	earlier := map[string]map[string]string{} // by connector and student number
+	for _, a := range known {
+		if earlier[a.Connector] == nil {
+			earlier[a.Connector] = map[string]string{}
+		}
+		earlier[a.Connector][a.StudentNumber] = a.TargetID
+	}
+	gone := map[config.Target]map[string]string{}
+	for _, target := range in.Settings.Targets {
+		name := p.TargetNames[target]
+		linked := map[string][]core.Account{}
+		for _, a := range existing[target].Accounts {
+			linked[a.StudentNumber] = append(linked[a.StudentNumber], a)
+		}
+		gone[target] = map[string]string{}
+		for _, s := range students {
+			accounts, id := linked[s.StudentNumber], earlier[name][s.StudentNumber]
+			switch {
+			case len(accounts) == 1:
+				p.Seen = append(p.Seen, store.SeenAccount{
+					KnownAccount: store.KnownAccount{Connector: name, Target: string(target), StudentNumber: s.StudentNumber, TargetID: accounts[0].TargetID},
+					Enabled:      accounts[0].Enabled,
+				})
+			case len(accounts) == 0 && id != "":
+				gone[target][s.StudentNumber] = id
+			}
+		}
+	}
+	return gone, nil
 }
 
 // read lists what every target holds now.

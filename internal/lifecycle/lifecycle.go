@@ -4,6 +4,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
@@ -30,6 +31,10 @@ type Record struct {
 	// InactiveSince is when the student was first imported as inactive. It is zero
 	// if that is not known.
 	InactiveSince time.Time
+	// GradeBefore is the student's grade before the SIS could move anyone up in the
+	// summer of the year GradeBeforeYear. That is zero if the grade is not known.
+	GradeBefore     core.Grade
+	GradeBeforeYear int
 	// Missed holds the accepted imports since the last one that had the student,
 	// oldest first. It is empty if the student is in the latest import.
 	Missed []Import
@@ -58,6 +63,9 @@ type Decision struct {
 // Decide goes by the student's status, exit date, missed imports and hold. One
 // who was last seen as inactive has left, even if they are missing now.
 //
+// A graduate is a student who left in grade 12 at the time of year for it, if the
+// SIS gives no reason, or one whom the SIS calls a graduate at any time.
+//
 // Days are those in the district's time zone. An exit date on its own never
 // means that a student left, because active students can have one too.
 func Decide(r Record, settings *config.Settings, now time.Time) Decision {
@@ -70,23 +78,28 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 		return Decision{State: StateOn}
 	case s.Status == core.StatusActive:
 		count, last := countMissed(r.Missed, zone, rules.MissingImportsBeforeInactive)
-		// Exports without inactive students, such as OneRoster files, just leave
-		// graduates out. They get their longer delay with issue #31.
-		_, notSenior := s.Grade.Next()
-		senior := !notSenior && GraduationTime(r.Missed[0].At.In(zone), settings.Rollover.Closes)
-		if count < rules.MissingImportsBeforeInactive || senior {
+		if count < rules.MissingImportsBeforeInactive {
 			return Decision{State: StateMissing, Missed: count}
 		}
 		from, reason = last, fmt.Sprintf("The student was missing from %d imports.", count)
+		// Exports without inactive students, such as OneRoster files, just leave
+		// graduates out.
+		if first := Day(r.Missed[0].At.In(zone)); r.leftWithClass(first, settings) {
+			from, delay = first, rules.GraduateDisableAfter
+			reason += " They were in grade 12 at the end of the school year, so they count as a graduate."
+		}
 	case s.Status == core.StatusInactive:
 		reason = "The student left."
-		if s.ExitReason == guard.ExitGraduated {
-			reason, delay = "The student graduated.", rules.GraduateDisableAfter
+		if s.ExitDate != nil {
+			from = Day(*s.ExitDate) // only a date, whatever its zone
 		} else if !r.InactiveSince.IsZero() {
 			from = Day(r.InactiveSince.In(zone))
 		}
-		if s.ExitDate != nil {
-			from = Day(*s.ExitDate) // only a date, whatever its zone
+		switch {
+		case s.ExitReason == guard.ExitGraduated:
+			reason, delay = "The student graduated.", rules.GraduateDisableAfter
+		case strings.TrimSpace(s.ExitReason) == "" && r.leftWithClass(from, settings):
+			reason, delay = "The student left grade 12 at the end of the school year, so they count as a graduate.", rules.GraduateDisableAfter
 		}
 	case s.Status == core.StatusPreEnrolled && len(r.Missed) == 0 && rules.CreatePreEnrolled:
 		return Decision{State: StateCreateOff}
@@ -113,6 +126,18 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 	return d
 }
 
+// leftWithClass reports whether a student who left on a day was in grade 12 and the
+// whole class may leave then. A student who was in grade 11 in spring was not, even
+// if the SIS has already moved them up.
+func (r Record) leftWithClass(left time.Time, settings *config.Settings) bool {
+	grade := r.Student.Grade
+	if !left.IsZero() && r.GradeBeforeYear == left.Year() {
+		grade = r.GradeBefore
+	}
+	_, notSenior := grade.Next()
+	return !left.IsZero() && grade.Valid() && !notSenior && settings.IsGraduation(left)
+}
+
 // countMissed counts at most one import a day, and never the same file twice, so
 // that trying an export several times doesn't use up the wait. It stops at enough
 // and returns the day of the last import it counted.
@@ -136,11 +161,4 @@ func countMissed(missed []Import, zone *time.Location, enough int) (count int, l
 // to it is never off by an hour.
 func Day(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-}
-
-// GraduationTime reports whether a day is one on which a whole class may leave:
-// from May 1 to the end of the rollover window.
-func GraduationTime(t time.Time, closes config.MonthDay) bool {
-	day := config.MonthDay{Month: t.Month(), Day: t.Day()}
-	return !day.Before(config.MonthDay{Month: time.May, Day: 1}) && !closes.Before(day)
 }

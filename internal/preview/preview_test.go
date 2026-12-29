@@ -228,7 +228,7 @@ func TestStudentsWhoLeft(t *testing.T) {
 }
 
 // A student is taken out of a group that only a former student's record still
-// gives, and the district's own limit counts.
+// gives, former students are taken out of theirs, and the district's own limit counts.
 func TestFormerGroupsAndLimits(t *testing.T) {
 	dir := &directory{ous: []string{"OU=Students", "OU=300,OU=Students"}, groups: []string{"students-300", "students-100"}}
 	var first []core.Student
@@ -243,6 +243,10 @@ func TestFormerGroupsAndLimits(t *testing.T) {
 	for i := 1; i <= 11; i++ {
 		first[i].Status = core.StatusInactive
 	}
+	wantRemoved := []string{"1000 students-100"}
+	for i := 1; i <= 11; i++ {
+		wantRemoved = append(wantRemoved, strconv.Itoa(1000+i)+" students-300")
+	}
 	for percent, want := range map[string]Status{"2": StatusNeedsApproval, "25": StatusReady} {
 		r := mustReport(t, newInput(t, settingsText+"limits: {max_disable_percent: "+percent+"}\n", dir, first), false)
 		if r.Status != want {
@@ -254,7 +258,7 @@ func TestFormerGroupsAndLimits(t *testing.T) {
 				removed = append(removed, c.Number+" "+c.Before[core.KeyGroup])
 			}
 		}
-		if !slices.Equal(removed, []string{"1000 students-100"}) {
+		if !slices.Equal(removed, wantRemoved) {
 			t.Errorf("removed from groups: %q", removed)
 		}
 	}

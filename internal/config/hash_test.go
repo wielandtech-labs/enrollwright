@@ -52,6 +52,8 @@ func TestHash(t *testing.T) {
 		{"s{{ .StudentNumber }}", "t{{ .StudentNumber }}"},
 		{"targets: [google]", "targets: [google]\nlimits: {max_disable_percent: 3}"},
 		{"targets: [google]", "targets: [google]\nrollover: {closes: 08-30}"},
+		{"targets: [google]", "targets: [google]\nlifecycle: {graduates_from: 05-02}"},
+		{"targets: [google]", "targets: [google]\nlifecycle: {holding_ou: /Students/Off}"},
 		{"targets: [google]", "targets: [google]\nfile_targets: {google: g.csv}"},
 		{"targets: [google]", "targets: [google, entra]\n" + strings.TrimSpace(entraIDs)},
 		{"targets: [google]", "targets: [active_directory]"},

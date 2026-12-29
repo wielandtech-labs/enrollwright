@@ -145,6 +145,9 @@ type run struct {
 	// new password for one.
 	hasAccount, resets map[string]bool
 	allListed          bool // existing has every target
+
+	disables map[account]bool // the accounts that the plan disables
+	ours     map[account]bool // those that are off because of Enrollwright
 }
 
 // check looks at the changes that are left, with the directory as it is now.
@@ -197,14 +200,19 @@ func (r *run) check(ctx context.Context) (_ guard.Checked, err error) {
 		return guard.Checked{}, err
 	}
 	neverOn := map[account]bool{}
+	r.ours, r.disables = map[account]bool{}, map[account]bool{}
 	for _, a := range off {
 		for target, name := range r.report.Plan.TargetNames {
-			if a.Created && a.Connector == name {
-				neverOn[account{target, a.StudentNumber}] = true
+			if a.Connector == name {
+				id := account{target, a.StudentNumber}
+				neverOn[id], r.ours[id] = a.Created, true
 			}
 		}
 	}
 	for _, step := range r.report.Plan.Steps {
+		if step.Change.Kind == core.ChangeDisable {
+			r.disables[accountOf(step)] = true
+		}
 		// An account that was never on has no password that has to stop working.
 		if step.Change.Kind == core.ChangeSetPassword && !neverOn[accountOf(step)] {
 			r.resets[step.Change.StudentNumber] = true
@@ -337,8 +345,9 @@ func (r *run) withoutNewAccounts(steps []plan.Step) []plan.Step {
 	})
 }
 
-// withoutHeld leaves out the disables of students who are on hold now. The hold can
-// be newer than the plan.
+// withoutHeld leaves out the disables of students who are on hold now, and what
+// goes with them: the account keeps its OU and groups too. The hold can be newer
+// than the plan. If the account was disabled already, the rest goes on.
 func (r *run) withoutHeld(ctx context.Context, steps []plan.Step) ([]plan.Step, error) {
 	holds, err := r.DB.Holds(ctx, lifecycle.Day(r.Now().In(r.Settings.District.Timezone)))
 	if err != nil {
@@ -348,9 +357,15 @@ func (r *run) withoutHeld(ctx context.Context, steps []plan.Step) ([]plan.Step, 
 	for _, h := range holds {
 		until[h.StudentNumber] = h.Until
 	}
+	disables := map[account]bool{}
+	for _, step := range steps {
+		if step.Change.Kind == core.ChangeDisable {
+			disables[accountOf(step)] = true
+		}
+	}
 	return slices.DeleteFunc(steps, func(step plan.Step) bool {
 		day, held := until[step.Change.StudentNumber]
-		if !held || step.Change.Kind != core.ChangeDisable {
+		if !held || !disables[accountOf(step)] {
 			return false
 		}
 		r.skip(step, "the student is on hold through "+day.Format(time.DateOnly), nil)
@@ -414,6 +429,11 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 			r.skip(step, "", nil)
 			continue
 		}
+		if id := accountOf(step); r.disables[id] && !r.ours[id] && step.Change.Kind != core.ChangeDisable {
+			// It has to stay where they left it.
+			r.skip(step, "someone else turned the account off first", nil)
+			continue
+		}
 		if r.needsFailedOU(step) {
 			r.skip(step, "an OU that it needs could not be created", nil)
 			continue
@@ -440,6 +460,9 @@ func (r *run) apply(ctx context.Context, checked guard.Checked) error {
 				return err
 			}
 			r.latest[accountOf(step)] = result
+			if step.Change.Kind == core.ChangeDisable {
+				r.ours[accountOf(step)] = turned != nil
+			}
 			r.report.Made++
 			r.failures = 0
 			continue
@@ -483,7 +506,7 @@ func (r *run) change(ctx context.Context, step plan.Step) (result core.Result, t
 		return core.Result{}, nil, err
 	}
 	if enabled, ok := c.After[core.KeyEnabled]; ok && ours {
-		turned = &store.Switch{Connector: target.Name(), StudentNumber: c.StudentNumber,
+		turned = &store.Switch{Connector: target.Name(), Target: string(step.Target), StudentNumber: c.StudentNumber,
 			On: enabled == strconv.FormatBool(true), Created: c.Kind == core.ChangeCreate}
 	}
 	return result, turned, nil

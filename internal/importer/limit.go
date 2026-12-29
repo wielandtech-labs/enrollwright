@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
-	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
-	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
@@ -28,9 +26,9 @@ type Limit struct {
 	// MaxDropPercent is config.Limits.MaxImportDropPercent. It is for the drop in
 	// the total and for the students who left, whether or not others joined.
 	MaxDropPercent float64
-	// GraduatesUntil is config.Rollover.Closes. Graduates don't count toward the
-	// limit from May 1 to this day.
-	GraduatesUntil config.MonthDay
+	// Graduation says that a whole class may leave today, so graduates don't count
+	// toward the limit. It is config.Settings.IsGraduation. Nil means never.
+	Graduation func(today time.Time) bool
 	// Accept lets one export past the limit. It is nil unless a person asked.
 	Accept *Acceptance
 }
@@ -121,5 +119,5 @@ func checkDrop(ctx context.Context, db *store.Store, latest store.Import, studen
 			before = append(before, s.Student)
 		}
 	}
-	return guard.CheckImport(before, students, limit.MaxDropPercent, lifecycle.GraduationTime(today, limit.GraduatesUntil))
+	return guard.CheckImport(before, students, limit.MaxDropPercent, limit.Graduation != nil && limit.Graduation(today))
 }

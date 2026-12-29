@@ -8,5 +8,5 @@ file-001006,001006,27scarter,27scarter@students.example.org,true,/Students/300/G
 file-001007,001007,27dfox,27dfox@students.example.org,true,/Students/300/Grade 12,students-300,false,HASH,Dana Fox,Dana,Fox
 file-001008,001008,34ohaddad,34ohaddad@students.example.org,true,/Students/100/Grade 5,students-100,false,HASH,Omar Haddad,Omar,Haddad
 file-001010,001010,36nbeck,36nbeck@students.example.org,true,/Students/100/Grade 3,students-100,false,HASH,Nora Beck,Nora,Beck
-file-001012,001012,29idunn,29idunn@students.example.org,false,/Students/300/Grade 10,students-300,false,HASH,Ivy Dunn,Ivy,Dunn
+file-001012,001012,29idunn,29idunn@students.example.org,false,/Students/Disabled,,false,HASH,Ivy Dunn,Ivy,Dunn
 file-001009,001009,32rstone,32rstone@students.example.org,true,/Students/200/Grade 7,students-200,false,HASH,Riley Stone,Riley,Stone

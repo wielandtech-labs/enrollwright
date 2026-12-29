@@ -219,6 +219,13 @@ func TestAcceptedImportThatFails(t *testing.T) {
 	}
 }
 
+func graduationSettings() *config.Settings {
+	return &config.Settings{
+		Lifecycle: config.Lifecycle{GraduatesFrom: config.MonthDay{Month: time.May, Day: 1}},
+		Rollover:  config.Rollover{Closes: config.MonthDay{Month: time.August, Day: 31}},
+	}
+}
+
 // Graduates leave the count only from May 1 to the end of the rollover window.
 func TestTimeOfGraduation(t *testing.T) {
 	db, students := newDB(t), actives(generated(t, 200))[:100]
@@ -236,6 +243,7 @@ func TestTimeOfGraduation(t *testing.T) {
 	for i := range 10 {
 		students[i].Status, students[i].ExitReason = core.StatusInactive, "graduated"
 	}
+	settings := graduationSettings()
 	for day, tooMany := range map[string]bool{
 		"2027-04-30": true, "2027-05-01": false, "2027-08-31": false, "2027-09-01": true, "2027-12-28": true,
 	} {
@@ -243,7 +251,7 @@ func TestTimeOfGraduation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		limit := Limit{MaxDropPercent: 5, GraduatesUntil: config.MonthDay{Month: time.August, Day: 31}}
+		limit := Limit{MaxDropPercent: 5, Graduation: settings.IsGraduation}
 		if d, err := checkDrop(t.Context(), db, saved, students, today, limit); err != nil || d.TooMany != tooMany {
 			t.Errorf("%s: %+v, %v; want TooMany %v", day, d, err, tooMany)
 		}
@@ -298,7 +306,7 @@ func TestYearIsImported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := Limit{MaxDropPercent: 5, GraduatesUntil: config.MonthDay{Month: time.August, Day: 31}}
+	limit := Limit{MaxDropPercent: 5, Graduation: graduationSettings().IsGraduation}
 	days, saved := 0, 0
 	for day, students := range timeline {
 		data := export(t, students, devdata.FormatMapped, devdata.FaultNone)
