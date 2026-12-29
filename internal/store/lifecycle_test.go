@@ -51,7 +51,7 @@ func TestInactiveSince(t *testing.T) {
 func TestInactiveSinceForOldRows(t *testing.T) {
 	released := migrations
 	setMigrations(t, released[:7])
-	s, path := newStore(t)
+	s, path := oldStore(t)
 	mustExec(t, s.db, `INSERT INTO imports (source, file_hash, imported_at, student_count, active_count) VALUES ('a.csv', 'abc', ?, 2, 1)`, formatTime(testTime))
 	mustExec(t, s.db, `INSERT INTO students (student_number, status, first_name, middle_name, last_name, preferred_name,
 			grade, school_code, grad_year, exit_reason, extra, last_import_id)

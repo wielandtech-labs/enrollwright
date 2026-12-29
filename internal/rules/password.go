@@ -63,3 +63,14 @@ func MustChangePassword(settings *config.Settings, target config.Target, grade c
 	}
 	return false
 }
+
+// MustChangeAfterReset is MustChangePassword for a password that staff reset. In a
+// district with Entra and Google, nobody is asked for a new one: a change in Entra
+// doesn't reach Google, and the two passwords would differ again.
+func MustChangeAfterReset(settings *config.Settings, target config.Target, grade core.Grade) bool {
+	has := func(t config.Target) bool { return slices.Contains(settings.Targets, t) }
+	if has(config.TargetEntra) && has(config.TargetGoogle) && !has(config.TargetAD) {
+		return false
+	}
+	return MustChangePassword(settings, target, grade)
+}

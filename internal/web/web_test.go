@@ -374,7 +374,11 @@ func TestCallbackNeedsItsOwnBrowser(t *testing.T) {
 		"another browser": func() { b.cookies = map[string]string{} },
 		"changed cookie": func() {
 			for name, value := range mine {
-				b.cookies = map[string]string{name: value[:len(value)-2] + "AA"}
+				first := "A"
+				if value[:1] == first {
+					first = "B"
+				}
+				b.cookies = map[string]string{name: first + value[1:]}
 			}
 		},
 		"too late": func() { b.cookies = maps.Clone(mine); b.time = b.time.Add(flowLife) },

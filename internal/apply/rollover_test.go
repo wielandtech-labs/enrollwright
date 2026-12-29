@@ -354,3 +354,63 @@ func TestRolloverResumesWithANewPlan(t *testing.T) {
 	}
 	d.wantRolledOver(1)
 }
+
+// Staff can reset a password while a rollover is going on. That student gets no
+// other one, and the rollover can still be finished.
+func TestRolloverLeavesAResetByStaff(t *testing.T) {
+	t.Parallel()
+	d := newBigDistrict(t, 100)
+	reset := func(number string, at time.Time) {
+		t.Helper()
+		_, err := d.db.AddPasswordReset(t.Context(), store.PasswordReset{
+			StudentNumber: number, Person: "tester", At: at, Ciphertext: []byte("x"), ExpiresAt: at.Add(time.Hour),
+			Accounts: []store.ResetAccount{
+				{Target: "google", Connector: d.dir.Name(), TargetID: "g-" + number},
+				{Target: "entra", Connector: "entra", TargetID: "e-" + number},
+			},
+		})
+		d.must(err)
+	}
+	students := d.students(1)
+	var upper []string
+	for _, s := range students {
+		if s.Grade.String() == "12" {
+			upper = append(upper, s.StudentNumber)
+		}
+	}
+	before, during := upper[0], upper[1]
+	reset(before, d.now.Add(-time.Hour))
+	first := d.preview("12")
+	d.now = d.now.Add(time.Minute)
+	reset(during, d.now)
+	r, err := d.apply(t.Context(), first.ID)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Skipped[0].StudentNumber != during {
+		t.Fatalf("skipped %+v", r.Skipped)
+	}
+	d.now = d.now.Add(time.Minute)
+	rest := d.preview("12")
+	if len(rest.Steps) != 0 {
+		t.Errorf("the new plan has %+v", rest.Steps)
+	}
+	if r, err = d.apply(t.Context(), rest.ID); err != nil || !r.Done() {
+		t.Errorf("%+v, %v", r, err)
+	}
+	if len(d.dir.passwords[before]) != 1 || len(d.dir.passwords[during]) != 0 {
+		t.Errorf("%d and %d new passwords, want 1 and 0", len(d.dir.passwords[before]), len(d.dir.passwords[during]))
+	}
+	if s := d.state(); string(s.State) != "complete" {
+		t.Errorf("the rollover is %s", s.State)
+	}
+
+	// The password from the earlier reset must not be sent again over the newer one.
+	resets, err := d.db.PasswordResets(t.Context())
+	d.must(err)
+	if len(resets) != 2 || resets[0].StudentNumber != before || len(resets[0].Ciphertext) != 0 ||
+		len(resets[0].Accounts) != 1 || resets[0].Accounts[0].Target != "entra" || resets[0].Accounts[0].Done {
+		t.Errorf("the earlier reset: %+v", resets)
+	}
+	if len(resets[1].Ciphertext) == 0 || len(resets[1].Accounts) != 2 {
+		t.Errorf("the later reset: %+v", resets[1])
+	}
+}

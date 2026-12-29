@@ -51,6 +51,17 @@ func generate(simple bool, minLength int, names []string) (core.Secret, bool) {
 	return core.Secret{}, false
 }
 
+// Passphrase makes a new passphrase for a student, also in a district that uses a
+// template for first passwords. The usernames are those of all the student's
+// accounts.
+func Passphrase(s core.Student, usernames []string, minLength int) (core.Secret, error) {
+	password, ok := generate(simpleFor(s.Grade), minLength, append([]string{s.First, s.Middle, s.Last, s.Preferred}, usernames...))
+	if !ok {
+		return core.Secret{}, noPassphrase
+	}
+	return password, nil
+}
+
 // phrase uses each word at most once.
 func phrase(words []string, count, minLength int) string {
 	number := string([]byte{digits[random(len(digits))], digits[random(len(digits))]})

@@ -30,7 +30,8 @@ type View struct {
 // is the only other way to write.
 type Store struct {
 	View
-	lock *flock.Flock
+	lock  *flock.Flock
+	turns turns
 }
 
 // Open opens the database for writing, creates it if it does not exist, and
@@ -80,7 +81,7 @@ func openStore(ctx context.Context, path string, create int) (*Store, error) {
 	if err := erasePasswords(ctx, db, time.Now()); err != nil {
 		return nil, errors.Join(err, db.Close(), lock.Unlock())
 	}
-	return &Store{View: View{db}, lock: lock}, nil
+	return &Store{View: View{db}, lock: lock, turns: turnsFor(path)}, nil
 }
 
 func openForWriting(ctx context.Context, path string, create int) (*sql.DB, error) {
@@ -200,9 +201,17 @@ func (v *View) Close() error {
 	return v.db.Close()
 }
 
-// inTx runs fn in one transaction, which is undone if fn fails.
+// inTx runs fn in one transaction, which is undone if fn fails. Waiting sign-ins
+// go first.
 func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	s.turns.yield(ctx)
 	return inTx(ctx, s.db, fn)
+}
+
+// exec runs one statement that writes. Waiting sign-ins go first.
+func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	s.turns.yield(ctx)
+	return s.db.ExecContext(ctx, query, args...)
 }
 
 func inTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {

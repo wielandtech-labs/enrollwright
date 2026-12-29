@@ -44,6 +44,12 @@ Commands:
                                few active students
   passwords export --school CODE --out FILE --config PATH
                                Write a page with a school's first passwords, to print
+  passwords reset --student-number N --config PATH
+                               Give a student a new password everywhere, and show it once
+  passwords retry --config PATH
+                               Finish the resets that did not reach every directory
+  passwords status --config PATH
+                               List the students whose passwords may differ
   plan create --config PATH    Save what a run would change, to approve and apply
   plan list --config PATH      List the saved plans
   plan show ID --config PATH   Show one plan

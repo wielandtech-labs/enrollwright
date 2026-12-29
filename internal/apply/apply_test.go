@@ -52,8 +52,10 @@ type district struct {
 	// wrap can change how a connector behaves.
 	wrap func(config.Target, core.Connector) core.Connector
 	off  config.Target
-	stop int  // limits.stop_after_failures
-	lost bool // the answer to a change was lost, and its plan was never finished
+	stop int // limits.stop_after_failures
+	// passwords holds who gets a new password, by target.
+	passwords map[config.Target][]string
+	lost      bool // the answer to a change was lost, and its plan was never finished
 }
 
 // emptyDatabase is a database without rows. Copying it is much faster than
@@ -249,7 +251,7 @@ func (d *district) plan(targets ...config.Target) int64 {
 		saved := planstore.NewPlan{Person: "maker", TargetNames: map[config.Target]string{ad: "active_directory (file)", google: "google (file)"}}
 		compare := plan.Input{
 			Targets: targets, Existing: map[config.Target]plan.Existing{}, Groups: []string{"students-200"},
-			Enable: map[config.Target][]string{google: {"3"}, ad: {"3"}},
+			Enable: map[config.Target][]string{google: {"3"}, ad: {"3"}}, SetPassword: d.passwords,
 		}
 		for i := 1; i <= 5; i++ {
 			number := fmt.Sprint(i)
@@ -1258,5 +1260,30 @@ func TestAccountIsOffFirst(t *testing.T) {
 	d.wantDone(id)
 	if text := d.read(google); !strings.Contains(text, "s2@example.org,false,/Students/300,,") {
 		t.Errorf("the group is still there:\n%s", text)
+	}
+}
+
+func TestResetAfterThePlan(t *testing.T) {
+	d := newDistrict(t)
+	d.passwords = map[config.Target][]string{google: {"1", "3"}}
+	d.now = func() time.Time { return time.Now().Add(-time.Hour) }
+	id := d.plan(google)
+	d.now = time.Now
+	d.with(func(in Input) {
+		for number, at := range map[string]time.Time{"1": time.Now(), "3": time.Now().Add(-2 * time.Hour)} {
+			_, err := in.DB.AddPasswordReset(t.Context(), store.PasswordReset{
+				StudentNumber: number, Person: "tester", At: at, ExpiresAt: at.Add(time.Hour),
+				Accounts: []store.ResetAccount{{Target: string(google), Connector: "google (file)", TargetID: "g-" + number}},
+			})
+			d.must(err)
+		}
+	})
+	r, err := d.apply(t.Context(), id)
+	d.must(err)
+	if len(r.Skipped) != 1 || r.Skipped[0].StudentNumber != "1" || !strings.Contains(r.Skipped[0].Why, "staff reset") {
+		t.Errorf("skipped %+v", r.Skipped)
+	}
+	if got := d.handOuts(); got["1"] != "" || got["3"] == "" {
+		t.Errorf("passwords of students 1 and 3: %q, %q", got["1"], got["3"])
 	}
 }

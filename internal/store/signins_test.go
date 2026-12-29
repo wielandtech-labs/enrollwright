@@ -94,3 +94,80 @@ func TestSignInLinks(t *testing.T) {
 		t.Errorf("%d links are left, want only the new one: %v", left, err)
 	}
 }
+
+// On a slow disk, a run holds SQLite's write lock nearly all the time and takes
+// it back at once. People must still be able to sign in.
+func TestSignInDuringSlowWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	run, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Close() }()
+	s, err := OpenSignIns(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var stop atomic.Bool
+	started, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		var once sync.Once
+		for !stop.Load() {
+			err := run.inTx(t.Context(), func(*sql.Tx) error {
+				once.Do(func() { close(started) })
+				time.Sleep(60 * time.Millisecond)
+				return nil
+			})
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	<-started
+	now := time.Date(2027, 7, 1, 4, 0, 0, 0, time.UTC)
+	for _, token := range []string{"one", "two", "three", "four", "five"} {
+		time.Sleep(100 * time.Millisecond) // so that the run is writing again
+		if err := s.SaveSignInLink(t.Context(), token, "tech", now, now.Add(time.Minute)); err != nil {
+			t.Errorf("SaveSignInLink during slow writes: %v", err)
+		}
+	}
+	stop.Store(true)
+	if err := <-done; err != nil {
+		t.Errorf("the run failed: %v", err)
+	}
+}
+
+// A sign-in that hangs must not stop a run.
+func TestRunGoesOnWithoutATurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	run, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Close() }()
+	write := func() time.Duration {
+		start := time.Now()
+		if err := run.EnableTarget(t.Context(), EnabledTarget{Target: "google", Connector: "google", Person: "tech", At: start}); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+
+	hung := run.turns.file()
+	if ok, err := hung.TryRLock(); !ok || err != nil {
+		t.Fatalf("TryRLock = %v, %v", ok, err)
+	}
+	if took := write(); took < maxYield {
+		t.Errorf("the write waited %s for a sign-in, want %s", took, maxYield)
+	}
+	if err := hung.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if took := write(); took >= maxYield {
+		t.Errorf("the write took %s with no sign-in waiting", took)
+	}
+}
