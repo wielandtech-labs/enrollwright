@@ -17,6 +17,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -179,7 +180,29 @@ func openForImport(ctx context.Context, database string, create bool) (*store.St
 
 // readExport imports the export that the settings name. Accept is nil unless a
 // person accepted one that is over the limit.
+//
+// It also keeps track of the yearly rollover, and warns if the window was missed.
 func readExport(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
+	if err := rollover.Prepare(ctx, db, settings, time.Now()); err != nil {
+		return importer.Report{}, err
+	}
+	report, importErr := runImporter(ctx, db, settings, accept, stderr)
+	if importErr == nil {
+		if err := rollover.Record(ctx, db, settings, time.Now()); err != nil {
+			return report, err
+		}
+	}
+	status, err := rollover.Load(ctx, &db.View, settings, time.Now())
+	if err != nil {
+		return report, errors.Join(importErr, err)
+	}
+	if warning := status.Warning(); warning != "" {
+		_, _ = fmt.Fprintf(stderr, "Warning: %s\n", warning)
+	}
+	return report, importErr
+}
+
+func runImporter(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
 	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, GraduatesUntil: settings.Rollover.Closes, Accept: accept}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)

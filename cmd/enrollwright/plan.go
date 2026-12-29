@@ -15,10 +15,14 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/rollover"
+	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -191,9 +195,24 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if yearProblem != "" {
 		return 0, fmt.Errorf("%w: %s Usernames are permanent, so a plan needs the right year", errWrongSchoolYear, yearProblem)
 	}
+	if made.Rollover.State == lifecycle.RolloverMissed {
+		log, err := audit.Open(ctx, db, keys, time.Now)
+		if err != nil {
+			return 0, err
+		}
+		if err := rollover.ReportMissed(ctx, db, log, settings, person, time.Now()); err != nil {
+			return 0, err
+		}
+	}
+	schoolYear := opts.schoolYear
+	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings); schoolYear == 0 && !certain {
+		// The date alone won't show it when the plan is applied. It is zero if
+		// the SIS hasn't shown it either, because then no change needs it.
+		schoolYear, _ = made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
+	}
 	created, err := plans.Create(ctx, planstore.NewPlan{
 		Checked: made.Checked, ImportID: made.Import.ID, Person: person, Usernames: made.Usernames,
-		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: opts.schoolYear,
+		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
 	})
 	if err != nil {
 		return 0, err
@@ -217,6 +236,11 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	}
 	if _, err := fmt.Fprintln(stdout); err != nil {
 		return 0, err
+	}
+	if held := made.RolloverReport().Text(); held != "" {
+		if _, err := fmt.Fprintln(stdout, held); err != nil {
+			return 0, err
+		}
 	}
 	if err := printPlan(ctx, &db.View, settings, p, &plans.Reader, opts, stdout, stderr); err != nil {
 		return 0, err

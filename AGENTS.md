@@ -44,6 +44,7 @@ internal/secrets/        credentials
 internal/importer/       SIS files to core.Student
 internal/rules/          templates, usernames, desired accounts
 internal/lifecycle/      delays, graduates, rollover state
+internal/rollover/       saved grades and state of the yearly rollover
 internal/plan/           compare and order changes
 internal/planstore/      saved plans, their states and approvals
 internal/guard/          limits and refusals

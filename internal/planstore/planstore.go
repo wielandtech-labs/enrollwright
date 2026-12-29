@@ -61,7 +61,7 @@ type NewPlan struct {
 	TargetNames map[config.Target]string
 	Groups      []string // see preview.Preview
 	Servers     map[config.Target]string
-	SchoolYear  int // the year it ends in, if a person said so, or zero
+	SchoolYear  int // the year it ends in, if the import date alone does not show it, or zero
 }
 
 // Created is what Create did.

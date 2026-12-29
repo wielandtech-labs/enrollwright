@@ -19,6 +19,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
 	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
+	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -74,6 +75,12 @@ type Preview struct {
 	// happened, later ones need them. See plan.Input.
 	Groups []string
 
+	Rollover rollover.Status
+	// Held holds the changes that wait for the rollover, without new OUs. It is
+	// empty if HeldProblem says why they can't be worked out.
+	Held        []plan.Step
+	HeldProblem string
+
 	settings *config.Settings
 	students map[string]core.Student
 }
@@ -113,6 +120,13 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		Import: latest, settings: in.Settings,
 		TargetNames: map[config.Target]string{}, Servers: map[config.Target]string{}, students: map[string]core.Student{},
 	}
+	if p.Rollover, err = rollover.Load(ctx, in.Students, in.Settings, in.Today); err != nil {
+		return nil, err
+	}
+	schoolYearEnd := in.SchoolYearEnd
+	if schoolYearEnd == 0 {
+		schoolYearEnd, _ = p.Rollover.SchoolYearEnd(latest.ImportedAt)
+	}
 	existing, accounts, err := p.read(ctx, in)
 	if err != nil {
 		return nil, err
@@ -133,8 +147,8 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	// The grades are as old as the import, so today's date could give a
 	// school year that they don't belong to.
 	want := rules.AccountInput{
-		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: in.SchoolYearEnd,
-		SavedUsernames: usernames, Accounts: accounts,
+		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: schoolYearEnd,
+		SavedUsernames: usernames, Accounts: accounts, Hold: p.Rollover.Hold,
 	}
 	records, err := history(ctx, in, saved)
 	if err != nil {
@@ -195,17 +209,23 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		return nil, err
 	}
 	groups = append(groups, earlier...)
+	var keepGroups []string
+	if want.Hold {
+		if keepGroups, err = rules.HeldGroups(in.Settings, everyone, usernames, want.Today, want.SchoolYearEnd, append(slices.Clone(groups), p.Groups...)); err != nil {
+			return nil, err
+		}
+	}
 	neverOn, returning, err := p.turnedOff(ctx, in, existing)
 	if err != nil {
 		return nil, err
 	}
-	check := func(result rules.AccountResult) (guard.Checked, error) {
+	check := func(result rules.AccountResult, keepGroups []string) (guard.Checked, error) {
 		// An account that was never on gets a fresh password when it is turned on,
 		// because the one from its creation may be erased and was never printed.
 		// Accounts that were on before are only reported.
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
-			Students: numbers, Groups: groups, Reasons: reasons, MustChange: mustChange,
+			Students: numbers, Groups: groups, KeepGroups: keepGroups, Reasons: reasons, MustChange: mustChange,
 			Enable: neverOn, SetPassword: neverOn, Returning: returning, CreateOff: createOff,
 		})
 		if err != nil {
@@ -216,8 +236,26 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
 		})
 	}
-	if p.Checked, err = check(desired); err != nil {
+	if p.Checked, err = check(desired, keepGroups); err != nil {
 		return nil, err
+	}
+	if want.Hold {
+		// What the same run would change if nothing had to wait.
+		want.Hold = false
+		all, err := rules.DesiredAccounts(want)
+		switch {
+		case errors.Is(err, rules.ErrSchoolYearUnknown):
+			p.HeldProblem = "Changes that depend on the graduation year wait for the rollover. They can't be counted until the school year is known."
+		case err != nil:
+			return nil, err
+		default:
+			checked, err := check(all, nil)
+			if err != nil {
+				return nil, err
+			}
+			p.Held = heldSteps(checked.Steps(), p.Checked.Steps())
+		}
+		want.Hold = true
 	}
 
 	// Plan the later disables on their own, to find the accounts that would
@@ -226,7 +264,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	if desired, err = rules.DesiredAccounts(want); err != nil {
 		return nil, err
 	}
-	checked, err := check(desired)
+	checked, err := check(desired, keepGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +274,18 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	}
 	p.Waiting = slices.DeleteFunc(waiting, func(w Waiting) bool { return !disabled[w.StudentNumber] })
 	return p, nil
+}
+
+// heldSteps returns the changes in all that are not in now. An update is held if
+// any part of it is.
+func heldSteps(all, now []plan.Step) []plan.Step {
+	planned := make(map[string]bool, len(now))
+	for _, step := range now {
+		planned[step.Change.ID] = true
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(step plan.Step) bool {
+		return planned[step.Change.ID] || step.Change.Kind == core.ChangeCreateOU
+	})
 }
 
 // history returns what is known about each saved student, in the same order.

@@ -12,6 +12,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
 	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/rules/tmpl"
@@ -55,7 +56,16 @@ type Report struct {
 	Review      []ReviewReport `json:"review"`
 	Waiting     []WaitReport   `json:"waiting"`
 	Missing     []MissReport   `json:"missing"` // active before, but not in the last import
+	Rollover    RolloverReport `json:"rollover"`
 	NamesHidden bool           `json:"names_hidden"`
+}
+
+// RolloverReport says what waits for the yearly rollover.
+type RolloverReport struct {
+	Year        int                     `json:"year"`
+	State       lifecycle.RolloverState `json:"state"`
+	Held        []Count                 `json:"held"`
+	HeldProblem string                  `json:"held_problem,omitempty"` // why Held is empty, if it can't be worked out
 }
 
 // ImportReport describes the import that a preview is based on.
@@ -155,11 +165,43 @@ type Contents struct {
 // Report prepares the preview for output. ShowNames puts in names, usernames and
 // email addresses.
 func (p *Preview) Report(showNames bool) (Report, error) {
-	return NewReport(Contents{
+	report, err := NewReport(Contents{
 		Settings: p.settings, Import: p.Import, TargetNames: p.TargetNames, Students: p.students,
 		Steps: p.Checked.Steps(), Review: p.Checked.Review(), Limits: p.Limits(),
 		Waiting: p.Waiting, Missing: p.Missing,
 	}, showNames)
+	report.Rollover = p.RolloverReport()
+	return report, err
+}
+
+// RolloverReport counts what waits for the rollover.
+func (p *Preview) RolloverReport() RolloverReport {
+	return RolloverReport{p.Rollover.Year, p.Rollover.State, summarize(p.Held, p.settings, p.TargetNames, p.students), p.HeldProblem}
+}
+
+// summarize counts changes by target, school and kind.
+func summarize(steps []plan.Step, settings *config.Settings, targetNames map[config.Target]string, students map[string]core.Student) []Count {
+	type group struct {
+		target, school string
+		kind           core.ChangeKind
+	}
+	counts := map[group]int{}
+	for _, step := range steps {
+		counts[group{targetNames[step.Target], students[step.Change.StudentNumber].School, step.Change.Kind}]++
+	}
+	summary := []Count{}
+	for g, n := range counts {
+		summary = append(summary, Count{g.target, g.school, g.kind, n})
+	}
+	rank := map[string]int{}
+	for i, target := range settings.Targets {
+		rank[targetNames[target]] = i
+	}
+	slices.SortFunc(summary, func(x, y Count) int {
+		return cmp.Or(cmp.Compare(rank[x.Target], rank[y.Target]), cmp.Compare(x.School, y.School),
+			cmp.Compare(slices.Index(kinds, x.Kind), slices.Index(kinds, y.Kind)))
+	})
+	return summary
 }
 
 // NewReport prepares a preview or a saved plan for output. ShowNames is as in
@@ -172,7 +214,7 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 	r := Report{
 		Status: status(len(in.Limits), len(in.Steps)),
 		Import: ImportReport{in.Import.Source, in.Import.ImportedAt, in.Import.StudentCount, in.Import.ActiveCount},
-		Limits: in.Limits, Summary: []Count{}, Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
+		Limits: in.Limits, Summary: summarize(in.Steps, in.Settings, in.TargetNames, in.Students), Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
 		Missing: []MissReport{}, NamesHidden: !showNames,
 	}
 	student := func(number string) Student {
@@ -184,11 +226,6 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 		return out
 	}
 
-	type group struct {
-		target, school string
-		kind           core.ChangeKind
-	}
-	counts := map[group]int{}
 	for _, step := range in.Steps {
 		c := step.Change
 		line := ChangeReport{
@@ -216,20 +253,7 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 			}
 		}
 		r.Changes = append(r.Changes, line)
-		counts[group{line.Target, line.School, c.Kind}]++
 	}
-	for g, n := range counts {
-		r.Summary = append(r.Summary, Count{g.target, g.school, g.kind, n})
-	}
-	rank := map[string]int{}
-	for i, target := range in.Settings.Targets {
-		rank[in.TargetNames[target]] = i
-	}
-	slices.SortFunc(r.Summary, func(x, y Count) int {
-		return cmp.Or(cmp.Compare(rank[x.Target], rank[y.Target]), cmp.Compare(x.School, y.School),
-			cmp.Compare(slices.Index(kinds, x.Kind), slices.Index(kinds, y.Kind)))
-	})
-
 	for _, item := range in.Review {
 		line := ReviewReport{item.Kind, student(item.StudentNumber), item.Detail}
 		// Of all review items, only these two repeat the result of a template.

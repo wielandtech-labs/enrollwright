@@ -301,10 +301,16 @@ func (c *checker) google(root *section, out *Settings) {
 
 func (c *checker) rollover(root *section, out *Settings) {
 	const date = "a date as MM-DD, such as '07-01', but not 02-29"
-	s := root.section("rollover", "opens", "closes", "reset_passwords")
+	s := root.section("rollover", "opens", "closes", "reset_passwords", "ready_percent", "ready_imports")
 	opensOK := optional(s, "opens", date, &out.Rollover.Opens, parseMonthDay)
 	closesOK := optional(s, "closes", date, &out.Rollover.Closes, parseMonthDay)
 	optional(s, "reset_passwords", "true or false", &out.Rollover.ResetPasswords, parseBool)
+	optional(s, "ready_percent", fmt.Sprintf("a number from %d to 100", MinReadyPercent), &out.Rollover.ReadyPercent, parseReadyPercent)
+	optional(s, "ready_imports", fmt.Sprintf("a whole number from 1 to %d", MaxReadyImports), &out.Rollover.ReadyImports,
+		func(s string) (int, bool) {
+			n, ok := parseCount(s)
+			return n, ok && n <= MaxReadyImports
+		})
 
 	if opensOK && closesOK && !out.Rollover.Opens.Before(out.Rollover.Closes) {
 		key := "closes"
@@ -409,11 +415,21 @@ func parseCount(s string) (int, bool) {
 }
 
 func parsePercent(s string) (float64, bool) {
+	n, ok := parseNumber(s)
+	return n, ok && n <= MaxLimitPercent
+}
+
+func parseReadyPercent(s string) (float64, bool) {
+	n, ok := parseNumber(s)
+	return n, ok && n >= MinReadyPercent && n <= 100
+}
+
+func parseNumber(s string) (float64, bool) {
 	if !percentPattern.MatchString(s) {
 		return 0, false
 	}
 	n, err := strconv.ParseFloat(s, 64)
-	return n, err == nil && n <= MaxLimitPercent
+	return n, err == nil
 }
 
 func parseMonthDay(s string) (MonthDay, bool) {

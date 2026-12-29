@@ -16,7 +16,10 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
-const missingReason = "The student was active, but is not in the last import."
+const (
+	missingReason = "The student was active, but is not in the last import."
+	heldReason    = "The change waits for the yearly rollover."
+)
 
 // WriteJSON writes the whole report.
 func (r Report) WriteJSON(w io.Writer) error {
@@ -27,7 +30,7 @@ func (r Report) WriteJSON(w io.Writer) error {
 }
 
 // WriteCSV writes a line for each change, limit, review item, and waiting or
-// missing student, for a spreadsheet. The first column says which of these it is.
+// missing student, and for each kind of change that waits for the rollover, for a spreadsheet. The first column says which of these it is.
 func (r Report) WriteCSV(w io.Writer) error {
 	out := csv.NewWriter(w)
 	write := func(record, target string, s Student, kind, details, reason string) error {
@@ -63,6 +66,11 @@ func (r Report) WriteCSV(w io.Writer) error {
 	}
 	for _, v := range r.Waiting {
 		if err := write("waiting", "", v.Student, string(core.ChangeDisable), v.when(), v.Reason); err != nil {
+			return err
+		}
+	}
+	for _, c := range r.Rollover.Held {
+		if err := write("held", c.Target, Student{School: c.School}, string(c.Kind), fmt.Sprintf("changes: %d", c.Count), heldReason); err != nil {
 			return err
 		}
 	}
@@ -157,6 +165,9 @@ func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 	if len(r.Missing) > 0 {
 		line("\nActive students who are not in the last import: %d. Their accounts stay as they are for now.", len(r.Missing))
 	}
+	if held := r.Rollover.Text(); held != "" {
+		line("\n%s", strings.TrimSuffix(held, "\n"))
+	}
 
 	if details {
 		r.writeDetails(&b)
@@ -171,10 +182,28 @@ func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 	return err
 }
 
-func (r Report) summaryTable() string {
+// Text says what waits for the rollover. It is empty if nothing does.
+func (r RolloverReport) Text() string {
+	if r.HeldProblem != "" {
+		return r.HeldProblem + "\n"
+	}
+	if len(r.Held) == 0 {
+		return ""
+	}
+	total := 0
+	for _, c := range r.Held {
+		total += c.Count
+	}
+	return fmt.Sprintf("Waiting for the rollover of %d (%s), and not made now: %d changes.\n%s", r.Year, r.State, total, countTable(r.Held))
+}
+
+func (r Report) summaryTable() string { return countTable(r.Summary) }
+
+// countTable has a line for each target and school. The counts must be sorted.
+func countTable(counts []Count) string {
 	var used []core.ChangeKind
 	for _, kind := range kinds {
-		if slices.ContainsFunc(r.Summary, func(c Count) bool { return c.Kind == kind }) {
+		if slices.ContainsFunc(counts, func(c Count) bool { return c.Kind == kind }) {
 			used = append(used, kind)
 		}
 	}
@@ -185,13 +214,13 @@ func (r Report) summaryTable() string {
 		header = append(header, strings.ToUpper(string(kind)))
 	}
 	t.row(header...)
-	// The summary is sorted, so the lines of one target and school are together.
-	for i := 0; i < len(r.Summary); {
-		first := r.Summary[i]
+	// They are sorted, so the lines of one target and school are together.
+	for i := 0; i < len(counts); {
+		first := counts[i]
 		cells := make([]string, 2+len(used))
 		cells[0], cells[1] = first.Target, first.School
-		for ; i < len(r.Summary) && r.Summary[i].Target == first.Target && r.Summary[i].School == first.School; i++ {
-			cells[2+slices.Index(used, r.Summary[i].Kind)] = strconv.Itoa(r.Summary[i].Count)
+		for ; i < len(counts) && counts[i].Target == first.Target && counts[i].School == first.School; i++ {
+			cells[2+slices.Index(used, counts[i].Kind)] = strconv.Itoa(counts[i].Count)
 		}
 		t.row(cells...)
 	}

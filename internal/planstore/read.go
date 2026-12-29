@@ -41,8 +41,9 @@ type Plan struct {
 	CreatedBy string
 	ImportID  int64
 	Changes   int
-	// SchoolYear is the year that the school year ends in, if a person had to say
-	// so when the plan was made, and otherwise zero.
+	// SchoolYear is the year that the school year ends in, if the date of the
+	// import doesn't show it: a person said so, or the SIS had moved everyone up.
+	// Otherwise it is zero.
 	SchoolYear int
 
 	// These three are empty unless a person approved the plan.

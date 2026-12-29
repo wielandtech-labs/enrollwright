@@ -22,12 +22,8 @@ var ErrSchoolYearUnknown = errors.New("the school year is not certain between Ju
 func SchoolYearEnd(today time.Time, settings *config.Settings) (int, bool) {
 	today = today.In(settings.District.Timezone)
 	day := config.MonthDay{Month: today.Month(), Day: today.Day()}
-	unsure := config.MonthDay{Month: time.June, Day: 1}
-	if settings.Rollover.Opens.Before(unsure) {
-		unsure = settings.Rollover.Opens
-	}
 	switch {
-	case day.Before(unsure):
+	case day.Before(settings.Rollover.SISMayMove()):
 		return today.Year(), true
 	case settings.Rollover.Closes.Before(day):
 		return today.Year() + 1, true

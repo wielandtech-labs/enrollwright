@@ -217,6 +217,7 @@ func TestPreviewSampleDistrict(t *testing.T) {
 
 		sleepUntil(2027, time.July, 9)
 		d.schoolYear = "2028"
+		d.finishRollover(2027)
 		d.receive("03-after-rollover.csv")
 		d.preview(10, "--details")
 		d.wantOutput("due to be disabled later: 2", "001006   due 2027-08-03  The student graduated.", "001007   due 2027-08-03  The student graduated.")
@@ -427,7 +428,7 @@ func TestPreviewWarnings(t *testing.T) {
 		}
 		d.schoolYear = "2028"
 		d.preview(10)
-		if !strings.Contains(d.stderr, "--school-year is 2028, but the date of the import points to 2027") {
+		if !strings.Contains(d.stderr, "--school-year is 2028, but the last import is from the school year that ends in 2027") {
 			t.Errorf("no warning about the wrong school year: %s", d.stderr)
 		}
 	})
