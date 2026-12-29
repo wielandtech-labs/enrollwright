@@ -201,7 +201,7 @@ func (s *Store) AddHold(ctx context.Context, h Hold, today time.Time) error {
 
 // RemoveHold ends a hold at once. It fails with ErrNoHold if there is none.
 func (s *Store) RemoveHold(ctx context.Context, studentNumber string) error {
-	res, err := s.db.ExecContext(ctx, "DELETE FROM holds WHERE student_number = ?", studentNumber)
+	res, err := s.exec(ctx, "DELETE FROM holds WHERE student_number = ?", studentNumber)
 	if err == nil {
 		var n int64
 		if n, err = res.RowsAffected(); err == nil && n == 0 {

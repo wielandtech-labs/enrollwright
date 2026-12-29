@@ -123,7 +123,7 @@ func (v *View) RolloverGrades(ctx context.Context) (map[string]core.Grade, error
 
 // AddRolloverCheck saves how an import compares with the starting grades.
 func (s *Store) AddRolloverCheck(ctx context.Context, c RolloverCheck) error {
-	if _, err := s.db.ExecContext(ctx, "INSERT INTO rollover_checks (import_id, checked_at, students, moved_up) VALUES (?, ?, ?, ?)",
+	if _, err := s.exec(ctx, "INSERT INTO rollover_checks (import_id, checked_at, students, moved_up) VALUES (?, ?, ?, ?)",
 		c.ImportID, formatTime(c.At), c.Students, c.MovedUp); err != nil {
 		return fmt.Errorf("save the rollover check: %w", err)
 	}
@@ -132,7 +132,7 @@ func (s *Store) AddRolloverCheck(ctx context.Context, c RolloverCheck) error {
 
 // SaveRolloverMissed notes that the audit log has the event for a missed window.
 func (s *Store) SaveRolloverMissed(ctx context.Context, year int, at time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := s.exec(ctx, `
 		INSERT INTO rollovers (year, missed_at) VALUES (?, ?)
 		ON CONFLICT (year) DO UPDATE SET missed_at = excluded.missed_at`, year, formatTime(at)); err != nil {
 		return fmt.Errorf("save the missed rollover: %w", err)

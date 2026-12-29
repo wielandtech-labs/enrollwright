@@ -142,7 +142,7 @@ func (v *View) AdoptRejections(ctx context.Context) ([]AdoptRejection, error) {
 
 // RejectAdoption saves that an account doesn't belong to a student.
 func (s *Store) RejectAdoption(ctx context.Context, r AdoptRejection) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec(ctx, `
 		INSERT INTO adopt_rejections (connector, target_id, student_number, person, at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (connector, target_id, student_number) DO NOTHING`,
 		r.Connector, r.TargetID, r.StudentNumber, r.Person, formatTime(r.At))
@@ -151,7 +151,7 @@ func (s *Store) RejectAdoption(ctx context.Context, r AdoptRejection) error {
 
 // UnrejectAdoption forgets such a rejection. It is no error if there is none.
 func (s *Store) UnrejectAdoption(ctx context.Context, connector, targetID, studentNumber string) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM adopt_rejections WHERE connector = ? AND target_id = ? AND student_number = ?",
+	_, err := s.exec(ctx, "DELETE FROM adopt_rejections WHERE connector = ? AND target_id = ? AND student_number = ?",
 		connector, targetID, studentNumber)
 	return wrapped("take back the rejection of a match", err)
 }

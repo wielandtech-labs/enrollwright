@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,8 +60,11 @@ func passwordsCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		_, _ = fmt.Fprintf(stderr, "enrollwright: %s\n", problem)
 		return 2
 	}
+	if len(args) > 0 && slices.Contains([]string{"reset", "retry", "status"}, args[0]) {
+		return resetCommand(ctx, args, stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "export" {
-		_, _ = fmt.Fprint(stderr, passwordsUsage)
+		_, _ = fmt.Fprint(stderr, passwordsUsage, "\n", resetUsage)
 		return 2
 	}
 	flags := flag.NewFlagSet("passwords export", flag.ContinueOnError)

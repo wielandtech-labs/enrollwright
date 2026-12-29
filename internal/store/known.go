@@ -99,7 +99,7 @@ func (v *View) KnownAccounts(ctx context.Context) ([]KnownAccount, error) {
 // ForgetAccount forgets the student's account in a target, so that they can get a
 // new one. It fails with ErrNotKnown if there is none.
 func (s *Store) ForgetAccount(ctx context.Context, target, studentNumber string) error {
-	res, err := s.db.ExecContext(ctx, "DELETE FROM known_accounts WHERE target = ? AND student_number = ?", target, studentNumber)
+	res, err := s.exec(ctx, "DELETE FROM known_accounts WHERE target = ? AND student_number = ?", target, studentNumber)
 	if err == nil {
 		var n int64
 		if n, err = res.RowsAffected(); err == nil && n == 0 {
