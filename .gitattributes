@@ -1,3 +1,4 @@
 # Checked in byte for byte: tests compare their checksums.
 *.min.js -text
 internal/web/testdata/axe-core/LICENSE* -text
+internal/web/static/htmx.LICENSE -text
