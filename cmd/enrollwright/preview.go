@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
@@ -272,6 +273,10 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	return made, yearProblem, nil
 }
 
+// memoryFiles is empty except in tests of a whole district, for which a file is too
+// slow. By the path under file_targets, it holds the core.Connector to use instead.
+var memoryFiles sync.Map
+
 // openReaders prepares every target in a way that can't write. The credentials of
 // real directories come from the secrets folder. Call closeReaders in the end.
 func openReaders(settings *config.Settings, secretsFolder string) (map[config.Target]core.Reader, error) {
@@ -280,7 +285,10 @@ func openReaders(settings *config.Settings, secretsFolder string) (map[config.Ta
 		var reader core.Reader
 		var err error
 		path, isFile := settings.FileTargets[target]
+		inMemory, isInMemory := memoryFiles.Load(path)
 		switch {
+		case isFile && isInMemory:
+			reader = inMemory.(core.Connector)
 		case isFile:
 			reader, err = file.OpenReader(string(target), path)
 		case target == config.TargetGoogle:
