@@ -417,18 +417,19 @@ func planList(ctx context.Context, plans *planstore.Reader, settings *config.Set
 	return t.Flush()
 }
 
-func printPlan(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, plans *planstore.Reader, opts planOptions, stdout, stderr io.Writer) error {
+// planReport prepares a saved plan for output.
+func planReport(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, showNames bool) (preview.Report, error) {
 	contents := preview.Contents{
 		Settings: settings, TargetNames: p.TargetNames, Students: map[string]core.Student{},
 		Steps: p.Steps, Review: p.Review, Limits: []preview.LimitReport{}, ByGrade: p.RolloverYear != 0,
 	}
 	var err error
 	if contents.Import, err = view.Import(ctx, p.ImportID); err != nil {
-		return err
+		return preview.Report{}, err
 	}
 	students, err := view.Students(ctx)
 	if err != nil {
-		return err
+		return preview.Report{}, err
 	}
 	for _, s := range students {
 		contents.Students[s.StudentNumber] = s.Student
@@ -438,7 +439,11 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 			Target: p.TargetNames[l.Target], Kind: l.Kind, Accounts: l.Count, ActiveAccounts: l.Active, Detail: l.Detail,
 		})
 	}
-	report, err := preview.NewReport(contents, opts.showNames)
+	return preview.NewReport(contents, showNames)
+}
+
+func printPlan(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, plans *planstore.Reader, opts planOptions, stdout, stderr io.Writer) error {
+	report, err := planReport(ctx, view, settings, p, opts.showNames)
 	if err != nil {
 		return err
 	}
@@ -451,7 +456,7 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 		return err
 	}
 	header := fmt.Sprintf("Plan %d: %s\nMade on %s by %s, from the import of %s on %s.\n", p.ID, p.State,
-		localTime(p.CreatedAt, settings), p.CreatedBy, contents.Import.Source, localTime(contents.Import.ImportedAt, settings))
+		localTime(p.CreatedAt, settings), p.CreatedBy, report.Import.Source, localTime(report.Import.At, settings))
 	approve, apply := "plan approve", "apply"
 	if p.RolloverYear != 0 {
 		approve, apply = "rollover approve", "rollover apply"

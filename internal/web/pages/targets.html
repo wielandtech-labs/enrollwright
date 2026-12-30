@@ -1,0 +1,20 @@
+{{ template "top" . }}
+{{ $admin := .Visitor.May "admin" }}
+{{ with .Data }}
+<p>Plans change a target only while it is on. {{ if .AutoApply }}The service applies plans by itself if they are not over a limit, so a target that is turned on can change at the next run.{{ else }}The service applies no plan by itself.{{ end }}</p>
+{{ $data := . }}{{ range $i, $t := .Targets }}<section class="target" aria-labelledby="t{{ $i }}">
+<h2 id="t{{ $i }}">{{ .Name }}</h2>
+<p>{{ if .On }}On since {{ when .At }}, turned on by {{ .By }}.{{ else }}Off.{{ end }}</p>
+{{ if $admin }}<form class="stack" method="post" action="/targets/switch">
+<input type="hidden" name="target" value="{{ .Target }}">
+<input type="hidden" name="name" value="{{ .Name }}">
+{{ if .On }}<input type="hidden" name="to" value="off">
+<button>Turn off {{ .Name }}</button>
+{{ else }}<input type="hidden" name="to" value="on">
+<div class="check"><input id="looked{{ $i }}" name="looked" type="checkbox" value="yes" required><label for="looked{{ $i }}">I looked at a preview or a plan for {{ .Name }}, and it is right</label></div>
+<button>Turn on {{ .Name }}</button>{{ end }}
+</form>{{ end }}
+</section>
+{{ end }}
+{{ end }}
+{{ template "bottom" . }}

@@ -123,7 +123,7 @@ These review items come from comparing with the directory. Those under [Username
 - **Names:** the output has student numbers. Usernames, email addresses and name fields are named, but their values are left out. OUs and groups are shown, unless a template for them uses a name, the username or an extra column. The OU that an account is in now is shown as the directory has it. `--show-names` shows everything and prints a privacy reminder.
 - **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, and the SIS hasn’t [clearly moved](#when-the-sis-has-moved) either, add `--school-year 2027`, the year it ends in. If the school year is settled and the option says something else, the option is used, with a warning.
 - **Waiting for the rollover:** in summer, the preview counts the changes that [wait for the rollover](#what-waits). They aren’t part of the plan. `plan create` shows them too, but doesn’t save them.
-- **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
+- **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the [dashboard](#dashboard-pages). So are the review items, even if there is nothing to change and no plan is saved. Each preview or run replaces those of the one before.
 - **Targets:** [Active Directory](active-directory-setup.md), [Entra](entra-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). `--secrets` names the folder with the credentials.
 - **Domain controller:** for AD, a preview reads the controller that the last plan used. If that one can’t be reached, it reads another and prints a warning, because the other may not have the latest changes yet.
 
@@ -153,7 +153,7 @@ These review items come from comparing with the directory. Those under [Username
 - **Rollover plans** always need approval, and have [their own commands](#running-the-rollover). While one is approved or started, no other plan is made.
 - **What is saved:** the changes that passed the [refusals](#limits-on-every-run), the review items, the limits that the plan is over, the import, and a hash of the settings. If there is nothing to change, no plan is saved.
 - **School year:** if `--school-year` contradicts the date of the import, or a SIS that has [clearly moved](#when-the-sis-has-moved), no plan is saved, because a wrong year could end up in permanent usernames.
-- **Approval:** the operating system user who approved or rejected a plan is saved with it and in the [audit log](#audit-log), with the reason. The person who made a plan may also approve it.
+- **Approval:** the person who approved or rejected a plan is saved with it and in the [audit log](#audit-log), with the reason. The person who made a plan may also approve it. On the command line, the person is the operating system user. On the [dashboard](#dashboard-pages), it is the sign-in name.
 
 | State | Meaning | Can become |
 | --- | --- | --- |
@@ -697,7 +697,7 @@ If the export gives no exit reason, or the student is just missing from it, a st
 
 **Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
 
-**Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
+**Holds.** Pending disables are stored with their due date and shown in the [dashboard](#dashboard-pages). A technician can hold one there or on the command line, for example for a student finishing summer credit recovery.
 
 | Command | What it does |
 | --- | --- |
@@ -1090,7 +1090,7 @@ dashboard:
 **Who gets in**
 
 - The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
-- A viewer can read, an operator can also approve plans, and an admin can also change settings and [reset passwords](#help-desk-page). Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
+- A viewer can read, an operator can also approve plans and add or end holds, and an admin can also turn targets on or off and [reset passwords](#help-desk-page). The settings file can't be edited in the dashboard. Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
 - Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
 - Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard, except someone who already used an emergency link.
 - Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.
@@ -1100,7 +1100,7 @@ dashboard:
 
 - If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused.
 - Cookies are sent only over HTTPS, and scripts can't read them. Safari doesn't keep them on `http://localhost`.
-- Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site.
+- Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site. The only script is a copy of [htmx](https://htmx.org), and the browser runs no script that is written in a page. htmx is set to keep no pages in the browser, because they have student names in them.
 - Every route names the role it needs. The program does not start if one doesn't.
 
 **Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved. The command needs a settings file without mistakes.
@@ -1112,6 +1112,30 @@ dashboard:
 - The regular 10-minute checks are recorded only if they fail for a reason other than the person being signed out.
 
 **Source code.** Every page links to the exact source of the running version, as the AGPL requires. A normal build links to its commit in this repository. If you change Enrollwright, build it with `make build SOURCE_URL=https://...`. `serve` refuses to start if the build has uncommitted changes and no such link. It can't tell if a commit is missing from this repository, so a fork must always set the link.
+
+### Dashboard pages
+
+| Page | What it shows | Who can change something |
+| --- | --- | --- |
+| Home | The last import, the last scheduled run, the plans that wait for approval or can be applied, and warnings | |
+| Plans | Every plan, newest first. A plan has the limits it is over at the top, then a summary, then its changes, with filters for school, change and target | Operators approve or reject |
+| Pending disables | The students whose accounts will be turned off later, from the last preview or run | |
+| Holds | The current [holds](#account-lifecycle) | Operators add and end them |
+| Review items | What the last preview or run could not decide | |
+| Rollover | The [status](#year-rollover), the newest rollover plan and the students who [did not simply move up](#exceptions) | Operators approve the plan |
+| Audit log | The [events](#audit-log), newest first, by student number and day | |
+| Targets | Which targets are on, and who turned them on | Admins |
+
+- **Who sees what:** viewers, operators and admins see every page, with the names, usernames and email addresses of students. The help desk role sees only [its own page](#help-desk-page).
+- **Approving** needs a reason. If the plan turns accounts off, the person also types how many. It is the number of accounts, so a student with accounts in two directories counts as two. With a wrong number, nothing is approved. A reason to reject is optional.
+- **A plan that has changed:** all rules for [saved plans](#saved-plans) are checked again when the form is sent. If the plan expired while the page was open, the page says why and how to make a new one.
+- **During a run** a form waits up to 30 seconds for the database. Then it changes nothing and says that a run is in progress.
+- **Turning a target on** needs a tick that a preview or a plan was looked at. It is refused if the settings name another directory by then than the page showed.
+- **Starting something:** the dashboard doesn't make or apply plans yet. Each plan shows the command that goes on with it.
+- **Errors** from a directory or the database are not repeated on a page or in the output of `serve`, because they can hold a name. The output names a command that shows them.
+- **Without scripts** every page works. With them, a filter changes the list without loading the page again.
+- **Accessibility:** every page works with the keyboard alone. `make test-browser` opens the pages in Chrome, light and dark and in a wide and a narrow window, and checks them against the rules of WCAG 2.1 AA that [axe-core](https://github.com/dequelabs/axe-core) can test. A program can't find every problem.
+- **Speed:** lists have 100 rows on a page. A plan with 10,000 changes opens in less than two seconds.
 
 ### Hosting student data
 
@@ -1204,7 +1228,7 @@ The dates are a proposal worked back from July 1 and depend on how many hours th
 | M5 Dashboard and installs | Web dashboard, reset page, Windows installer, alerts, guides | A technician who has not seen Enrollwright installs it from the guide |
 | Later | Infinite Campus and Skyward presets, hosted dashboard, direct SIS APIs, staff accounts | Decided after pilots |
 
-Until M5 ships the dashboard, technicians review and approve plans on the command line.
+The dashboard shows and approves plans. Making and applying one, and the steps of the rollover, still need the command line until [issue #100](https://github.com/wielandtech-labs/enrollwright/issues/100) is done.
 
 ## Open questions
 

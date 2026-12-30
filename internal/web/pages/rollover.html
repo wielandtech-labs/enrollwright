@@ -1,0 +1,12 @@
+{{ template "top" . }}
+{{ with .Data }}
+{{ if .NeedsHelp }}<p class="warning"><strong>A person has to do something.</strong></p>{{ end }}
+{{ range .Text }}<p>{{ . }}</p>
+{{ end }}
+{{ if .Plan }}<h2>Newest rollover plan</h2>
+<p><a href="/plans/{{ .Plan.ID }}">Plan {{ .Plan.ID }}</a>: {{ state .Plan.State }}, {{ .Plan.Changes }} change{{ if ne .Plan.Changes 1 }}s{{ end }}, made on {{ when .Plan.CreatedAt }}</p>
+<h2>Students who did not simply move up</h2>
+{{ if .Exceptions }}{{ template "reviewlist" . }}{{ else }}<p>The plan lists none. Without an import from before the summer, it can't compare the grades.</p>{{ end }}
+{{ end }}
+{{ end }}
+{{ template "bottom" . }}

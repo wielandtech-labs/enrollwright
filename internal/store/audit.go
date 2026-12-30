@@ -154,6 +154,36 @@ func (v *View) EachAuditEvent(ctx context.Context, studentNumber string, since t
 	return nil
 }
 
+// AuditSearch says which events AuditEvents returns. Zero values leave a condition out.
+type AuditSearch struct {
+	StudentNumber string
+	Since         time.Time
+	Until         time.Time // not included
+	BeforeID      int64     // for the next page: the ID of the last event so far
+	Limit         int       // required
+}
+
+// AuditEvents returns the newest events first.
+func (v *View) AuditEvents(ctx context.Context, search AuditSearch) ([]AuditEvent, error) {
+	// NOT INDEXED is for the reason that EachAuditEvent has.
+	query, args := "SELECT "+auditColumns+" FROM audit_events NOT INDEXED WHERE true", []any(nil)
+	add := func(condition string, value any) { query, args = query+" AND "+condition, append(args, value) }
+	if search.StudentNumber != "" {
+		add("student_number = ?", search.StudentNumber)
+	}
+	if !search.Since.IsZero() {
+		add("at >= ?", FormatTime(search.Since))
+	}
+	if !search.Until.IsZero() {
+		add("at < ?", FormatTime(search.Until))
+	}
+	if search.BeforeID != 0 {
+		add("id < ?", search.BeforeID)
+	}
+	events, err := queryAll(ctx, v.db, query+" ORDER BY id DESC LIMIT ?", append(args, search.Limit), scanAuditEvent)
+	return events, wrapped("read the audit log", err)
+}
+
 // FormatTime writes a time the way the database holds it: in UTC, and so that
 // text sorts by time.
 func FormatTime(t time.Time) string { return formatTime(t) }

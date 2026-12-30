@@ -17,20 +17,25 @@ var (
 	pageFiles embed.FS
 	//go:embed static/style.css
 	styleSheet []byte
+	// See static/README.md.
+	//go:embed static/htmx.min.js
+	htmx []byte
 
-	pages = template.Must(template.ParseFS(pageFiles, "pages/*.html"))
+	pages = template.Must(template.New("").Funcs(helpers).ParseFS(pageFiles, "pages/*.html"))
 )
 
 // page is what the templates can show.
 type page struct {
 	Title    string
 	Note     string
+	At       string // the link of the menu that this page belongs to
 	Visitor  visitor
 	Provider string // on the sign-in page
 	Start    string
 	Token    string // on the emergency page
 	Limits   []helpdesk.Limit
 	Desk     deskPage
+	Data     any // for the pages that only one template shows
 
 	// render fills these in.
 	Version, SourceURL string
@@ -45,6 +50,9 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, p page) 
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status >= http.StatusBadRequest {
+		w.Header().Set("HX-Refresh", "true") // htmx would show nothing, so it loads the whole page
+	}
 	w.WriteHeader(status)
 	_, _ = out.WriteTo(w) // the browser may be gone
 }
@@ -77,7 +85,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v visitor) {
 		http.Redirect(w, r, "/passwords", http.StatusSeeOther)
 		return
 	}
-	p := page{Title: "Home", Visitor: v}
+	p := page{Title: "Home", Visitor: v, At: "/"}
 	if v.may(accessAdmin) {
 		var err error
 		if p.Limits, err = s.HelpDesk.LimitsReached(r.Context(), s.Now().Add(-limitNotice)); err != nil {
@@ -85,10 +93,21 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v visitor) {
 			p.Note = "Enrollwright can't tell whether someone reached the limit of password resets. Its output on the server has the reason."
 		}
 	}
+	data, err := s.Office.Home(r.Context())
+	if err != nil {
+		s.cantRead(w, r, v, p.Title, err)
+		return
+	}
+	p.Data = data
 	s.render(w, http.StatusOK, "home.html", p)
 }
 
 func (s *Server) style(w http.ResponseWriter, _ *http.Request, _ visitor) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	_, _ = w.Write(styleSheet) // the browser may be gone
+}
+
+func (s *Server) script(w http.ResponseWriter, _ *http.Request, _ visitor) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	_, _ = w.Write(htmx) // the browser may be gone
 }

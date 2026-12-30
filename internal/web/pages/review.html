@@ -1,0 +1,8 @@
+{{ template "top" . }}
+{{ with .Data }}
+{{ if .Plan }}<p><a href="/plans/{{ .Plan }}">Back to plan {{ .Plan }}</a></p>{{ end }}
+{{ if .At.IsZero }}<p>There was no run or preview yet.</p>
+{{ else }}<p>These are the things that {{ if .Plan }}the plan{{ else }}the last run or preview{{ end }} of {{ when .At }} could not decide. They stay on the list until a person fixes the cause.</p>
+{{ template "reviewlist" . }}{{ end }}
+{{ end }}
+{{ template "bottom" . }}

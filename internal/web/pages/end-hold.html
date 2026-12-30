@@ -1,0 +1,19 @@
+{{ template "top" . }}
+{{ with .Data }}
+<dl>
+<dt>Student</dt><dd>{{ template "who" .Hold }}</dd>
+<dt>Student number</dt><dd>{{ .Hold.Number }}</dd>
+<dt>Hold through</dt><dd>{{ .Hold.Until }}</dd>
+<dt>Reason</dt><dd>{{ .Hold.Reason }}</dd>
+</dl>
+<p>If a disable is due, the next plan turns the student's accounts off.</p>
+<form class="stack" method="post" action="/holds/end">
+<input type="hidden" name="student" value="{{ .Hold.Number }}">
+<label for="reason">Reason to end the hold</label>
+<input id="reason" name="reason" value="{{ .Reason }}" maxlength="500" autocomplete="off" required aria-describedby="reason-help">
+<p id="reason-help">Your name and the reason go in the audit log for good, so don't name a student.</p>
+<button>End the hold</button>
+</form>
+{{ end }}
+<p><a href="/holds">Back to the holds</a></p>
+{{ template "bottom" . }}

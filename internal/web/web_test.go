@@ -128,6 +128,7 @@ type site struct {
 	roles    map[config.Role][]string
 	helpDesk []config.HelpDesk
 	desk     fakeDesk
+	office   fakeOffice
 	rolesOK  error
 	events   []audit.Event
 	saveErr  error
@@ -138,8 +139,13 @@ type site struct {
 
 func newSite(t *testing.T, kind config.SignInProvider) *site {
 	t.Helper()
+	return newSiteAt(t, kind, base)
+}
+
+func newSiteAt(t *testing.T, kind config.SignInProvider, address string) *site {
+	t.Helper()
 	b := &site{t: t, idp: newIDP(t), time: time.Date(2027, 7, 1, 12, 0, 0, 0, time.UTC), cookies: map[string]string{}}
-	settings := config.DashboardServer{URL: base, SignIn: kind, ClientID: "app-1"}
+	settings := config.DashboardServer{URL: address, SignIn: kind, ClientID: "app-1"}
 	if kind == config.SignInGoogle {
 		settings.Domain = "example.org"
 		b.roles = map[config.Role][]string{config.RoleAdmin: {"boss@example.org"}, config.RoleViewer: {"tech@example.org"}}
@@ -159,7 +165,7 @@ func newSite(t *testing.T, kind config.SignInProvider) *site {
 		Access: func() (config.Access, error) {
 			return config.Access{Roles: b.roles, HelpDesk: b.helpDesk}, b.rolesOK
 		},
-		HelpDesk: &b.desk,
+		HelpDesk: &b.desk, Office: &b.office,
 		Record: func(_ context.Context, e audit.Event) error {
 			if b.saveErr == nil {
 				b.events = append(b.events, e)
@@ -670,14 +676,16 @@ func TestEveryRouteChecksARole(t *testing.T) {
 			continue
 		}
 		roles, checked := map[access][]config.Role{
-			accessAnyRole: {config.RoleViewer, config.RoleOperator, config.RoleAdmin, config.RoleHelpdesk},
-			accessReset:   {config.RoleAdmin, config.RoleHelpdesk},
-			accessAdmin:   {config.RoleAdmin},
+			accessAnyRole:  {config.RoleViewer, config.RoleOperator, config.RoleAdmin, config.RoleHelpdesk},
+			accessViewer:   {config.RoleViewer, config.RoleOperator, config.RoleAdmin},
+			accessOperator: {config.RoleOperator, config.RoleAdmin},
+			accessReset:    {config.RoleAdmin, config.RoleHelpdesk},
+			accessAdmin:    {config.RoleAdmin},
 		}[r.access]
 		if !checked {
 			t.Errorf("%s %s has no role check that this test knows", r.method, r.path)
 		}
-		target := strings.ReplaceAll(r.path, "{$}", "")
+		target := strings.NewReplacer("{$}", "", "{id}", "7").Replace(r.path)
 		for _, role := range []config.Role{"", config.RoleViewer, config.RoleOperator, config.RoleAdmin, config.RoleHelpdesk} {
 			b := newSite(t, config.SignInGoogle)
 			b.roles = map[config.Role][]string{"boss": {"x"}, config.RoleViewer: {"tech@example.org"}}
@@ -694,7 +702,7 @@ func TestEveryRouteChecksARole(t *testing.T) {
 		}
 	}
 	want := []string{"GET /sign-in", "GET /auth/start", "GET /auth/callback", "POST /sign-out",
-		"GET /local-login", "POST /local-login", "GET /static/style.css", "/"}
+		"GET /local-login", "POST /local-login", "GET /static/style.css", "GET /static/htmx.min.js", "/"}
 	if !slices.Equal(open, want) {
 		t.Errorf("these pages need no sign-in: %q\nwant %q", open, want)
 	}
@@ -783,6 +791,8 @@ func TestPages(t *testing.T) {
 	b.signIn()
 	answers := map[string]*http.Response{
 		"home":        b.get("/"),
+		"plan":        b.get("/plans/7"),
+		"audit log":   b.get("/audit"),
 		"sign-in":     b.get("/sign-in"),
 		"local login": b.get("/local-login?token=%22%3E%3Cscript%3E"),
 		"not found":   b.get("/nothing"),
@@ -791,14 +801,14 @@ func TestPages(t *testing.T) {
 		"other site":  b.send("POST", "/", nil, func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }),
 		"callback":    b.get("/auth/callback"),
 	}
-	loads := regexp.MustCompile(`(?i)<(?:script|img|iframe|object|embed|video|audio|source|base|meta http-equiv)|<link[^>]*href="([^"]*)"|\s(?:src|srcset|style|on\w+)=|<form[^>]*action="([^"]*)"`)
+	loads := regexp.MustCompile(`(?i)<(?:script(?: src="([^"]*)" defer>)?|img|iframe|object|embed|video|audio|source|base|meta http-equiv)|<link[^>]*href="([^"]*)"|\s(?:src|srcset|style|on\w+)=|<form[^>]*action="([^"]*)"`)
 	for name, res := range answers {
 		text := body(t, res)
 		if !strings.Contains(text, `<a href="`+source+`"`) {
 			t.Errorf("%s has no link to the source:\n%s", name, text)
 		}
 		for _, m := range loads.FindAllStringSubmatch(text, -1) {
-			if address := m[1] + m[2]; !strings.HasPrefix(address, "/") || strings.HasPrefix(address, "//") {
+			if address := m[1] + m[2] + m[3]; !strings.HasPrefix(address, "/") || strings.HasPrefix(address, "//") {
 				t.Errorf("%s has %s", name, m[0])
 			}
 		}
@@ -807,7 +817,7 @@ func TestPages(t *testing.T) {
 			strings.Contains(policy, "*") || strings.Contains(policy, "unsafe") {
 			t.Errorf("%s: policy %q", name, policy)
 		}
-		for _, part := range []string{"form-action 'self'", "frame-ancestors 'none'", "base-uri 'none'"} {
+		for _, part := range []string{"script-src 'self';", "connect-src 'self';", "form-action 'self'", "frame-ancestors 'none'", "base-uri 'none'"} {
 			if !strings.Contains(policy, part) {
 				t.Errorf("%s: policy %q, want %s", name, policy, part)
 			}

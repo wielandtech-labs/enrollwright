@@ -256,6 +256,13 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err := db.SavePendingDisables(ctx, pending, time.Now()); err != nil {
 		return nil, "", err
 	}
+	review := make([]store.ReviewItem, 0, len(made.Checked.Review()))
+	for _, item := range made.Checked.Review() {
+		review = append(review, store.ReviewItem{StudentNumber: item.StudentNumber, Kind: string(item.Kind), Detail: item.Detail})
+	}
+	if err := db.SaveLatestReview(ctx, review, time.Now()); err != nil {
+		return nil, "", err
+	}
 	year, certain := made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
 	if opts.schoolYear != 0 && certain && year != opts.schoolYear {
 		yearProblem = fmt.Sprintf("--school-year is %d, but the last import is from the school year that ends in %d. If %d is wrong, so are the graduation years that are worked out from it, and any username made from them.",

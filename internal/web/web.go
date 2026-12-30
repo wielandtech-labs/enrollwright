@@ -43,6 +43,8 @@ type Options struct {
 	UseLink func(ctx context.Context, token string) (createdBy string, err error)
 	// HelpDesk does the work behind the password pages.
 	HelpDesk HelpDesk
+	// Office does the work behind the other pages.
+	Office Office
 
 	Version   string // shown on every page
 	SourceURL string // the exact source of this build, which every page links to
@@ -153,11 +155,30 @@ func visitorFor(who identity, a config.Access) (v visitor, ok bool) {
 func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/{$}", accessAnyRole, s.home},
+		{"GET", "/plans", accessViewer, s.plansPage},
+		{"GET", "/plans/{id}", accessViewer, s.planPage},
+		{"GET", "/plans/{id}/review", accessViewer, s.planReviewPage},
+		{"POST", "/plans/{id}/approve", accessOperator, s.approvePlan},
+		{"POST", "/plans/{id}/reject", accessOperator, s.rejectPlan},
+		{"GET", "/pending", accessViewer, s.pendingPage},
+		{"GET", "/holds", accessViewer, s.holdsPage},
+		{"POST", "/holds/add", accessOperator, s.addHold},
+		{"GET", "/holds/end", accessOperator, s.endHoldPage},
+		{"POST", "/holds/end", accessOperator, s.endHold},
+		{"GET", "/review", accessViewer, s.reviewPage},
+		{"GET", "/rollover", accessViewer, s.rolloverPage},
+		{"GET", "/audit", accessViewer, s.auditPage},
+		{"GET", "/targets", accessViewer, s.targetsPage},
+		{"POST", "/targets/switch", accessAdmin, s.switchTarget},
 		{"GET", "/passwords", accessReset, s.searchPage},
 		{"POST", "/passwords", accessReset, s.search},
 		{"POST", "/passwords/confirm", accessReset, s.confirmPage},
 		{"POST", "/passwords/reset", accessReset, s.resetPassword},
 		// For someone who loads the address of a form's answer again.
+		{"GET", "/plans/{id}/approve", accessViewer, s.planPage},
+		{"GET", "/plans/{id}/reject", accessViewer, s.planPage},
+		{"GET", "/holds/add", accessViewer, s.holdsPage},
+		{"GET", "/targets/switch", accessViewer, s.targetsPage},
 		{"GET", "/passwords/confirm", accessReset, s.searchPage},
 		{"GET", "/passwords/reset", accessReset, s.searchPage},
 		{"GET", "/sign-in", public, s.signInPage},
@@ -167,6 +188,7 @@ func (s *Server) routes() []route {
 		{"GET", "/local-login", public, s.localLoginPage},
 		{"POST", "/local-login", public, s.localLogin},
 		{"GET", "/static/style.css", public, s.style},
+		{"GET", "/static/htmx.min.js", public, s.script},
 		{"", "/", public, s.notFound},
 	}
 }
@@ -194,7 +216,7 @@ func (s *Server) mux(routes []route) (*http.ServeMux, error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	// Not no-referrer, which would also hide the Origin of our own forms.
 	h.Set("Referrer-Policy", "same-origin")
@@ -251,7 +273,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 	id, sess, ok := s.session(r, now)
 	if !ok {
 		if reading {
-			http.Redirect(w, r, "/sign-in?"+nextQuery(r), http.StatusSeeOther)
+			sendTo(w, r, "/sign-in?"+nextQuery(r))
 		} else {
 			s.message(w, http.StatusForbidden, "Sign in again", "Your session has ended. Nothing was changed.")
 		}
@@ -280,7 +302,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 		// a few more minutes, because it can't be sent again afterwards.
 		age := now.Sub(sess.checked)
 		if reading && age >= recheckAfter {
-			http.Redirect(w, r, "/auth/start?silent=1&"+nextQuery(r), http.StatusSeeOther)
+			sendTo(w, r, "/auth/start?silent=1&"+nextQuery(r))
 			return visitor{}, false
 		}
 		if age >= recheckLimit {
@@ -294,6 +316,17 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 		return visitor{}, false
 	}
 	return v, true
+}
+
+// sendTo makes the browser open another address. A script can't follow a redirect to
+// the sign-in provider, so htmx is told to open it as a page.
+func sendTo(w http.ResponseWriter, r *http.Request, address string) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", address)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, address, http.StatusSeeOther)
 }
 
 // roleOf returns the highest role with a rank that the settings give someone, or "".

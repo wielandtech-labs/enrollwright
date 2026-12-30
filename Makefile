@@ -17,7 +17,7 @@ DATE    := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE_URL ?=
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -X main.source=$(SOURCE_URL)
 
-.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses ad-up ad-down test-ad
+.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses ad-up ad-down test-ad test-browser
 
 check: fmt-check license-lines vet lint test vuln
 
@@ -47,10 +47,11 @@ lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
 # The race detector needs a C compiler. The program itself never does. It is too slow
-# for a rollover of a whole district, so that test runs without it.
+# for a whole district, so the tests of a rollover and of a large plan run without it.
 test:
 	CGO_ENABLED=1 go test -race ./...
 	ENROLLWRIGHT_TEST_STUDENTS=10000 go test -run '^TestRolloverResumes$$' ./internal/apply
+	ENROLLWRIGHT_TEST_STUDENTS=11000 go test -run '^TestLargePlanOpensQuickly$$' ./cmd/enrollwright
 
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
@@ -83,3 +84,10 @@ ad-down:
 test-ad: export ENROLLWRIGHT_AD_TEST ?= $(CURDIR)/.ad-test/settings.json
 test-ad:
 	go test -count=1 -v ./internal/connector/ad/...
+
+# Opens the dashboard in Chrome, with the keyboard only and with an accessibility
+# check. Set ENROLLWRIGHT_TEST_BROWSER to the program if it isn't found.
+test-browser: export ENROLLWRIGHT_TEST_BROWSER ?= $(firstword $(foreach name,google-chrome chromium chromium-browser,$(shell command -v $(name))))
+test-browser:
+	@[ -n "$$ENROLLWRIGHT_TEST_BROWSER" ] || { echo "Chrome is not installed, or ENROLLWRIGHT_TEST_BROWSER must name it."; exit 1; }
+	go test -count=1 -v -run '^(TestOnlyWithKeys|TestFiltersInTheBrowser|TestAccessibility)$$' ./internal/web
