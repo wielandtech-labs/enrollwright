@@ -430,17 +430,19 @@ func TestPreviewErrors(t *testing.T) {
 			t.Fatalf("the export was used up: %v", err)
 		}
 
-		// In July, only a person knows which school year the export is for.
+		// In July, only a person knows which school year the export is for. This
+		// district has no accounts yet, so many students wait.
 		sleepUntil(2027, time.July, 9)
 		var stdout, stderr bytes.Buffer
 		code := previewCommand(t.Context(), []string{"--config", d.settings, "--db", d.db}, &stdout, &stderr)
-		if code != 2 || !strings.Contains(stderr.String(), "add --school-year") {
-			t.Errorf("code %d, stderr %q", code, stderr.String())
+		if code != 0 || !strings.Contains(stderr.String(), "students wait") || !strings.Contains(stdout.String(), "grad_year_unknown") {
+			t.Errorf("code %d, stderr %q\n%s", code, stderr.String(), &stdout)
 		}
 		// By September the import is still from July, so nothing is certain.
 		sleepUntil(2027, time.September, 9)
-		if code := previewCommand(t.Context(), []string{"--config", d.settings, "--db", d.db}, &stdout, &stderr); code != 2 {
-			t.Errorf("code %d for an old import, want 2", code)
+		stderr.Reset()
+		if code := previewCommand(t.Context(), []string{"--config", d.settings, "--db", d.db}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "students wait") {
+			t.Errorf("code %d for an old import, stderr %q", code, &stderr)
 		}
 	})
 }

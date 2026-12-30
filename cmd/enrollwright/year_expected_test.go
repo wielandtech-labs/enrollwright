@@ -18,6 +18,7 @@ import (
 // mistake in those is noticed.
 type expectedAccounts struct {
 	yearDistrict
+	sisMoved   bool // clearly, as "rollover status" says
 	rolledOver bool
 	want       map[string]*wantedAccount // by student number
 	gradYears  map[string]int            // what a student's class was at first
@@ -114,6 +115,9 @@ func (e *expectedAccounts) checkNames(target config.Target, accounts []core.Acco
 func (e *expectedAccounts) update(today time.Time, students []core.Student) {
 	for _, s := range students {
 		if _, seen := e.gradYears[s.StudentNumber]; !seen && s.Status == core.StatusActive {
+			if e.format == devdata.FormatPowerSchool && e.waits(today) && !e.sisMoved {
+				continue // nobody knows the class yet, so there must be no account
+			}
 			e.gradYears[s.StudentNumber] = s.GradYear
 		}
 		want := e.want[s.StudentNumber]

@@ -4,7 +4,6 @@ package rules
 
 import (
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -493,7 +492,7 @@ func TestSchoolYearEnd(t *testing.T) {
 	}
 }
 
-func TestSummerStopsOnlyWhenAYearIsNeeded(t *testing.T) {
+func TestSummerHoldsBackOnlyWhoNeedsAYear(t *testing.T) {
 	july := time.Date(2027, time.July, 8, 12, 0, 0, 0, time.UTC)
 	cohortOU := "/Class of {{ .GradYear }}"
 	withYear := pupil("1", "Alex", "Smith")
@@ -507,7 +506,7 @@ func TestSummerStopsOnlyWhenAYearIsNeeded(t *testing.T) {
 		accounts []core.Account
 		saved    []Username
 		yearEnd  int
-		stops    bool
+		waits    bool
 	}{
 		{"new student", district(t, "grade", gradeOU, "google", ""), pupil("1", "Alex", "Smith"), nil, nil, 0, true},
 		{"told the year", district(t, "grade", gradeOU, "google", ""), pupil("1", "Alex", "Smith"), nil, nil, 2028, false},
@@ -525,16 +524,40 @@ func TestSummerStopsOnlyWhenAYearIsNeeded(t *testing.T) {
 			in.Today, in.SchoolYearEnd, in.SavedUsernames = july, tt.yearEnd, tt.saved
 			in.Accounts[config.TargetGoogle] = tt.accounts
 			result, err := DesiredAccounts(in)
-			if errors.Is(err, ErrSchoolYearUnknown) != tt.stops || (err != nil) != tt.stops {
-				t.Fatalf("error = %v, want one: %t", err, tt.stops)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err == nil && len(result.Accounts) != 1 {
+			if tt.waits {
+				expect(t, result, nil, []string{"1:grad_year_unknown"})
+				if len(result.Usernames) != 0 || result.NeedSchoolYear != 1 {
+					t.Errorf("usernames %+v, %d students need the school year", result.Usernames, result.NeedSchoolYear)
+				}
+			} else if len(result.Accounts) != 1 || len(result.Review) != 0 || result.NeedSchoolYear != 0 {
 				t.Errorf("got %+v", result)
 			}
 			if in.Enable[0].GradYear != tt.student.GradYear {
 				t.Error("the caller's student was changed")
 			}
 		})
+	}
+}
+
+// The others get what they would get without the student who waits.
+func TestStudentWithoutYearHoldsUpNobody(t *testing.T) {
+	settings := district(t, "grade", gradeOU, "google", "")
+	known := pupil("2", "Mei", "Li")
+	known.GradYear = 2031
+	in := accountInput(settings, pupil("1", "Alex", "Smith"), known)
+	in.Today = time.Date(2027, time.June, 8, 12, 0, 0, 0, time.UTC)
+	in.Accounts[config.TargetGoogle] = []core.Account{{TargetID: "a", StudentNumber: "3", Username: "x", Email: "x@example.org", Enabled: true}}
+	in.Disable = []string{"3"}
+	result := mustAccounts(t, in)
+	if len(result.Accounts) != 2 || result.Accounts[0].StudentNumber != "2" || !result.Accounts[0].Enabled ||
+		result.Accounts[1].StudentNumber != "3" || result.Accounts[1].Enabled {
+		t.Errorf("accounts: %+v", result.Accounts)
+	}
+	if len(result.Review) != 1 || result.Review[0].StudentNumber != "1" || !strings.Contains(result.Review[0].Detail, "--school-year") {
+		t.Errorf("review: %+v", result.Review)
 	}
 }
 
@@ -611,7 +634,7 @@ func TestCreateOff(t *testing.T) {
 		"1 google 30alee@students.example.org", "1 active_directory 30alee@students.example.org",
 		"2 google 30alee2@students.example.org", "2 active_directory 30alee2@students.example.org",
 		"4 active_directory 30cfox@students.example.org", // the one in Google stays as it is
-	}, []string{"3:template_failed"})
+	}, []string{"3:grad_year_unknown"})
 	for _, a := range got.Accounts {
 		if a.Enabled != (a.StudentNumber == "1") {
 			t.Errorf("%s in %s: enabled is %t", a.StudentNumber, a.Target, a.Enabled)
