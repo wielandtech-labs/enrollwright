@@ -1100,6 +1100,17 @@ The repository includes a small fictional district with spring, transfer and rol
 
 For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left without being marked as graduated, active students would drop by more than the 5% limit.
 
+### Testing a school year
+
+`make year` runs four made-up districts from September 1, 2026 to August 31, 2027, with one run a day: grade and cohort placement, each with AD and Google and with Entra and Google. The usual commands do the work, on a simulated clock. The directories are kept in memory and pass the same tests as the real connectors, but the connectors themselves are not part of this test.
+
+A simulated person approves every plan without looking at it, which is the worst case. The seed decides on which days an export is broken, a directory fails, or a run is stopped or crashes.
+
+- **Every day:** no active student’s account was turned off, no username is shared or changed, and no student has two accounts in a directory.
+- **After each run that nothing went wrong with:** every account is on or off, and in the OU and groups, as the SIS says. The test works this out without Enrollwright’s own rules.
+- **On failure,** the test names the seed, the first bad day and the students, and prints the command to repeat it.
+- **Size:** each pull request runs 500 students and has to finish in five minutes. Every night there are 10,000, with the date as the seed. The usual tests have one district with 50.
+
 ### Testing with Active Directory
 
 `make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs, student groups and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.

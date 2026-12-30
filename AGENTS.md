@@ -24,6 +24,7 @@ Enrollwright creates, updates and disables student accounts from a school distri
 ```sh
 make check      # format, vet, lint, test, vulnerability scan
 go test ./...   # tests only; use this on Windows
+make year       # a simulated school year; run it after changes to the engine
 make ad-up      # start a throwaway Active Directory domain; needs Docker
 make test-ad    # tests against that domain
 make ad-down    # remove it
@@ -54,7 +55,7 @@ internal/adopt/          link accounts that exist already
 internal/audit/          append-only log
 internal/passwords/      first passwords, their word lists and the printed sheet
 internal/reset/          one student's new password in every target, and its retry
-internal/connector/      ad, entra, google, file, contracttest
+internal/connector/      ad, entra, google, file, memory (tests only), contracttest
 internal/web/            dashboard
 internal/devdata/        made-up students, exports and school years
 ```

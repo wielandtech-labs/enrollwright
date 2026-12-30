@@ -17,7 +17,7 @@ DATE    := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE_URL ?=
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -X main.source=$(SOURCE_URL)
 
-.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses ad-up ad-down test-ad
+.PHONY: check fmt fmt-check license-lines vet lint test vuln build cross-build licenses year ad-up ad-down test-ad
 
 check: fmt-check license-lines vet lint test vuln
 
@@ -51,6 +51,17 @@ lint:
 test:
 	CGO_ENABLED=1 go test -race ./...
 	ENROLLWRIGHT_TEST_STUDENTS=10000 go test -run '^TestRolloverResumes$$' ./internal/apply
+
+# A simulated school year in four districts, about a minute side by side. To repeat
+# a failure, give the numbers that it printed.
+YEAR_STUDENTS ?= 500
+YEAR_SEED     ?= 34
+YEAR_TIMEOUT  ?= 5m
+YEAR_DISTRICT ?= .*
+
+year:
+	ENROLLWRIGHT_TEST_STUDENTS=$(YEAR_STUDENTS) ENROLLWRIGHT_TEST_SEED=$(YEAR_SEED) \
+		go test -count=1 -v -timeout $(YEAR_TIMEOUT) -run '^TestSchoolYear$$/^$(YEAR_DISTRICT)$$' ./cmd/enrollwright
 
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
