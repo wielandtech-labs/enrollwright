@@ -12,12 +12,17 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
-// KindMissed is the audit event for a window that closed without approval.
-const KindMissed audit.Kind = "rollover_missed"
+// The events in the audit log about a rollover. Approving its plan has the same
+// event as for any other plan.
+const (
+	KindMissed audit.Kind = "rollover_missed" // the window closed without approval
+	KindFinish audit.Kind = "finish_rollover" // a person ended one that was not all done
+)
 
 // Status is how far the rollover is that counts now.
 type Status struct {
@@ -33,6 +38,8 @@ type Status struct {
 	Comparable bool
 	Latest     *lifecycle.GradeCheck // nil if no import was compared yet
 	NoGrades   bool                  // see lifecycle.Rollover
+	// Plans says how far the plans for the rollover are.
+	Plans planstore.RolloverProgress
 
 	settings *config.Settings
 	reported bool // the audit log has the event for a missed window
@@ -53,7 +60,10 @@ func Load(ctx context.Context, db *store.View, settings *config.Settings, now ti
 	if err != nil {
 		return Status{}, err
 	}
-	r := lifecycle.Rollover{Saved: lifecycle.RolloverState(saved.State), FirstImport: first.ImportedAt, NoGrades: s.NoGrades}
+	if s.Plans, err = planstore.ReadRollover(ctx, db, settings, s.Year, now); err != nil {
+		return Status{}, err
+	}
+	r := lifecycle.Rollover{Saved: savedState(saved.State, s.Plans), FirstImport: first.ImportedAt, NoGrades: s.NoGrades}
 	for _, c := range saved.Checks {
 		r.Checks = append(r.Checks, lifecycle.GradeCheck{At: c.At, Students: c.Students, MovedUp: c.MovedUp})
 	}
@@ -64,6 +74,23 @@ func Load(ctx context.Context, db *store.View, settings *config.Settings, now ti
 	s.Moved, s.GoodImports = r.Moved(settings), r.GoodImports(settings)
 	s.Comparable, s.reported = saved.StartImportID != 0, !saved.MissedAt.IsZero()
 	return s, nil
+}
+
+// savedState returns how far people have taken the rollover, or an empty state. An
+// approval is lost again if its plan expires before it starts. Once a plan has
+// started, some students may have moved, so the rest still has to follow.
+func savedState(saved string, plans planstore.RolloverProgress) lifecycle.RolloverState {
+	switch {
+	case saved != "":
+		return lifecycle.RolloverState(saved)
+	case plans.Applied:
+		return lifecycle.RolloverComplete
+	case plans.Started:
+		return lifecycle.RolloverApplying
+	case plans.Open != nil:
+		return lifecycle.RolloverApproved
+	}
+	return ""
 }
 
 // Prepare keeps the grades from before the summer. Call it before each import,
@@ -145,7 +172,41 @@ func (s Status) SchoolYearEnd(imported time.Time) (int, bool) {
 
 // NeedsPerson reports whether someone has to do something about the rollover.
 func (s Status) NeedsPerson() bool {
-	return s.State == lifecycle.RolloverReady || s.State == lifecycle.RolloverMissed
+	switch s.State {
+	case lifecycle.RolloverReady, lifecycle.RolloverApproved, lifecycle.RolloverApplying, lifecycle.RolloverMissed:
+		return true
+	}
+	return false
+}
+
+// Problem says why there can be no rollover plan now, or nothing if there can.
+func (s Status) Problem() string {
+	switch s.State {
+	case lifecycle.RolloverClosed:
+		if s.Hold {
+			return fmt.Sprintf("the window for the rollover of %d opens on %s", s.Year, s.date(s.settings.Rollover.Opens))
+		}
+		return fmt.Sprintf("the window is closed, and nothing waits for the rollover of %d", s.Year)
+	case lifecycle.RolloverComplete:
+		return fmt.Sprintf("the rollover of %d is finished", s.Year)
+	}
+	return ""
+}
+
+// CheckSchoolYear fails if the grades may still be those of the old school year.
+// Given is the year that a person said the new one ends in, or zero.
+func (s Status) CheckSchoolYear(given int) error {
+	switch {
+	case given == s.Year+1, given == 0 && s.Moved:
+		return nil
+	case given != 0:
+		return fmt.Errorf("--school-year is %d, but the rollover of %d leads to the school year that ends in %d", given, s.Year, s.Year+1)
+	}
+	why := "there are no grades from before the summer to compare with"
+	if s.Latest != nil {
+		why = fmt.Sprintf("in the last import, %d of %d students had moved up one grade (%.1f%%)", s.Latest.MovedUp, s.Latest.Students, s.Latest.Percent())
+	}
+	return fmt.Errorf("the SIS has not clearly moved to the new school year: %s. Check it in the SIS. If it has moved, add --school-year %d", why, s.Year+1)
 }
 
 // Warning is not empty if the window was missed.
@@ -162,6 +223,10 @@ func (s Status) missed() string {
 }
 
 func (s Status) date(d config.MonthDay) string { return fmt.Sprintf("%s %d", d.Month, d.Day) }
+
+func (s Status) expires() string {
+	return s.Plans.Open.Expires().In(s.settings.District.Timezone).Format("January 2 at 15:04")
+}
 
 // Text explains the status to a person.
 func (s Status) Text() string {
@@ -184,15 +249,19 @@ func (s Status) Text() string {
 	case lifecycle.RolloverWaiting:
 		line("The window is open. The SIS does not seem to have moved to the new school year yet.")
 	case lifecycle.RolloverReady:
-		line("The SIS has moved to the new school year. A person can review and approve the rollover.")
+		line("The SIS has moved to the new school year. A person can review and approve the rollover: run \"enrollwright rollover preview\".")
 	case lifecycle.RolloverApproved:
-		line("A person approved the rollover. It has not started.")
+		line("A person approved the rollover. It has not started. To start it before %s, run \"enrollwright rollover apply %d\".", s.expires(), s.Plans.Open.ID)
 	case lifecycle.RolloverApplying:
-		line("The rollover has started and is not finished.")
+		if s.Plans.Open != nil {
+			line("The rollover has started and is not finished. To go on before %s, run \"enrollwright rollover apply %d\".", s.expires(), s.Plans.Open.ID)
+		} else {
+			line("The rollover has started and is not finished, and its plan has expired. For a plan with the rest, run \"enrollwright rollover preview\".")
+		}
 	case lifecycle.RolloverComplete:
 		line("The rollover is finished.")
 	case lifecycle.RolloverMissed:
-		line("The window closed and nobody approved a rollover. No student was moved. A person has to run the rollover late.")
+		line("The window closed and nobody approved a rollover. No student was moved. A person has to run the rollover late: run \"enrollwright rollover preview\".")
 	}
 
 	switch {

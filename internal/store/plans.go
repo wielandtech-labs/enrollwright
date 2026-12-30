@@ -35,7 +35,9 @@ type PlanRow struct {
 	KeyID          string
 	Servers        string // a JSON object
 	ChangesMAC     []byte
-	SchoolYear     int64 // zero if nobody said which
+	SchoolYear     int64  // zero if nobody said which
+	RolloverYear   int64  // zero if the plan is not for a rollover
+	ResetGrades    string // such as "9,10"
 	MAC            []byte
 }
 
@@ -53,35 +55,27 @@ type PlanChangeRow struct {
 }
 
 const planColumns = `id, created_at, created_by, state, coalesce(import_id, 0), settings_hash, target_names, change_count, limits, review,
-	group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, mac`
+	group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, rollover_year, reset_grades, mac`
 
 func scanPlan(scan func(...any) error) (PlanRow, error) {
 	var p PlanRow
 	err := scan(&p.ID, &p.CreatedAt, &p.CreatedBy, &p.State, &p.ImportID, &p.SettingsHash, &p.TargetNames, &p.ChangeCount, &p.Limits, &p.Review,
 		&p.GroupNames, &p.ApprovedBy, &p.ApprovedAt, &p.ApprovalReason, &p.StartedAt, &p.ClosedBy, &p.ClosedReason,
-		&p.KeyID, &p.Servers, &p.ChangesMAC, &p.SchoolYear, &p.MAC)
+		&p.KeyID, &p.Servers, &p.ChangesMAC, &p.SchoolYear, &p.RolloverYear, &p.ResetGrades, &p.MAC)
 	return p, err
 }
 
 // Plans returns every plan, newest first, without its changes.
 func (v *View) Plans(ctx context.Context) ([]PlanRow, error) {
-	rows, err := v.db.QueryContext(ctx, "SELECT "+planColumns+" FROM plans ORDER BY id DESC")
-	if err != nil {
-		return nil, fmt.Errorf("read the plans: %w", err)
-	}
-	defer func() { _ = rows.Close() }() // rows.Err reports any failure
-	var plans []PlanRow
-	for rows.Next() {
-		p, err := scanPlan(rows.Scan)
-		if err != nil {
-			return nil, fmt.Errorf("read the plans: %w", err)
-		}
-		plans = append(plans, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the plans: %w", err)
-	}
-	return plans, nil
+	plans, err := queryAll(ctx, v.db, "SELECT "+planColumns+" FROM plans ORDER BY id DESC", nil, scanPlan)
+	return plans, wrapped("read the plans", err)
+}
+
+// RolloverPlans returns the plans for the rollover of a year, newest first,
+// without their changes.
+func (v *View) RolloverPlans(ctx context.Context, year int) ([]PlanRow, error) {
+	plans, err := queryAll(ctx, v.db, "SELECT "+planColumns+" FROM plans WHERE rollover_year = ? ORDER BY id DESC", []any{year}, scanPlan)
+	return plans, wrapped("read the rollover plans", err)
 }
 
 // Plan returns one plan without its changes, or ErrNoPlan.
@@ -140,11 +134,11 @@ func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes [
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO plans (id, created_at, created_by, state, import_id, settings_hash, target_names, change_count, limits, review,
-				group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, mac)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, rollover_year, reset_grades, mac)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, p.CreatedAt, p.CreatedBy, p.State, p.ImportID, p.SettingsHash, p.TargetNames, p.ChangeCount, p.Limits, p.Review,
 			p.GroupNames, p.ApprovedBy, p.ApprovedAt, p.ApprovalReason, p.StartedAt, p.ClosedBy, p.ClosedReason,
-			p.KeyID, p.Servers, p.ChangesMAC, p.SchoolYear, p.MAC); err != nil {
+			p.KeyID, p.Servers, p.ChangesMAC, p.SchoolYear, p.RolloverYear, p.ResetGrades, p.MAC); err != nil {
 			return err
 		}
 		insert, err := tx.PrepareContext(ctx, `

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -46,7 +47,8 @@ Commands:
 Don't put a student's name in a reason, because the audit log can't be changed.
 
 A plan expires after 24 hours, or earlier when a newer import, a newer plan or a
-change of the settings replaces it.
+change of the settings replaces it. While a rollover is approved or started, there
+can be no new import or plan. "rollover" has its own commands to approve and apply.
 
   --config PATH       The settings file
   --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
@@ -188,6 +190,24 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
+	if opts.rollover {
+		// The same, for what the import can't change.
+		status, err := rollover.Load(ctx, &db.View, settings, time.Now())
+		if err != nil {
+			return 0, err
+		}
+		if problem := status.Problem(); problem != "" {
+			return 0, fmt.Errorf("%w: %s", errNoRollover, problem)
+		}
+		// Once some students have new passwords, the rest of their grades get them too.
+		if earlier := status.Plans.ResetGrades; earlier != "" {
+			grades, err := rollover.ParseGrades(strings.Join(slices.DeleteFunc([]string{earlier, rollover.FormatGrades(opts.resetGrades)}, func(s string) bool { return s == "" }), ","))
+			if err != nil {
+				return 0, err
+			}
+			opts.resetGrades = grades
+		}
+	}
 	made, created, err := savePlan(ctx, planInput{db, keys, settings, plans, person}, opts.previewOptions, stdout, stderr)
 	if err != nil {
 		return 0, err
@@ -220,6 +240,16 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if err := printPlan(ctx, &db.View, settings, p, &plans.Reader, opts, stdout, stderr); err != nil {
 		return 0, err
 	}
+	if opts.rollover && !made.Rollover.Comparable {
+		if _, err := fmt.Fprintln(stdout, "There is no import from before the summer. So this can't list the students who were retained, skipped a grade, changed school or graduated."); err != nil {
+			return 0, err
+		}
+	}
+	if opts.rollover && settings.Rollover.ResetPasswords && len(opts.resetGrades) == 0 {
+		if _, err := fmt.Fprintln(stdout, "The settings have rollover.reset_passwords, but this plan gives nobody a new password for the rollover. To choose the grades, make a new plan with --reset-passwords."); err != nil {
+			return 0, err
+		}
+	}
 	if p.State == planstore.StateNeedsApproval {
 		return previewCodes[preview.StatusNeedsApproval], nil
 	}
@@ -236,7 +266,7 @@ type planInput struct {
 }
 
 // savePlan imports the export and saves a plan. Of the options, it uses the
-// secrets folder and the school year.
+// secrets folder, the school year and those for the rollover.
 func savePlan(ctx context.Context, in planInput, opts previewOptions, stdout, stderr io.Writer) (*preview.Preview, planstore.Created, error) {
 	fail := func(err error) (*preview.Preview, planstore.Created, error) { return nil, planstore.Created{}, err }
 	made, yearProblem, err := previewIn(ctx, in.db, in.settings, opts, false, stdout, stderr)
@@ -258,13 +288,22 @@ func savePlan(ctx context.Context, in planInput, opts previewOptions, stdout, st
 	if err := in.db.SaveSeen(ctx, made.Seen, time.Now()); err != nil {
 		return fail(err)
 	}
+	if err := in.db.SaveGradYears(ctx, made.GradYears); err != nil {
+		return fail(err)
+	}
 	schoolYear := opts.schoolYear
 	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, in.settings); schoolYear == 0 && !certain {
 		// The date alone won't show it when the plan is applied. It is zero if
 		// the SIS hasn't shown it either, because then no change needs it.
 		schoolYear, _ = made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
 	}
+	rolloverYear := 0
+	if opts.rollover {
+		rolloverYear = made.Rollover.Year
+		schoolYear = rolloverYear + 1
+	}
 	created, err := in.plans.Create(ctx, planstore.NewPlan{
+		RolloverYear: rolloverYear, ResetGrades: rollover.FormatGrades(opts.resetGrades),
 		Checked: made.Checked, ImportID: made.Import.ID, Person: in.person, Usernames: made.Usernames,
 		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
 	})
@@ -300,16 +339,34 @@ func planDecide(ctx context.Context, command string, opts planOptions, stdout io
 		_, err = fmt.Fprintf(stdout, "Rejected plan %d. Its usernames stay saved for their students.\n", opts.id)
 		return err
 	}
-	if err := plans.Approve(ctx, opts.id, person, opts.reason); err != nil {
-		return err
-	}
 	p, err := plans.Get(ctx, opts.id)
 	if err != nil {
 		return err
 	}
+	if err := rolloverOnly(p.Plan, opts.rollover, "approve"); err != nil {
+		return err
+	}
+	if err := plans.Approve(ctx, opts.id, person, opts.reason); err != nil {
+		return err
+	}
 	_, err = fmt.Fprintf(stdout, "Approved plan %d with %d changes, as %s. It expires on %s.\n",
 		p.ID, p.Changes, person, localTime(p.Expires(), settings))
+	if err == nil && opts.rollover {
+		_, err = fmt.Fprintf(stdout, "Until then, or until the rollover is done, no command imports an export or makes another plan. To start it, run \"enrollwright rollover apply %d\".\n", p.ID)
+	}
 	return err
+}
+
+// rolloverOnly fails if a rollover plan is used with the command for other plans, or
+// the other way round.
+func rolloverOnly(p planstore.Plan, isRollover bool, command string) error {
+	switch {
+	case p.RolloverYear != 0 && !isRollover:
+		return fmt.Errorf("plan %d is for the rollover of %d. Use \"enrollwright rollover %s %d\"", p.ID, p.RolloverYear, command, p.ID)
+	case p.RolloverYear == 0 && isRollover:
+		return fmt.Errorf("plan %d is not for a rollover", p.ID)
+	}
+	return nil
 }
 
 // readPlans opens the plans without the database's lock.
@@ -363,7 +420,7 @@ func planList(ctx context.Context, plans *planstore.Reader, settings *config.Set
 func printPlan(ctx context.Context, view *store.View, settings *config.Settings, p *planstore.FullPlan, plans *planstore.Reader, opts planOptions, stdout, stderr io.Writer) error {
 	contents := preview.Contents{
 		Settings: settings, TargetNames: p.TargetNames, Students: map[string]core.Student{},
-		Steps: p.Steps, Review: p.Review, Limits: []preview.LimitReport{},
+		Steps: p.Steps, Review: p.Review, Limits: []preview.LimitReport{}, ByGrade: p.RolloverYear != 0,
 	}
 	var err error
 	if contents.Import, err = view.Import(ctx, p.ImportID); err != nil {
@@ -395,6 +452,14 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 	}
 	header := fmt.Sprintf("Plan %d: %s\nMade on %s by %s, from the import of %s on %s.\n", p.ID, p.State,
 		localTime(p.CreatedAt, settings), p.CreatedBy, contents.Import.Source, localTime(contents.Import.ImportedAt, settings))
+	approve, apply := "plan approve", "apply"
+	if p.RolloverYear != 0 {
+		approve, apply = "rollover approve", "rollover apply"
+		header += fmt.Sprintf("For the rollover of %d.\n", p.RolloverYear)
+		if p.ResetGrades != "" {
+			header += fmt.Sprintf("New passwords for grades %s.\n", p.ResetGrades)
+		}
+	}
 	if p.ApprovedBy != "" {
 		header += fmt.Sprintf("Approved on %s by %s: %q\n", localTime(p.ApprovedAt, settings), p.ApprovedBy, p.ApprovalReason)
 	}
@@ -409,14 +474,14 @@ func printPlan(ctx context.Context, view *store.View, settings *config.Settings,
 	case planstore.StateExpired:
 		header += "It can't be used any more: " + p.ClosedReason + ".\n"
 	case planstore.StateNeedsApproval:
-		closing = fmt.Sprintf("%d changes need a person's approval before %s. To approve them, run \"enrollwright plan approve %d\" with --reason. No account was changed.",
-			p.Changes, localTime(p.Expires(), settings), p.ID)
+		closing = fmt.Sprintf("%d changes need a person's approval before %s. To approve them, run \"enrollwright %s %d\" with --reason. No account was changed.",
+			p.Changes, localTime(p.Expires(), settings), approve, p.ID)
 	case planstore.StateReady, planstore.StateApproved:
-		closing = fmt.Sprintf("%d changes may be applied before %s. No account was changed. To apply them, run \"enrollwright apply %d\".",
-			p.Changes, localTime(p.Expires(), settings), p.ID)
+		closing = fmt.Sprintf("%d changes may be applied before %s. No account was changed. To apply them, run \"enrollwright %s %d\".",
+			p.Changes, localTime(p.Expires(), settings), apply, p.ID)
 	case planstore.StateApplying, planstore.StatePartial:
-		closing = fmt.Sprintf("%d of %d changes are made. To go on before %s, run \"enrollwright apply %d\".",
-			len(made), p.Changes, localTime(p.Expires(), settings), p.ID)
+		closing = fmt.Sprintf("%d of %d changes are made. To go on before %s, run \"enrollwright %s %d\".",
+			len(made), p.Changes, localTime(p.Expires(), settings), apply, p.ID)
 	case planstore.StateApplied:
 		closing = fmt.Sprintf("All %d changes are made.", p.Changes)
 	}

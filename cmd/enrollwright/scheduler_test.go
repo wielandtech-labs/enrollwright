@@ -453,7 +453,9 @@ func (d *scheduled) wantRest(first string) {
 	path := filepath.Join(d.t.TempDir(), "google.csv")
 	write(d.t, path, strings.Join(rows, ""))
 	wantFile(d.t, path, "google-1-spring.csv")
-	if n := d.createEvents(); n < 20 || n > 21 { // two events each; one can be sent again
+	// Two events each. The crash can come after the events of a change and before its
+	// result is saved. Then it is sent again, and the connector finds it made.
+	if n := d.createEvents(); n < 20 || n > 22 {
 		d.t.Errorf("%d events for 10 new accounts", n)
 	}
 	d.plan(0, "show", "1")
@@ -554,6 +556,35 @@ func TestScheduleRetriesPasswordResets(t *testing.T) {
 			}
 		}
 		d.reset(0, "status")
+	})
+}
+
+// A run would end a rollover that a person approved, so it waits.
+func TestScheduleWaitsForTheRollover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSchool(t, "")
+		for i := 20; i < 34; i++ {
+			s.rows[fmt.Sprintf("%06d", i)] = active
+		}
+		s.start()
+		s.moveUp()
+		s.settle(time.July, 7) // and 8
+		d := &scheduled{district: s.district, log: &syncBuffer{}}
+		d.schedule("{times: ['13:30', '14:30'], auto_apply: true}") // it is 13:00
+		s.roll(11, []string{"preview"})
+		id := s.lastPlan()
+		s.roll(0, []string{"approve", id, "--reason", "July"})
+		d.serve()
+		d.wait(45 * time.Minute)
+		d.wantRuns()
+		if n := strings.Count(d.log.String(), "A run is due, but it waits: a rollover is waiting to be applied"); n != 1 {
+			t.Errorf("it said %d times that it waits:\n%s", n, d.log)
+		}
+		s.roll(0, []string{"apply", id})
+		s.export()
+		d.wait(5 * time.Minute)
+		d.wantRuns("2027-07-08 13:30 nothing_to_change")
+		d.stop()
 	})
 }
 

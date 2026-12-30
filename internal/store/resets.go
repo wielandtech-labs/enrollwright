@@ -114,6 +114,28 @@ func settleReset(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
+// replaceReset notes that a plan gave an account a newer password than the
+// student's reset did. The one from the reset must not be sent any more. The other
+// accounts of the reset are out of step until the plan reaches them too, or until
+// another reset.
+func replaceReset(ctx context.Context, tx *sql.Tx, passwordID int64, connector, targetID string) error {
+	const theirs = "(SELECT r.id FROM password_resets r JOIN one_time_secrets s ON s.student_number = r.student_number WHERE s.id = ?1)"
+	if _, err := tx.ExecContext(ctx, "DELETE FROM password_reset_accounts WHERE reset_id IN "+theirs+" AND connector = ?2 AND target_id = ?3",
+		passwordID, connector, targetID); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		"UPDATE password_reset_accounts SET done = 0, version = '' WHERE reset_id IN " + theirs,
+		"UPDATE password_resets SET ciphertext = NULL WHERE id IN " + theirs,
+		"DELETE FROM password_resets WHERE id IN " + theirs + " AND id NOT IN (SELECT reset_id FROM password_reset_accounts)",
+	} {
+		if _, err := tx.ExecContext(ctx, query, passwordID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PasswordResets returns the newest reset of each student, in student number order.
 func (v *View) PasswordResets(ctx context.Context) ([]PasswordReset, error) {
 	const what = "read the password resets"

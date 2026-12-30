@@ -114,6 +114,7 @@ This account only runs the service. Enrollwright still signs in to AD [with the 
 | `rejected` | The export was refused. The message says why. Nothing was changed |
 | `failed` | The message says what is wrong. The next run tries again |
 | `interrupted` | The service was stopped during a run. It goes on when it starts again |
+| `a rollover is waiting to be applied` | Apply the rollover, or reject its plan. The run starts after that |
 | `another Enrollwright command is using the database` | Nothing. The run starts when that command has finished |
 
 The messages never name a student. The commands in them do show student numbers.

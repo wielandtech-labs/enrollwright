@@ -204,6 +204,11 @@ type work func(context.Context, *store.Store, *store.ServiceRun) error
 // of the service goes through here. It returns false if the run could not begin, so
 // that it is tried again.
 func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool {
+	// Look without the lock first, so that this doesn't get in the way of the
+	// commands for the rollover each minute.
+	if s.rolloverOpen(ctx) {
+		return false
+	}
 	db, err := store.OpenExisting(ctx, s.files.database)
 	if errors.Is(err, store.ErrAlreadyRunning) {
 		s.complain("lock", "A run is due, but another Enrollwright command is using the database. The run starts when that has finished.")
@@ -221,6 +226,9 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 			s.problems.Printf("Closing the database failed: %v", err)
 		}
 	}()
+	if s.waitForRollover(planstore.CheckNoRollover(ctx, &db.View, s.settings, time.Now())) {
+		return false // it was approved just now
+	}
 	if r.Reason == store.RunSchedule {
 		// A second copy of the service may have done it.
 		saved, err := db.HandledSlot(ctx)
@@ -260,6 +268,26 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 	if err := db.FinishServiceRun(context.WithoutCancel(ctx), r); err != nil {
 		s.problems.Print(err)
 	}
+	return true
+}
+
+// rolloverOpen reports whether a run has to wait, because an import, a plan or a
+// password reset would get in the way of a rollover that a person approved.
+func (s *scheduler) rolloverOpen(ctx context.Context) bool {
+	view, err := store.OpenReadOnly(ctx, s.files.database)
+	if err != nil {
+		return false // taking the lock says what is wrong
+	}
+	defer func() { _ = view.Close() }()
+	return s.waitForRollover(planstore.CheckNoRollover(ctx, view, s.settings, time.Now()))
+}
+
+func (s *scheduler) waitForRollover(err error) bool {
+	if !errors.Is(err, planstore.ErrRolloverOpen) {
+		s.complain("rollover", "")
+		return false // the run itself reports any other error
+	}
+	s.complain("rollover", fmt.Sprintf("A run is due, but it waits: %v", err))
 	return true
 }
 
@@ -379,7 +407,7 @@ func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.Service
 	if err := db.SetServiceRunPlan(ctx, r.ID, r.PlanID); err != nil {
 		return err
 	}
-	report, err := applyIn(ctx, db, keys, s.settings, s.files.secrets, s.person, r.PlanID)
+	report, _, err := applyIn(ctx, db, keys, s.settings, s.person, applyOptions{secrets: s.files.secrets, id: r.PlanID})
 	switch {
 	case errors.Is(err, apply.ErrTargetsOff):
 		r.Outcome = store.RunPlanReady

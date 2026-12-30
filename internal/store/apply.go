@@ -68,6 +68,9 @@ func (s *Store) SaveProgress(ctx context.Context, p ProgressRow, turned *Switch,
 			if err := savePasswordUse(ctx, tx, *password); err != nil {
 				return err
 			}
+			if err := replaceReset(ctx, tx, password.PasswordID, password.Connector, p.TargetID); err != nil {
+				return err
+			}
 		}
 		if turned != nil && turned.Created {
 			if _, err := tx.ExecContext(ctx, saveKnown, turned.Connector, turned.StudentNumber, turned.Target, p.TargetID); err != nil {
