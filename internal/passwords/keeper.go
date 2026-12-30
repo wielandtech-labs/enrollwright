@@ -56,14 +56,18 @@ type Request struct {
 	Username string
 	// New asks for a password that the student didn't have before this plan.
 	New bool
+	// RolloverYear is that of the plan, or zero. An earlier plan for the same
+	// rollover may have given the student a password in some targets. The others then
+	// get the same one, also if the request says New.
+	RolloverYear int
 	// NoAccount says for certain that no target has an account for the student.
 	NoAccount bool
 }
 
 // For returns the student's password and its ID. The same plan always gets the
-// same one. Unless the request says New, a later plan gets it too if an account
-// has it, so that every target ends up with one password even if they are written
-// on different days.
+// same one, and so do the plans for one rollover. Unless the request says New, a
+// later plan gets it too if an account has it, so that every target ends up with
+// one password even if they are written on different days.
 func (k *Keeper) For(ctx context.Context, r Request) (core.Secret, int64, error) {
 	number, now := r.Student.StudentNumber, k.now()
 	saved, chosen, err := k.db.PlanPassword(ctx, r.PlanID, number, now)
@@ -71,6 +75,11 @@ func (k *Keeper) For(ctx context.Context, r Request) (core.Secret, int64, error)
 		return core.Secret{}, 0, err
 	}
 	found := chosen
+	if !found && r.RolloverYear != 0 {
+		if saved, found, err = k.db.RolloverPassword(ctx, r.RolloverYear, r.PlanID, number, now.Add(planstore.Lifetime)); err != nil {
+			return core.Secret{}, 0, err
+		}
+	}
 	if !found && !r.New {
 		// It has to last until this plan can't be applied any more. Otherwise a
 		// resumed run could need another one.

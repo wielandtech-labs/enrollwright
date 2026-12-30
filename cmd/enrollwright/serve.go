@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,13 +37,17 @@ const linkLife = 10 * time.Minute
 
 const serveUsage = `Usage: enrollwright serve --config PATH [--db PATH] [--secrets PATH]
 
-Serves the dashboard until it is stopped. It does not import or change accounts.
+Runs until it is stopped. If the settings have a schedule section, it imports the
+export and makes a plan at those times. It applies a plan only if the settings
+have auto_apply: true and the plan needs no approval. If they have a dashboard
+section, it serves the dashboard. Ctrl+C lets the current change finish first.
 
-  --config PATH    The settings file, with a dashboard section
+  --config PATH    The settings file, with a schedule section, a dashboard section
+                   or both
   --db PATH        The database (default "` + defaultDatabase + `" in the current folder)
   --secrets PATH   The folder of credentials (default "` + defaultSecrets + `" in the current folder).
-                   It needs ` + clientSecretName + ` and, with a certificate,
-                   ` + tlsKeyName + `
+                   The dashboard needs ` + clientSecretName + ` and, with a
+                   certificate, ` + tlsKeyName + `
 `
 
 const webUsage = `Usage: enrollwright web local-login --config PATH [--db PATH] [--secrets PATH]
@@ -57,9 +62,12 @@ Anyone who has the link can use it. The audit log records who made it.
 `
 
 func runServe(args []string, stdout, stderr io.Writer) int {
+	if code, isService := serveAsService(args); isService {
+		return code
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return dashboardCommand(ctx, "serve", serveUsage, args, stdout, stderr, serve)
+	return serveCommand(ctx, args, stdout, stderr, newLoggers(stderr, stderr), func() {})
 }
 
 func runWeb(args []string, stdout, stderr io.Writer) int {
@@ -72,20 +80,31 @@ func runWeb(args []string, stdout, stderr io.Writer) int {
 	return dashboardCommand(ctx, "web local-login", webUsage, args[1:], stdout, stderr, localLogin)
 }
 
-// dashboardFiles are the files that a dashboard command uses.
-type dashboardFiles struct {
-	settings, database, secrets string
+// serveCommand calls ready once everything has started. It returns the same codes as
+// dashboardCommand.
+func serveCommand(ctx context.Context, args []string, stdout, stderr io.Writer, logs loggers, ready func()) int {
+	return dashboardCommand(ctx, "serve", serveUsage, args, stdout, stderr,
+		func(ctx context.Context, files serviceFiles, settings *config.Settings, stdout, _ io.Writer) error {
+			return serve(ctx, files, settings, stdout, logs, ready)
+		})
+}
+
+// loggers take the messages of the service. None may say anything about a student.
+type loggers struct{ info, problems *log.Logger }
+
+func newLoggers(info, problems io.Writer) loggers {
+	return loggers{log.New(info, "", log.LstdFlags|log.LUTC), log.New(problems, "", log.LstdFlags|log.LUTC)}
 }
 
 // dashboardCommand returns 0 if it worked, 2 for wrong arguments or settings,
 // and 1 for anything else.
 func dashboardCommand(ctx context.Context, name, usage string, args []string, stdout, stderr io.Writer,
-	do func(context.Context, dashboardFiles, *config.Dashboard, io.Writer, io.Writer) error,
+	do func(context.Context, serviceFiles, *config.Settings, io.Writer, io.Writer) error,
 ) int {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { _, _ = fmt.Fprint(stderr, usage) }
-	var files dashboardFiles
+	var files serviceFiles
 	flags.StringVar(&files.settings, "config", "", "")
 	flags.StringVar(&files.database, "db", defaultDatabase, "")
 	flags.StringVar(&files.secrets, "secrets", defaultSecrets, "")
@@ -97,16 +116,12 @@ func dashboardCommand(ctx context.Context, name, usage string, args []string, st
 		return 2
 	}
 	settings, err := config.Load(files.settings)
-	if err == nil && settings.Dashboard == nil {
-		_, _ = fmt.Fprintf(stderr, "enrollwright: %s has no dashboard section; docs/SPEC.md has an example\n", files.settings)
-		return 2
-	}
 	if err == nil {
-		err = do(ctx, files, settings.Dashboard, stdout, stderr)
+		err = do(ctx, files, settings, stdout, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
-		if _, invalid := errors.AsType[config.Problems](err); invalid {
+		if _, invalid := errors.AsType[config.Problems](err); invalid || errors.Is(err, errNoSection) {
 			return 2
 		}
 		return 1
@@ -114,62 +129,118 @@ func dashboardCommand(ctx context.Context, name, usage string, args []string, st
 	return 0
 }
 
-func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard, stdout, stderr io.Writer) error {
-	build := currentBuild()
-	info, _ := debug.ReadBuildInfo()
-	sourceURL, err := build.sourceURL(source, info)
-	if err != nil {
-		return err
+var errNoSection = errors.New("docs/SPEC.md has an example")
+
+func serve(ctx context.Context, files serviceFiles, settings *config.Settings, stdout io.Writer, logs loggers, ready func()) error {
+	if settings.Dashboard == nil && settings.Schedule == nil {
+		return fmt.Errorf("%s has neither a schedule nor a dashboard section, so there is nothing to do; %w", files.settings, errNoSection)
 	}
+	// Exposed credentials must stop the service now, not at the first run.
 	keys, err := secrets.Open(files.secrets)
 	if err != nil {
 		return err
 	}
-	clientSecret, err := keys.Get(clientSecretName)
+	account, err := currentPerson()
 	if err != nil {
-		return fmt.Errorf("the dashboard needs the client secret from its sign-in provider: %w", err)
+		return err
 	}
-	var encryption *tls.Config
-	if settings.Certificate != "" {
-		if encryption, err = loadCertificate(settings.Certificate, keys); err != nil {
+	var dashboard *dashboardServer
+	if settings.Dashboard != nil {
+		if dashboard, err = newDashboard(files, settings.Dashboard, keys, logs.problems); err != nil {
 			return err
 		}
 	}
 	if err := updateDatabase(ctx, files.database); err != nil {
 		return err
 	}
-	// Find out now, and not at the first sign-in, if the audit log can't be used.
+	// Find out now, and not at the first sign-in or run, if the audit log can't be used.
 	if err := withSignIns(ctx, files, func(*store.SignIns, *audit.SignInLog) error { return nil }); err != nil {
 		return err
 	}
 
-	logger := log.New(stderr, "", log.LstdFlags|log.LUTC)
-	connections := log.New(withoutHandshakes{stderr}, "", log.LstdFlags|log.LUTC)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	failed := make(chan error, 1)
+	if dashboard != nil {
+		listener, err := new(net.ListenConfig).Listen(ctx, "tcp", settings.Dashboard.Listen.String())
+		if err != nil {
+			return err
+		}
+		go func() {
+			failed <- dashboard.serve(ctx, listener)
+			stop() // the service can't go on with only half of it
+		}()
+		_, _ = fmt.Fprintf(stdout, "The dashboard is at %s\n", settings.Dashboard.URL)
+	} else {
+		failed <- nil
+	}
+	if settings.Schedule != nil {
+		_, _ = fmt.Fprintln(stdout, describeSchedule(settings))
+	}
+	ready()
+	// Without a schedule this only waits, so that one can be added later.
+	newScheduler(files, settings, account, logs.info, logs.problems).run(ctx)
+	return <-failed
+}
+
+func describeSchedule(settings *config.Settings) string {
+	var when []string
+	for _, t := range settings.Schedule.Times {
+		when = append(when, "at "+t.String())
+	}
+	if settings.Schedule.OnNewExport {
+		when = append(when, "when a new export arrives")
+	}
+	then := "saves a plan for a person to apply"
+	if settings.Schedule.AutoApply {
+		then = "applies plans that need no approval"
+	}
+	return fmt.Sprintf("Runs start %s (%s). Each run %s.", strings.Join(when, ", "), settings.District.Timezone, then)
+}
+
+// dashboardServer is the dashboard, ready to listen.
+type dashboardServer struct{ http.Server }
+
+func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.Store, logger *log.Logger) (*dashboardServer, error) {
+	build := currentBuild()
+	info, _ := debug.ReadBuildInfo()
+	sourceURL, err := build.sourceURL(source, info)
+	if err != nil {
+		return nil, err
+	}
+	clientSecret, err := keys.Get(clientSecretName)
+	if err != nil {
+		return nil, fmt.Errorf("the dashboard needs the client secret from its sign-in provider: %w", err)
+	}
+	var encryption *tls.Config
+	if settings.Certificate != "" {
+		if encryption, err = loadCertificate(settings.Certificate, keys); err != nil {
+			return nil, err
+		}
+	}
 	options := dashboardOptions(files, settings, logger)
 	options.ClientSecret, options.Version, options.SourceURL = clientSecret, build.version, sourceURL
-	dashboard, err := web.New(options)
+	pages, err := web.New(options)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", settings.Listen.String())
-	if err != nil {
-		return err
-	}
-	server := &http.Server{
-		Handler: dashboard, TLSConfig: encryption, ErrorLog: connections,
+	return &dashboardServer{http.Server{
+		Handler: pages, TLSConfig: encryption, ErrorLog: log.New(withoutHandshakes{logger.Writer()}, "", logger.Flags()),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
-	}
+	}}, nil
+}
+
+// serve returns when the context ends or the server fails.
+func (d *dashboardServer) serve(ctx context.Context, listener net.Listener) error {
 	stopped := make(chan error, 1)
 	go func() {
-		if encryption != nil {
-			stopped <- server.ServeTLS(listener, "", "")
+		if d.TLSConfig != nil {
+			stopped <- d.ServeTLS(listener, "", "")
 		} else {
-			stopped <- server.Serve(listener)
+			stopped <- d.Serve(listener)
 		}
 	}()
-	_, _ = fmt.Fprintf(stdout, "The dashboard is at %s\n", settings.URL)
 	select {
 	case err := <-stopped:
 		return err
@@ -177,12 +248,12 @@ func serve(ctx context.Context, files dashboardFiles, settings *config.Dashboard
 		// Let requests that are being answered finish.
 		wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		return server.Shutdown(wait)
+		return d.Shutdown(wait)
 	}
 }
 
 // dashboardOptions connects the dashboard to the settings, database and audit log.
-func dashboardOptions(files dashboardFiles, settings *config.Dashboard, logger *log.Logger) web.Options {
+func dashboardOptions(files serviceFiles, settings *config.Dashboard, logger *log.Logger) web.Options {
 	return web.Options{
 		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger},
 		Access: func() (config.Access, error) {
@@ -243,7 +314,7 @@ func updateDatabase(ctx context.Context, path string) error {
 
 // withSignIns opens the database and the audit log for one short use. Reading
 // the key each time picks up one that was replaced meanwhile.
-func withSignIns(ctx context.Context, files dashboardFiles, do func(*store.SignIns, *audit.SignInLog) error) (err error) {
+func withSignIns(ctx context.Context, files serviceFiles, do func(*store.SignIns, *audit.SignInLog) error) (err error) {
 	keys, err := secrets.Open(files.secrets)
 	if err != nil {
 		return err
@@ -274,7 +345,10 @@ func currentAccess(path string, started config.DashboardServer) (config.Access, 
 	return settings.Dashboard.Access, nil
 }
 
-func localLogin(ctx context.Context, files dashboardFiles, settings *config.Dashboard, stdout, _ io.Writer) error {
+func localLogin(ctx context.Context, files serviceFiles, settings *config.Settings, stdout, _ io.Writer) error {
+	if settings.Dashboard == nil {
+		return fmt.Errorf("%s has no dashboard section; %w", files.settings, errNoSection)
+	}
 	person, err := currentPerson()
 	if err != nil {
 		return err
@@ -294,6 +368,6 @@ func localLogin(ctx context.Context, files dashboardFiles, settings *config.Dash
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "Open this link within ten minutes. It works once and gives admin access:\n%s\n",
-		web.LocalLoginURL(settings.URL, token))
+		web.LocalLoginURL(settings.Dashboard.URL, token))
 	return err
 }

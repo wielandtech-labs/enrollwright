@@ -141,7 +141,11 @@ func (r Report) WriteSummary(w io.Writer, details bool, closing string) error {
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
 
 	if len(r.Changes) > 0 {
-		line("Changes by target and school:")
+		title := "Changes by target and school:"
+		if slices.ContainsFunc(r.Summary, func(c Count) bool { return c.Grade != "" }) {
+			title = "Changes by target, school and grade:"
+		}
+		line("%s", title)
 		b.WriteString(r.summaryTable())
 	}
 	if len(r.Review) > 0 {
@@ -205,7 +209,8 @@ func (r RolloverReport) Text() string {
 
 func (r Report) summaryTable() string { return countTable(r.Summary) }
 
-// countTable has a line for each target and school. The counts must be sorted.
+// countTable has a line for each target and school, and for each grade if the counts
+// have any. The counts must be sorted.
 func countTable(counts []Count) string {
 	var used []core.ChangeKind
 	for _, kind := range kinds {
@@ -216,17 +221,26 @@ func countTable(counts []Count) string {
 	var b strings.Builder
 	t := newTable(&b)
 	header := []string{"TARGET", "SCHOOL"}
+	byGrade := slices.ContainsFunc(counts, func(c Count) bool { return c.Grade != "" })
+	if byGrade {
+		header = append(header, "GRADE")
+	}
+	columns := len(header)
 	for _, kind := range used {
 		header = append(header, strings.ToUpper(string(kind)))
 	}
 	t.row(header...)
-	// They are sorted, so the lines of one target and school are together.
+	same := func(x, y Count) bool { return x.Target == y.Target && x.School == y.School && x.Grade == y.Grade }
+	// They are sorted, so the counts of one line are together.
 	for i := 0; i < len(counts); {
 		first := counts[i]
-		cells := make([]string, 2+len(used))
+		cells := make([]string, columns+len(used))
 		cells[0], cells[1] = first.Target, first.School
-		for ; i < len(counts) && counts[i].Target == first.Target && counts[i].School == first.School; i++ {
-			cells[2+slices.Index(used, counts[i].Kind)] = strconv.Itoa(counts[i].Count)
+		if byGrade {
+			cells[2] = first.Grade
+		}
+		for ; i < len(counts) && same(counts[i], first); i++ {
+			cells[columns+slices.Index(used, counts[i].Kind)] = strconv.Itoa(counts[i].Count)
 		}
 		t.row(cells...)
 	}

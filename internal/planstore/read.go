@@ -45,6 +45,9 @@ type Plan struct {
 	// import doesn't show it: a person said so, or the SIS had moved everyone up.
 	// Otherwise it is zero.
 	SchoolYear int
+	// RolloverYear is the year of the rollover that the plan is for, or zero.
+	RolloverYear int
+	ResetGrades  string // see NewPlan
 
 	// These three are empty unless a person approved the plan.
 	ApprovedBy     string
@@ -90,8 +93,9 @@ type Listed struct {
 type Reader struct {
 	view     *store.View
 	seal     *sealer
-	keyErr   error // if seal is nil
-	settings string
+	keyErr   error  // if seal is nil
+	settings string // the hash of config
+	config   *config.Settings
 	now      func() time.Time
 }
 
@@ -101,7 +105,7 @@ func NewReader(view *store.View, keys *secrets.Store, settings *config.Settings,
 	if err != nil {
 		return nil, err
 	}
-	r := &Reader{view: view, settings: hash, now: now}
+	r := &Reader{view: view, settings: hash, config: settings, now: now}
 	key, err := keys.AuditKey()
 	if err != nil {
 		// Not a problem yet: before the first plan there is no key.
@@ -266,7 +270,7 @@ func (r *Reader) describe(row store.PlanRow, latestImport int64) (Plan, error) {
 	p := Plan{
 		ID: row.ID, State: State(row.State), CreatedBy: row.CreatedBy, ImportID: row.ImportID, Changes: int(row.ChangeCount),
 		ApprovedBy: row.ApprovedBy, ApprovalReason: row.ApprovalReason, RejectedBy: row.ClosedBy, ClosedReason: row.ClosedReason,
-		SchoolYear: int(row.SchoolYear),
+		SchoolYear: int(row.SchoolYear), RolloverYear: int(row.RolloverYear), ResetGrades: row.ResetGrades,
 	}
 	var err error
 	if p.CreatedAt, err = store.ParseTime(row.CreatedAt); err != nil {

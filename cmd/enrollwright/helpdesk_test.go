@@ -53,7 +53,7 @@ func newDesk(t *testing.T) (s *school, ad string, work deskWork, output *bytes.B
 	s.target(0, "enable", "google")
 	s.applyPlan(0, "1")
 	output = new(bytes.Buffer)
-	return s, ad, deskWork{dashboardFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}, log.New(output, "", 0)}, output
+	return s, ad, deskWork{serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}, log.New(output, "", 0)}, output
 }
 
 func (d *district) auditLog() string {
@@ -100,7 +100,7 @@ func TestResetOnTheDashboard(t *testing.T) {
 			return html.UnescapeString(w.Body.String())
 		}
 		var link bytes.Buffer
-		if err := localLogin(t.Context(), work.files, settings.Dashboard, &link, io.Discard); err != nil {
+		if err := localLogin(t.Context(), work.files, settings, &link, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		token := regexp.MustCompile(`token=(\S+)`).FindStringSubmatch(link.String())[1]
@@ -235,7 +235,7 @@ func TestDeskProblems(t *testing.T) {
 			t.Errorf("%v: %q", tt.err, got)
 		}
 	}
-	work := deskWork{dashboardFiles{settings: filepath.Join(t.TempDir(), "none.yaml")}, log.New(io.Discard, "", 0)}
+	work := deskWork{serviceFiles{settings: filepath.Join(t.TempDir(), "none.yaml")}, log.New(io.Discard, "", 0)}
 	if _, err := work.Reset(t.Context(), helpdesk.Person{}, pupil); err == nil || !strings.Contains(err.Error(), "none.yaml") {
 		t.Error(err)
 	}

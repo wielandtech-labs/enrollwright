@@ -17,6 +17,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -158,6 +159,9 @@ func importExport(ctx context.Context, opts importOptions, stderr io.Writer) (_ 
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	if err := planstore.CheckNoRollover(ctx, &db.View, settings, time.Now()); err != nil {
+		return importer.Report{}, err
+	}
 	var accept *importer.Acceptance
 	if opts.accept != "" {
 		if accept, err = acceptance(ctx, db, opts); err != nil {
@@ -202,12 +206,14 @@ func readExport(ctx context.Context, db *store.Store, settings *config.Settings,
 	return report, importErr
 }
 
+const waitingNotice = "Waiting until"
+
 func runImporter(ctx context.Context, db *store.Store, settings *config.Settings, accept *importer.Acceptance, stderr io.Writer) (importer.Report, error) {
 	limit := importer.Limit{MaxDropPercent: settings.Limits.MaxImportDropPercent, Graduation: settings.IsGraduation, Accept: accept}
 	if settings.Source.Preset() != "" {
 		_, _ = fmt.Fprintln(stderr, config.ExperimentalNotice)
 	}
-	_, _ = fmt.Fprintf(stderr, "Waiting until the export has not changed for %s...\n", settings.Source.SettleFor)
+	_, _ = fmt.Fprintf(stderr, waitingNotice+" the export has not changed for %s...\n", settings.Source.SettleFor)
 	return importer.Run(ctx, db, settings.Source, settings.District.Timezone, limit)
 }
 

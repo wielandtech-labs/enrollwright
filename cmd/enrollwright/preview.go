@@ -23,7 +23,9 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
+	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -66,6 +68,10 @@ type previewOptions struct {
 	details, showNames          bool
 	schoolYear                  int
 	format, out                 string
+
+	// rollover plans the yearly rollover, with new passwords for these grades.
+	rollover    bool
+	resetGrades []core.Grade
 }
 
 // errNoConnector means the settings name a real directory that has no connector, or
@@ -74,6 +80,9 @@ var errNoConnector = errors.New("can't connect to a real directory of this kind"
 
 // errWrongSchoolYear means a plan was not saved because of --school-year.
 var errWrongSchoolYear = errors.New("no plan was saved")
+
+// errNoRollover means that there can be no rollover plan now.
+var errNoRollover = errors.New("no rollover plan was made")
 
 const privacyReminder = "Privacy reminder: this has student names in it. Share it only with staff who need them, never post it in an issue, and delete any copy when you are done."
 
@@ -149,7 +158,7 @@ func previewFailed(err error, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
 	_, invalid := errors.AsType[config.Problems](err)
 	_, rejected := errors.AsType[*importer.Rejection](err)
-	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) || errors.Is(err, preview.ErrGroups) {
+	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) || errors.Is(err, errNoRollover) || errors.Is(err, preview.ErrGroups) {
 		return 2
 	}
 	return 1
@@ -182,6 +191,11 @@ func makePreview(ctx context.Context, opts previewOptions, stdout, stderr io.Wri
 // empty if the school year does not match the date of the import. If anyServer is
 // true, a target may be read from another server than the last plan used.
 func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, opts previewOptions, anyServer bool, stdout, stderr io.Writer) (made *preview.Preview, yearProblem string, err error) {
+	if !opts.rollover {
+		if err := planstore.CheckNoRollover(ctx, &db.View, settings, time.Now()); err != nil {
+			return nil, "", err
+		}
+	}
 	// Before the import, because that can delete the export.
 	readers, err := openReaders(settings, opts.secrets)
 	if err != nil {
@@ -212,8 +226,20 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	if err != nil {
 		return nil, "", err
 	}
+	if opts.rollover {
+		// The import can be the one that shows that the SIS has moved.
+		status, err := rollover.Load(ctx, &db.View, settings, time.Now())
+		if err != nil {
+			return nil, "", err
+		}
+		if err := status.CheckSchoolYear(opts.schoolYear); err != nil {
+			return nil, "", fmt.Errorf("%w: %w", errNoRollover, err)
+		}
+		opts.schoolYear = status.Year + 1
+	}
 	made, err = preview.Make(ctx, preview.Input{
 		Settings: settings, Students: &db.View, Readers: readers, Today: time.Now(), SchoolYearEnd: opts.schoolYear,
+		Rollover: opts.rollover, ResetGrades: opts.resetGrades,
 	})
 	if err != nil {
 		return nil, "", err

@@ -253,7 +253,8 @@ func TestRolloverSchoolYear(t *testing.T) {
 	})
 }
 
-// A cohort OU needs no graduation year while everything stays as it is.
+// A cohort OU needs no graduation year from the SIS, because the one from before the
+// summer is kept.
 func TestRolloverCohort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
@@ -266,7 +267,7 @@ func TestRolloverCohort(t *testing.T) {
 		s.rows[pupil] = "0,May,,Li,9,300,,"
 		s.export()
 		p := s.run(pupil, core.ChangeUpdate)
-		if len(p.Held) != 0 || p.HeldProblem == "" {
+		if len(p.Held) != 0 || p.HeldProblem != "" {
 			t.Errorf("held: %d changes, %q", len(p.Held), p.HeldProblem)
 		}
 	})
@@ -278,7 +279,12 @@ func TestRolloverUsage(t *testing.T) {
 		args []string
 		want int
 	}{
-		{nil, 2}, {[]string{"approve"}, 2}, {[]string{"status"}, 2}, {[]string{"status", "--config", d.settings, "x"}, 2},
+		{nil, 2}, {[]string{"approve"}, 2}, {[]string{"undo"}, 2}, {[]string{"status"}, 2},
+		{[]string{"approve", "1", "--config", d.settings}, 2}, {[]string{"approve", "--reason", "x", "--config", d.settings}, 2},
+		{[]string{"apply", "one", "--config", d.settings}, 2}, {[]string{"finish", "--config", d.settings}, 2},
+		{[]string{"preview", "1", "--config", d.settings}, 2}, {[]string{"preview", "--reset-passwords", "13", "--config", d.settings}, 2},
+		{[]string{"preview", "--reset-passwords", "", "--config", d.settings}, 2}, {[]string{"preview"}, 2},
+		{[]string{"preview", "--config", d.settings, "--db", d.db, "--secrets", d.folder + "/secrets"}, 1}, {[]string{"status", "--config", d.settings, "x"}, 2},
 		{[]string{"status", "--config", d.settings + "x"}, 1}, {[]string{"status", "--config", d.settings, "--db", d.db}, 1},
 	} {
 		var out bytes.Buffer

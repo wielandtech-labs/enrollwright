@@ -50,6 +50,13 @@ type Input struct {
 	// SchoolYearEnd is the year the last import's school year ends in, such as
 	// 2027. Zero means to work it out from the date of that import.
 	SchoolYearEnd int
+
+	// Rollover asks for the changes that wait for the rollover too. A person has to
+	// approve them.
+	Rollover bool
+	// ResetGrades holds the grades that get new passwords. It is only for a
+	// rollover. A student who already got one in this year's rollover is left out.
+	ResetGrades []core.Grade
 }
 
 // Preview is what a run would do now.
@@ -84,6 +91,9 @@ type Preview struct {
 	// Seen holds the account of each student who has exactly one in a target. Save
 	// it with every plan, so that a later one notices if an account is gone.
 	Seen []store.SeenAccount
+	// GradYears holds the graduation years to save with every plan. See
+	// KeepGradYears.
+	GradYears []store.GradYear
 
 	settings *config.Settings
 	students map[string]core.Student
@@ -145,6 +155,9 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.GradYears, err = KeepGradYears(ctx, in.Students, saved, schoolYearEnd, !p.Rollover.Hold); err != nil {
+		return nil, err
+	}
 	reservations, err := in.Students.ReservedUsernames(ctx)
 	if err != nil {
 		return nil, err
@@ -158,7 +171,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	// school year that they don't belong to.
 	want := rules.AccountInput{
 		Settings: in.Settings, Today: latest.ImportedAt, SchoolYearEnd: schoolYearEnd,
-		SavedUsernames: usernames, Accounts: accounts, Hold: p.Rollover.Hold,
+		SavedUsernames: usernames, Accounts: accounts, Hold: p.Rollover.Hold && !in.Rollover,
 	}
 	if p.known, err = in.Students.KnownAccounts(ctx); err != nil {
 		return nil, err
@@ -190,12 +203,19 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	var waiting []Waiting
 	reasons := map[string]string{}
 	mustChange := map[config.Target][]string{}
+	reset, err := p.resets(ctx, in, turnOn)
+	if err != nil {
+		return nil, err
+	}
+	decisions := make([]lifecycle.Decision, len(saved))
 	for i, s := range saved {
 		everyone, numbers = append(everyone, s.Student), append(numbers, s.StudentNumber)
 		p.students[s.StudentNumber] = s.Student
 		d := lifecycle.Decide(records[i], in.Settings, in.Today)
+		decisions[i] = d
 		switch d.State {
 		case lifecycle.StateOn:
+			reset.add(s.Student)
 			want.Enable = append(want.Enable, s.Student)
 			for _, target := range in.Settings.Targets {
 				if rules.MustChangePassword(in.Settings, target, s.Grade) {
@@ -216,10 +236,17 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		}
 	}
 
+	var exceptions []rules.ReviewItem
+	if in.Rollover {
+		if exceptions, err = p.exceptions(ctx, in, saved, records, decisions); err != nil {
+			return nil, err
+		}
+	}
 	desired, err := rules.DesiredAccounts(want)
 	if err != nil {
 		return nil, err
 	}
+	desired.Review = append(desired.Review, exceptions...)
 	p.Usernames = desired.Usernames
 	if err := checkGroups(ctx, in, desired.Accounts); err != nil {
 		return nil, err
@@ -253,7 +280,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		made, err := plan.Make(plan.Input{
 			Targets: in.Settings.Targets, Existing: existing, Desired: result.Accounts, Review: result.Review,
 			Students: numbers, Groups: groups, KeepGroups: keepGroups, Reasons: reasons, MustChange: mustChange,
-			Enable: turnOn, SetPassword: turnOn, CreateOff: createOff,
+			Enable: turnOn, SetPassword: reset.students, CreateOff: createOff,
 		})
 		if err != nil {
 			return guard.Checked{}, err

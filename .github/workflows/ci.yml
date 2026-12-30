@@ -44,7 +44,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.mod
-      - run: go test ./...
+      # Installs, runs and removes the real Windows service.
+      - run: go test -v -run '^TestWindowsService$' ./cmd/enrollwright
+        env:
+          ENROLLWRIGHT_TEST_SERVICE: 1
+      # Each saved change waits for the disk, which is slow here. The tests of one
+      # package can take almost the usual 10 minutes.
+      - run: go test -timeout 20m ./...
 
   licenses:
     runs-on: ubuntu-latest

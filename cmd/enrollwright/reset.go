@@ -90,19 +90,12 @@ func resetCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 }
 
 // withReset opens what a reset needs, and closes it again.
-func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use func(reset.Input) error) error {
-	person, err := currentPerson()
+func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use func(reset.Input) error) (err error) {
+	settings, err := config.Load(opts.settings)
 	if err != nil {
 		return err
 	}
-	return useReset(ctx, opts, person, store.OpenExisting, stderr, use)
-}
-
-// useReset is withReset for a person who may not be the one running the program.
-func useReset(ctx context.Context, opts resetOptions, person string, open func(context.Context, string) (*store.Store, error),
-	stderr io.Writer, use func(reset.Input) error,
-) (err error) {
-	settings, err := config.Load(opts.settings)
+	person, err := currentPerson()
 	if err != nil {
 		return err
 	}
@@ -110,11 +103,18 @@ func useReset(ctx context.Context, opts resetOptions, person string, open func(c
 	if err != nil {
 		return err
 	}
-	db, err := open(ctx, opts.database)
+	db, err := store.OpenExisting(ctx, opts.database)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	return resetIn(ctx, db, keys, settings, opts.secrets, person, stderr, use)
+}
+
+// resetIn is withReset for a database that is open already.
+func resetIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, secretsFolder, person string,
+	stderr io.Writer, use func(reset.Input) error,
+) (err error) {
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
 		return err
@@ -123,12 +123,12 @@ func useReset(ctx context.Context, opts resetOptions, person string, open func(c
 	if err != nil {
 		return err
 	}
-	readers, err := openReaders(settings, opts.secrets)
+	readers, err := openReaders(settings, secretsFolder)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeReaders(readers)) }()
-	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, nil)
+	connectors, closeAll, err := openConnectors(settings, secretsFolder, enabled, nil)
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return err
@@ -139,7 +139,7 @@ func useReset(ctx context.Context, opts resetOptions, person string, open func(c
 	}
 	// A student who can't sign in shouldn't have to wait for one domain controller.
 	const anyServer = true
-	if err := preferLastServers(ctx, &db.View, settings, opts.secrets, writers, anyServer); err != nil {
+	if err := preferLastServers(ctx, &db.View, settings, secretsFolder, writers, anyServer); err != nil {
 		return err
 	}
 	err = use(reset.Input{

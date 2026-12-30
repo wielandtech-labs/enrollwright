@@ -87,10 +87,12 @@ type LimitReport struct {
 
 // Count is how many changes of one kind there are for a school in a target.
 type Count struct {
-	Target string          `json:"target"`
-	School string          `json:"school"` // empty for new OUs
-	Kind   core.ChangeKind `json:"change"`
-	Count  int             `json:"count"`
+	Target string `json:"target"`
+	School string `json:"school"` // empty for new OUs
+	// Grade is only for a rollover. It is the one that the SIS shows now.
+	Grade string          `json:"grade,omitempty"`
+	Kind  core.ChangeKind `json:"change"`
+	Count int             `json:"count"`
 }
 
 // Student says who a line is about. All of it is empty for a line that is about
@@ -160,6 +162,7 @@ type Contents struct {
 	Limits      []LimitReport // not nil
 	Waiting     []Waiting
 	Missing     []Missing
+	ByGrade     bool // count the changes for each grade too, as for a rollover
 }
 
 // Report prepares the preview for output. ShowNames puts in names, usernames and
@@ -176,22 +179,29 @@ func (p *Preview) Report(showNames bool) (Report, error) {
 
 // RolloverReport counts what waits for the rollover.
 func (p *Preview) RolloverReport() RolloverReport {
-	return RolloverReport{p.Rollover.Year, p.Rollover.State, summarize(p.Held, p.settings, p.TargetNames, p.students), p.HeldProblem}
+	return RolloverReport{p.Rollover.Year, p.Rollover.State, summarize(p.Held, p.settings, p.TargetNames, p.students, false), p.HeldProblem}
 }
 
-// summarize counts changes by target, school and kind.
-func summarize(steps []plan.Step, settings *config.Settings, targetNames map[config.Target]string, students map[string]core.Student) []Count {
+// summarize counts changes by target, school and kind, and by grade if asked to.
+func summarize(steps []plan.Step, settings *config.Settings, targetNames map[config.Target]string, students map[string]core.Student, byGrade bool) []Count {
 	type group struct {
 		target, school string
+		grade          core.Grade
 		kind           core.ChangeKind
 	}
 	counts := map[group]int{}
 	for _, step := range steps {
-		counts[group{targetNames[step.Target], students[step.Change.StudentNumber].School, step.Change.Kind}]++
+		s := students[step.Change.StudentNumber]
+		if !byGrade {
+			s.Grade = core.Grade{}
+		}
+		counts[group{targetNames[step.Target], s.School, s.Grade, step.Change.Kind}]++
 	}
+	grades := map[string]core.Grade{}
 	summary := []Count{}
 	for g, n := range counts {
-		summary = append(summary, Count{g.target, g.school, g.kind, n})
+		grades[g.grade.String()] = g.grade
+		summary = append(summary, Count{g.target, g.school, g.grade.String(), g.kind, n})
 	}
 	rank := map[string]int{}
 	for i, target := range settings.Targets {
@@ -199,7 +209,7 @@ func summarize(steps []plan.Step, settings *config.Settings, targetNames map[con
 	}
 	slices.SortFunc(summary, func(x, y Count) int {
 		return cmp.Or(cmp.Compare(rank[x.Target], rank[y.Target]), cmp.Compare(x.School, y.School),
-			cmp.Compare(slices.Index(kinds, x.Kind), slices.Index(kinds, y.Kind)))
+			grades[x.Grade].Compare(grades[y.Grade]), cmp.Compare(slices.Index(kinds, x.Kind), slices.Index(kinds, y.Kind)))
 	})
 	return summary
 }
@@ -214,7 +224,7 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 	r := Report{
 		Status: status(len(in.Limits), len(in.Steps)),
 		Import: ImportReport{in.Import.Source, in.Import.ImportedAt, in.Import.StudentCount, in.Import.ActiveCount},
-		Limits: in.Limits, Summary: summarize(in.Steps, in.Settings, in.TargetNames, in.Students), Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
+		Limits: in.Limits, Summary: summarize(in.Steps, in.Settings, in.TargetNames, in.Students, in.ByGrade), Changes: []ChangeReport{}, Review: []ReviewReport{}, Waiting: []WaitReport{},
 		Missing: []MissReport{}, NamesHidden: !showNames,
 	}
 	student := func(number string) Student {

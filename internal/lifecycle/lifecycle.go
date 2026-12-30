@@ -58,6 +58,9 @@ type Decision struct {
 	Reason string
 	// Missed is how many imports count for StateMissing.
 	Missed int
+	// Graduated is set for StateOff and StateWaiting if the student counts as a
+	// graduate.
+	Graduated bool
 }
 
 // Decide goes by the student's status, exit date, missed imports and hold. One
@@ -72,6 +75,7 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 	zone, rules := settings.District.Timezone, settings.Lifecycle
 	var from time.Time // the day that the delay counts from
 	var reason string
+	graduated := false
 	delay := rules.InactiveDisableAfter
 	switch s := r.Student; {
 	case s.Status == core.StatusActive && len(r.Missed) == 0:
@@ -85,7 +89,7 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 		// Exports without inactive students, such as OneRoster files, just leave
 		// graduates out.
 		if first := Day(r.Missed[0].At.In(zone)); r.leftWithClass(first, settings) {
-			from, delay = first, rules.GraduateDisableAfter
+			from, delay, graduated = first, rules.GraduateDisableAfter, true
 			reason += " They were in grade 12 at the end of the school year, so they count as a graduate."
 		}
 	case s.Status == core.StatusInactive:
@@ -97,9 +101,9 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 		}
 		switch {
 		case s.ExitReason == guard.ExitGraduated:
-			reason, delay = "The student graduated.", rules.GraduateDisableAfter
+			reason, delay, graduated = "The student graduated.", rules.GraduateDisableAfter, true
 		case strings.TrimSpace(s.ExitReason) == "" && r.leftWithClass(from, settings):
-			reason, delay = "The student left grade 12 at the end of the school year, so they count as a graduate.", rules.GraduateDisableAfter
+			reason, delay, graduated = "The student left grade 12 at the end of the school year, so they count as a graduate.", rules.GraduateDisableAfter, true
 		}
 	case s.Status == core.StatusPreEnrolled && len(r.Missed) == 0 && rules.CreatePreEnrolled:
 		return Decision{State: StateCreateOff}
@@ -108,7 +112,7 @@ func Decide(r Record, settings *config.Settings, now time.Time) Decision {
 	}
 
 	today := Day(now.In(zone))
-	d := Decision{State: StateWaiting, Reason: reason}
+	d := Decision{State: StateWaiting, Reason: reason, Graduated: graduated}
 	if !from.IsZero() {
 		d.Due = from.AddDate(0, 0, int(delay))
 	}
