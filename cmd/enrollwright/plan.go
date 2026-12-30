@@ -208,44 +208,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 			opts.resetGrades = grades
 		}
 	}
-	made, yearProblem, err := previewIn(ctx, db, settings, opts.previewOptions, false, stdout, stderr)
-	if err != nil {
-		return 0, err
-	}
-	if yearProblem != "" {
-		return 0, fmt.Errorf("%w: %s Usernames are permanent, so a plan needs the right year", errWrongSchoolYear, yearProblem)
-	}
-	if made.Rollover.State == lifecycle.RolloverMissed {
-		log, err := audit.Open(ctx, db, keys, time.Now)
-		if err != nil {
-			return 0, err
-		}
-		if err := rollover.ReportMissed(ctx, db, log, settings, person, time.Now()); err != nil {
-			return 0, err
-		}
-	}
-	if err := db.SaveSeen(ctx, made.Seen, time.Now()); err != nil {
-		return 0, err
-	}
-	if err := db.SaveGradYears(ctx, made.GradYears); err != nil {
-		return 0, err
-	}
-	schoolYear := opts.schoolYear
-	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, settings); schoolYear == 0 && !certain {
-		// The date alone won't show it when the plan is applied. It is zero if
-		// the SIS hasn't shown it either, because then no change needs it.
-		schoolYear, _ = made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
-	}
-	rolloverYear := 0
-	if opts.rollover {
-		rolloverYear = made.Rollover.Year
-		schoolYear = rolloverYear + 1
-	}
-	created, err := plans.Create(ctx, planstore.NewPlan{
-		RolloverYear: rolloverYear, ResetGrades: rollover.FormatGrades(opts.resetGrades),
-		Checked: made.Checked, ImportID: made.Import.ID, Person: person, Usernames: made.Usernames,
-		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
-	})
+	made, created, err := savePlan(ctx, planInput{db, keys, settings, plans, person}, opts.previewOptions, stdout, stderr)
 	if err != nil {
 		return 0, err
 	}
@@ -291,6 +254,60 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 		return previewCodes[preview.StatusNeedsApproval], nil
 	}
 	return previewCodes[preview.StatusReady], nil
+}
+
+// planInput is what making a plan needs. The database must be open for writing.
+type planInput struct {
+	db       *store.Store
+	keys     *secrets.Store
+	settings *config.Settings
+	plans    *planstore.Store
+	person   string
+}
+
+// savePlan imports the export and saves a plan. Of the options, it uses the
+// secrets folder, the school year and those for the rollover.
+func savePlan(ctx context.Context, in planInput, opts previewOptions, stdout, stderr io.Writer) (*preview.Preview, planstore.Created, error) {
+	fail := func(err error) (*preview.Preview, planstore.Created, error) { return nil, planstore.Created{}, err }
+	made, yearProblem, err := previewIn(ctx, in.db, in.settings, opts, false, stdout, stderr)
+	if err != nil {
+		return fail(err)
+	}
+	if yearProblem != "" {
+		return fail(fmt.Errorf("%w: %s Usernames are permanent, so a plan needs the right year", errWrongSchoolYear, yearProblem))
+	}
+	if made.Rollover.State == lifecycle.RolloverMissed {
+		log, err := audit.Open(ctx, in.db, in.keys, time.Now)
+		if err != nil {
+			return fail(err)
+		}
+		if err := rollover.ReportMissed(ctx, in.db, log, in.settings, in.person, time.Now()); err != nil {
+			return fail(err)
+		}
+	}
+	if err := in.db.SaveSeen(ctx, made.Seen, time.Now()); err != nil {
+		return fail(err)
+	}
+	if err := in.db.SaveGradYears(ctx, made.GradYears); err != nil {
+		return fail(err)
+	}
+	schoolYear := opts.schoolYear
+	if _, certain := rules.SchoolYearEnd(made.Import.ImportedAt, in.settings); schoolYear == 0 && !certain {
+		// The date alone won't show it when the plan is applied. It is zero if
+		// the SIS hasn't shown it either, because then no change needs it.
+		schoolYear, _ = made.Rollover.SchoolYearEnd(made.Import.ImportedAt)
+	}
+	rolloverYear := 0
+	if opts.rollover {
+		rolloverYear = made.Rollover.Year
+		schoolYear = rolloverYear + 1
+	}
+	created, err := in.plans.Create(ctx, planstore.NewPlan{
+		RolloverYear: rolloverYear, ResetGrades: rollover.FormatGrades(opts.resetGrades),
+		Checked: made.Checked, ImportID: made.Import.ID, Person: in.person, Usernames: made.Usernames,
+		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
+	})
+	return made, created, err
 }
 
 func planDecide(ctx context.Context, command string, opts planOptions, stdout io.Writer) (err error) {

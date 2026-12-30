@@ -137,36 +137,43 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 		return nil, nil, nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	report, schools, err = applyIn(ctx, db, keys, settings, person, opts)
+	return report, settings, schools, err
+}
+
+// applyIn does the work of applyPlan in an open database. Of the options, it uses the
+// secrets folder, the ID and whether the plan is for the rollover.
+func applyIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, person string, opts applyOptions) (report *apply.Report, schools []string, err error) {
 	plans, err := planstore.Open(ctx, db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	p, err := plans.Get(ctx, opts.id)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if err := rolloverOnly(p.Plan, opts.rollover, "apply"); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if p.RolloverYear != 0 && p.State == planstore.StateApplied {
 		schools, err := passwordSchools(ctx, &db.View, plans, p)
-		return &apply.Report{Plan: p, Earlier: len(p.Steps)}, settings, schools, err
+		return &apply.Report{Plan: p, Earlier: len(p.Steps)}, schools, err
 	}
 	create, approve := "plan create", "plan approve"
 	if opts.rollover {
 		create, approve = "rollover preview", "rollover approve"
 	}
 	if p.State == planstore.StateNeedsApproval {
-		return nil, nil, nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright %s %d\" with --reason",
+		return nil, nil, fmt.Errorf("plan %d: %w. Look at it with \"enrollwright plan show %d\", then run \"enrollwright %s %d\" with --reason",
 			p.ID, apply.ErrNeedsApproval, p.ID, approve, p.ID)
 	}
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	enabled, err := db.EnabledTargets(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, func(target config.Target, conn pinned) error {
 		if err := conn.Require(p.Servers[target]); err != nil {
@@ -176,11 +183,11 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 	})
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	keeper, err := passwords.NewKeeper(db, keys, settings, time.Now)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	report, err = apply.Run(ctx, apply.Input{
 		Settings: settings, DB: db, Plans: plans, Log: log, Passwords: keeper, Connectors: connectors, Person: person, Now: time.Now,
@@ -199,7 +206,7 @@ func applyPlan(ctx context.Context, opts applyOptions) (report *apply.Report, se
 		schools, schoolsErr = passwordSchools(context.WithoutCancel(ctx), &db.View, plans, report.Plan)
 		err = errors.Join(err, schoolsErr)
 	}
-	return report, settings, schools, err
+	return report, schools, err
 }
 
 // passwordSchools returns the schools of the students who got a password from a plan.

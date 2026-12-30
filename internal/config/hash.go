@@ -10,11 +10,11 @@ import (
 )
 
 // Hash names this version of the settings. It is the same for files that mean
-// the same, such as with another comment. The dashboard section doesn't count,
-// because it has no effect on accounts.
+// the same, such as with another comment. The dashboard and schedule sections
+// don't count, because they have no effect on what a plan does.
 func (s *Settings) Hash() (string, error) {
 	counted := *s
-	counted.Dashboard = nil
+	counted.Dashboard, counted.Schedule = nil, nil
 	data, err := json.Marshal(struct {
 		Settings
 		Timezone string // a time.Location is written as {}

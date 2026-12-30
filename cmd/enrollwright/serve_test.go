@@ -36,10 +36,10 @@ import (
 
 // dashboardFixture writes everything "serve" needs and returns its arguments
 // and a client that trusts its certificate.
-func dashboardFixture(t *testing.T) (files dashboardFiles, args []string, client *http.Client) {
+func dashboardFixture(t *testing.T) (files serviceFiles, args []string, client *http.Client) {
 	t.Helper()
 	dir := t.TempDir()
-	files = dashboardFiles{filepath.Join(dir, "enrollwright.yaml"), filepath.Join(dir, "test.db"), filepath.Join(dir, "secrets")}
+	files = serviceFiles{filepath.Join(dir, "enrollwright.yaml"), filepath.Join(dir, "test.db"), filepath.Join(dir, "secrets")}
 	db, err := store.Open(t.Context(), files.database)
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestServeAndEmergencyLink(t *testing.T) {
 	done := make(chan int, 1)
 	var serveErrors bytes.Buffer
 	go func() {
-		done <- dashboardCommand(ctx, "serve", serveUsage, args, in, &serveErrors, serve)
+		done <- serveCommand(ctx, args, in, &serveErrors, newLoggers(&serveErrors, &serveErrors), func() {})
 		_ = in.Close()
 	}()
 	line, err := bufio.NewReader(out).ReadString('\n')
@@ -228,14 +228,14 @@ func TestDashboardCommandProblems(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		got := dashboardCommand(ctx, "serve", serveUsage, args, &stdout, &stderr, serve)
+		got := serveCommand(ctx, args, &stdout, &stderr, newLoggers(&stderr, &stderr), func() {})
 		if got != code || !strings.Contains(stderr.String(), want) || stdout.Len() > 0 {
 			t.Errorf("%s: code %d, want %d\n%s%s", name, got, code, &stdout, &stderr)
 		}
 	}
 	example := filepath.Join("..", "..", "internal", "config", "testdata", "example.yaml")
 	check("no settings", nil, 2, "Usage: enrollwright serve")
-	check("no dashboard section", []string{"--config", example}, 2, "no dashboard section")
+	check("neither section", []string{"--config", example}, 2, "neither a schedule nor a dashboard section")
 	check("no database", append(args[:2:2], "--db", files.database+"x", "--secrets", files.secrets), 1, "open the database")
 	source = ""
 	commitWas := commit
@@ -272,12 +272,12 @@ func TestServePreparesTheDatabase(t *testing.T) {
 	stopped, cancel := context.WithCancel(t.Context())
 	start := func() (int, string) {
 		var stderr bytes.Buffer
-		return dashboardCommand(stopped, "serve", serveUsage, args, io.Discard, &stderr, serve), stderr.String()
+		return serveCommand(stopped, args, io.Discard, &stderr, newLoggers(&stderr, &stderr), func() {}), stderr.String()
 	}
 	ready, in := io.Pipe()
 	go func() { _, _ = bufio.NewReader(ready).ReadString('\n'); cancel() }()
 	var stderr bytes.Buffer
-	if code := dashboardCommand(stopped, "serve", serveUsage, args, in, &stderr, serve); code != 0 {
+	if code := serveCommand(stopped, args, in, &stderr, newLoggers(&stderr, &stderr), func() {}); code != 0 {
 		t.Fatalf("with an old database: %d, %s", code, &stderr)
 	}
 	var stdout bytes.Buffer
