@@ -47,9 +47,10 @@ lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
 # The race detector needs a C compiler. The program itself never does. It is too slow
-# for a rollover of a whole district, so that test runs without it.
+# for a rollover of a whole district and for a school year, so those run without it.
 test:
-	CGO_ENABLED=1 go test -race ./...
+	CGO_ENABLED=1 go test -race -skip '^TestSchoolYear$$' ./...
+	go test -run '^TestSchoolYear$$' ./cmd/enrollwright
 	ENROLLWRIGHT_TEST_STUDENTS=10000 go test -run '^TestRolloverResumes$$' ./internal/apply
 
 # A simulated school year in four districts, about a minute side by side. To repeat
