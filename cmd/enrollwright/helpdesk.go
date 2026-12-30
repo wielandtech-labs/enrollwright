@@ -75,12 +75,29 @@ func (d deskWork) LimitsReached(ctx context.Context, since time.Time) (limits []
 	return limits, err
 }
 
+// withReset opens what a reset needs, and closes it again.
+func (d deskWork) withReset(ctx context.Context, person string, use func(reset.Input) error) (err error) {
+	settings, err := config.Load(d.files.settings)
+	if err != nil {
+		return err
+	}
+	if settings.Dashboard == nil {
+		return errNoDashboard
+	}
+	keys, err := secrets.Open(d.files.secrets)
+	if err != nil {
+		return err
+	}
+	db, err := openWhenFree(ctx, d.files.database)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	return resetIn(ctx, db, keys, settings, d.files.secrets, person, d.log.Writer(), use)
+}
+
 func (d deskWork) Reset(ctx context.Context, who helpdesk.Person, number string) (r *reset.Result, err error) {
-	opts := resetOptions{settings: d.files.settings, database: d.files.database, secrets: d.files.secrets}
-	err = useReset(ctx, opts, who.Name, openWhenFree, d.log.Writer(), func(in reset.Input) error {
-		if in.Settings.Dashboard == nil {
-			return errNoDashboard
-		}
+	err = d.withReset(ctx, who.Name, func(in reset.Input) error {
 		r, err = helpdesk.Reset(ctx, in, who, in.Settings.Dashboard.ResetsPerHour, number)
 		return err
 	})

@@ -90,19 +90,12 @@ func resetCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 }
 
 // withReset opens what a reset needs, and closes it again.
-func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use func(reset.Input) error) error {
-	person, err := currentPerson()
+func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use func(reset.Input) error) (err error) {
+	settings, err := config.Load(opts.settings)
 	if err != nil {
 		return err
 	}
-	return useReset(ctx, opts, person, store.OpenExisting, stderr, use)
-}
-
-// useReset is withReset for a person who may not be the one running the program.
-func useReset(ctx context.Context, opts resetOptions, person string, open func(context.Context, string) (*store.Store, error),
-	stderr io.Writer, use func(reset.Input) error,
-) (err error) {
-	settings, err := config.Load(opts.settings)
+	person, err := currentPerson()
 	if err != nil {
 		return err
 	}
@@ -110,7 +103,7 @@ func useReset(ctx context.Context, opts resetOptions, person string, open func(c
 	if err != nil {
 		return err
 	}
-	db, err := open(ctx, opts.database)
+	db, err := store.OpenExisting(ctx, opts.database)
 	if err != nil {
 		return err
 	}
