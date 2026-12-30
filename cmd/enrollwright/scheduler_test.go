@@ -300,6 +300,42 @@ func TestScheduleNeverAppliesWithoutApproval(t *testing.T) {
 	})
 }
 
+// A mistake in placement.ou would move every student, so a person has to look first.
+func TestPlacementChangeNeedsApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newScheduled(t, "{times: ['05:30'], auto_apply: true}")
+		d.receiveMany()
+		d.target(0, "enable", "google")
+		d.plan(11, "create")
+		d.plan(0, "approve", "1", "--reason", "new school")
+		d.applyPlan(0, "1")
+		before := readFile(t, d.directory)
+
+		settings := readFile(t, d.settings)
+		const ou = "/Students/{{ .School }}/Grade {{ .Grade }}"
+		if strings.Count(settings, ou) != 1 {
+			t.Fatalf("the settings don't have %s once", ou)
+		}
+		write(t, d.settings, strings.Replace(settings, ou, "/Students/Grade {{ .Grade }}", 1))
+		d.serve()
+		d.wait(18 * time.Hour)
+		d.stop()
+		d.wantRuns("2027-03-02 05:30 needs_approval")
+		d.plan(0, "show", "2")
+		d.wantOutput("Plan 2: needs_approval", "Over a limit: google: ", " accounts to move, which is over the limit of 10% of ")
+		d.applyPlan(11, "2")
+		if readFile(t, d.directory) != before {
+			t.Error("accounts were moved without approval")
+		}
+
+		d.plan(0, "approve", "2", "--reason", "new OUs")
+		d.applyPlan(0, "2")
+		if text := readFile(t, d.directory); strings.Contains(text, "/Students/100/") || !strings.Contains(text, "/Students/Grade ") {
+			t.Errorf("not every account was moved:\n%s", text)
+		}
+	})
+}
+
 func TestScheduleOnNewExport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newScheduled(t, "{on_new_export: true}")

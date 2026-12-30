@@ -33,9 +33,9 @@ const (
 // Otherwise a small school would need it every day.
 const (
 	minDisables = 10
-	minCreates  = 25
+	minCreates  = 25 // also for enables and moves
 
-	maxCreatePercent = 10
+	maxCreatePercent = 10 // the same
 )
 
 // Input is what Check needs. Existing and Students must be as they are now, not
@@ -57,6 +57,10 @@ type Input struct {
 	// a person has decided, they get no new account in any target. It has no names
 	// in it.
 	Undecided map[string]string
+
+	// Rollover means that the plan is for the yearly rollover, which moves almost
+	// everyone. A person has to approve each of those, so moves don't count.
+	Rollover bool
 
 	ManagedOUs        [][]string // config.Placement.ManagedOUs
 	MaxDisablePercent float64    // config.Limits.MaxDisablePercent
@@ -87,7 +91,7 @@ func (c Checked) Trips() []Trip { return slices.Clone(c.trips) }
 // Trip is a limit that a plan is over in one target.
 type Trip struct {
 	Target config.Target
-	Kind   core.ChangeKind // disable, create or enable
+	Kind   core.ChangeKind // disable, create, enable or move
 	Count  int             // accounts
 	Active int             // active accounts that Enrollwright may touch
 
@@ -147,6 +151,7 @@ type checker struct {
 	active   map[config.Target]int
 	disable  limit
 	create   limit
+	rollover bool
 
 	refused    map[key]bool // by student number
 	refusedOUs map[key]bool
@@ -158,7 +163,7 @@ func newChecker(in Input) (*checker, error) {
 		accounts: map[key]core.Account{}, linked: map[key][]core.Account{}, created: map[key]bool{}, started: map[key]bool{}, students: map[string]bool{},
 		managed: map[config.Target][]string{}, active: map[config.Target]int{},
 		refused: map[key]bool{}, refusedOUs: map[key]bool{},
-		scanned: in.Scanned, unsure: in.Undecided, waiting: map[config.Target]int{},
+		scanned: in.Scanned, unsure: in.Undecided, waiting: map[config.Target]int{}, rollover: in.Rollover,
 	}
 	var err error
 	if c.disable, err = newLimit(in.MaxDisablePercent, minDisables); err != nil {
@@ -498,6 +503,13 @@ func (c *checker) trips(steps []plan.Step) []Trip {
 	// If the SIS or a wrong setting shows former students as active, their accounts
 	// would all be turned on. So that has the same limit as new accounts.
 	limits := map[core.ChangeKind]limit{core.ChangeDisable: c.disable, core.ChangeCreate: c.create, core.ChangeEnable: c.create}
+	kinds := []core.ChangeKind{core.ChangeDisable, core.ChangeCreate, core.ChangeEnable}
+	// A wrong school code or a mistake in placement.ou could move everyone.
+	if !c.rollover {
+		limits[core.ChangeMove] = c.create
+		kinds = append(kinds, core.ChangeMove)
+	}
+	staysOff := c.staysOff(steps)
 	type group struct {
 		target config.Target
 		kind   core.ChangeKind
@@ -508,6 +520,9 @@ func (c *checker) trips(steps []plan.Step) []Trip {
 		if _, limited := limits[g.kind]; !limited {
 			continue
 		}
+		if g.kind == core.ChangeMove && staysOff[key{step.Target, step.Change.StudentNumber}] {
+			continue
+		}
 		if accounts[g] == nil {
 			accounts[g] = map[string]bool{}
 		}
@@ -515,7 +530,7 @@ func (c *checker) trips(steps []plan.Step) []Trip {
 	}
 	var trips []Trip
 	for _, target := range slices.Sorted(maps.Keys(c.managed)) {
-		for _, kind := range []core.ChangeKind{core.ChangeDisable, core.ChangeCreate, core.ChangeEnable} {
+		for _, kind := range kinds {
 			l, count, active := limits[kind], len(accounts[group{target, kind}]), c.active[target]
 			if l.over(count, active) {
 				trips = append(trips, Trip{target, kind, count, active, l})
@@ -523,4 +538,24 @@ func (c *checker) trips(steps []plan.Step) []Trip {
 		}
 	}
 	return trips
+}
+
+// staysOff returns the students whose account will be off once the steps are done.
+// Its move to the holding OU belongs to the disable, which has a limit of its own.
+// If an earlier run of the plan was cut off after the disable, the account is off
+// already and only the move is left.
+func (c *checker) staysOff(steps []plan.Step) map[key]bool {
+	off := map[key]bool{}
+	for id, accounts := range c.linked {
+		off[id] = len(accounts) == 1 && !accounts[0].Enabled
+	}
+	for _, step := range steps {
+		switch step.Change.Kind {
+		case core.ChangeDisable:
+			off[key{step.Target, step.Change.StudentNumber}] = true
+		case core.ChangeEnable:
+			off[key{step.Target, step.Change.StudentNumber}] = false
+		}
+	}
+	return off
 }

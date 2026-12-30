@@ -289,7 +289,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 			return guard.Checked{}, err
 		}
 		return guard.Check(guard.Input{
-			Plan: made, Existing: existing, Students: numbers, Scanned: scanned, Undecided: matches.Undecided(),
+			Plan: made, Existing: existing, Students: numbers, Scanned: scanned, Undecided: matches.Undecided(), Rollover: in.Rollover,
 			ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
 		})
 	}

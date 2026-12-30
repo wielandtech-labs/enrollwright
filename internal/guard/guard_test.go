@@ -127,11 +127,19 @@ func TestPlanLimits(t *testing.T) {
 		{core.ChangeEnable, 1000, 101, 2, true},
 		{core.ChangeEnable, 100, 25, 2, false},
 		{core.ChangeEnable, 100, 26, 2, true},
+
+		// And for accounts that are moved.
+		{core.ChangeMove, 1000, 99, 2, false},
+		{core.ChangeMove, 1000, 100, 2, false},
+		{core.ChangeMove, 1000, 101, 2, true},
+		{core.ChangeMove, 100, 25, 2, false},
+		{core.ChangeMove, 100, 26, 2, true},
+		{core.ChangeMove, 25, 25, 2, false},
 	} {
 		in := input(t, tt.active)
 		in.MaxDisablePercent = tt.percent
 		first := 0
-		if tt.kind != core.ChangeDisable {
+		if tt.kind == core.ChangeCreate || tt.kind == core.ChangeEnable {
 			first = 50_000
 		}
 		if tt.kind == core.ChangeEnable {
@@ -158,6 +166,7 @@ func TestTripText(t *testing.T) {
 	in := input(t, 100)
 	in.add(google, core.ChangeDisable, 0, 11, "")
 	in.add(google, core.ChangeCreate, 500, 26, "/Students/300")
+	in.add(google, core.ChangeMove, 20, 26, "/Students/400")
 	var got []string
 	for _, trip := range check(t, in).Trips() {
 		got = append(got, trip.String())
@@ -165,6 +174,7 @@ func TestTripText(t *testing.T) {
 	want := []string{
 		"google: 11 accounts to disable, which is over the limit of 2% of 100 active accounts",
 		"google: 26 accounts to create, which is over the limit of 10% of 100 active accounts",
+		"google: 26 accounts to move, which is over the limit of 10% of 100 active accounts",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
@@ -200,6 +210,112 @@ func TestLimitsAreForEachTarget(t *testing.T) {
 	in.add(google, core.ChangeDisable, 0, 11, "")
 	if trips := check(t, in).Trips(); len(trips) != 1 || trips[0].Target != google || trips[0].Count != 11 || trips[0].Active != 100 {
 		t.Errorf("trips = %v, want only google", trips)
+	}
+}
+
+// One target over the limit on moves makes the whole plan wait.
+func TestMovesAreCountedForEachTarget(t *testing.T) {
+	in := input(t, 1000)
+	var others []core.Account
+	for i := range 100 {
+		others = append(others, core.Account{TargetID: "id-" + number(i), StudentNumber: number(i), Enabled: true, Placement: "OU=Students"})
+	}
+	in.Existing[ad] = plan.Existing{Accounts: others}
+	in.add(google, core.ChangeMove, 0, 26, "/Students/400")
+	in.add(ad, core.ChangeMove, 0, 25, "OU=400,OU=Students")
+	if c := check(t, in); c.NeedsApproval() {
+		t.Errorf("trips = %v", c.Trips())
+	}
+	in.add(ad, core.ChangeMove, 25, 1, "OU=400,OU=Students")
+	c := check(t, in)
+	if trips := c.Trips(); len(trips) != 1 || trips[0].Target != ad || trips[0].Kind != core.ChangeMove || trips[0].Count != 26 {
+		t.Errorf("trips = %v, want only the moves in AD", trips)
+	}
+	if !c.NeedsApproval() || len(c.Steps()) != 52 {
+		t.Errorf("%d steps, needs approval: %v", len(c.Steps()), c.NeedsApproval())
+	}
+}
+
+// The move to the holding OU belongs to a disable, which has its own limit.
+func TestMovesOfDisabledAccounts(t *testing.T) {
+	const holding = "/Students/Disabled"
+	turnOff := func(in Input, n int) {
+		for i := range n {
+			in.Existing[google].Accounts[i].Enabled = false
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		setUp func(in *Input)
+		want  []core.ChangeKind
+	}{
+		{"disabled by the plan", func(in *Input) {
+			in.MaxDisablePercent = 25 // so that this limit doesn't trip
+			in.add(google, core.ChangeDisable, 0, 200, "")
+			in.add(google, core.ChangeMove, 0, 200, holding)
+		}, nil},
+		{"disabled by the plan, next to moves at the limit", func(in *Input) {
+			in.add(google, core.ChangeDisable, 0, 20, "")
+			in.add(google, core.ChangeMove, 0, 120, holding)
+		}, nil},
+		{"disabled by the plan, next to moves over the limit", func(in *Input) {
+			in.add(google, core.ChangeDisable, 0, 20, "")
+			in.add(google, core.ChangeMove, 0, 121, holding)
+		}, []core.ChangeKind{core.ChangeMove}},
+		{"disabled before a run was cut off", func(in *Input) {
+			turnOff(*in, 200)
+			in.add(google, core.ChangeMove, 0, 200, holding)
+		}, nil},
+		{"turned on again", func(in *Input) {
+			turnOff(*in, 101)
+			in.add(google, core.ChangeMove, 0, 101, "/Students/400")
+			in.add(google, core.ChangeEnable, 0, 101, "")
+		}, []core.ChangeKind{core.ChangeEnable, core.ChangeMove}},
+		{"disabled in another target", func(in *Input) {
+			in.MaxDisablePercent = 25
+			in.Existing[ad] = plan.Existing{Accounts: slices.Clone(in.Existing[google].Accounts)}
+			for i := range in.Existing[ad].Accounts {
+				in.Existing[ad].Accounts[i].Placement = "OU=Students"
+			}
+			in.add(ad, core.ChangeDisable, 0, 101, "")
+			in.add(google, core.ChangeMove, 0, 101, "/Students/400")
+		}, []core.ChangeKind{core.ChangeMove}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := input(t, 1000)
+			tt.setUp(&in)
+			c := check(t, in)
+			var got []core.ChangeKind
+			for _, trip := range c.Trips() {
+				got = append(got, trip.Kind)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("trips = %v, want %v", c.Trips(), tt.want)
+			}
+			if len(c.Steps()) != len(in.Plan.Steps) {
+				t.Errorf("%d of %d steps are left", len(c.Steps()), len(in.Plan.Steps))
+			}
+		})
+	}
+}
+
+// Only moves are left out for a rollover, which always needs approval.
+func TestRolloverMoves(t *testing.T) {
+	in := input(t, 1000)
+	in.Rollover = true
+	in.add(google, core.ChangeMove, 0, 1000, "/Students/400")
+	if c := check(t, in); c.NeedsApproval() || len(c.Steps()) != 1000 {
+		t.Errorf("%d steps, trips = %v", len(c.Steps()), c.Trips())
+	}
+	in.add(google, core.ChangeDisable, 0, 21, "")
+	if trips := check(t, in).Trips(); len(trips) != 1 || trips[0].Kind != core.ChangeDisable {
+		t.Errorf("trips = %v, want only the disables", trips)
+	}
+	// It turns off no refusal.
+	in.Plan.Steps = nil
+	in.add(google, core.ChangeMove, 0, 1, "/Staff")
+	if c := check(t, in); len(c.Steps()) != 0 || len(c.Review()) != 1 || c.Review()[0].Kind != ReviewOutsideManagedOUs {
+		t.Errorf("steps %v, review %v", c.Steps(), c.Review())
 	}
 }
 
@@ -374,7 +490,7 @@ func TestNoSettingTurnsOffARefusal(t *testing.T) {
 		}
 		return list
 	}
-	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "Scanned", "Undecided", "ManagedOUs", "MaxDisablePercent"}) {
+	if got := names(Input{}); !slices.Equal(got, []string{"Plan", "Existing", "Students", "Started", "Scanned", "Undecided", "Rollover", "ManagedOUs", "MaxDisablePercent"}) {
 		t.Errorf("Input has %q: make sure that none of them can turn off a refusal, then update this test", got)
 	}
 	if got := names(config.Limits{}); !slices.Equal(got, []string{"MaxDisablePercent", "MaxImportDropPercent", "StopAfterFailures"}) {
