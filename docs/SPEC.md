@@ -786,6 +786,34 @@ A rollover plan is a [saved plan](#saved-plans) with everything that a normal ru
 - If staff [reset](#password-resets) a student’s password after the plan was made, `rollover apply` leaves that student’s new password out. A new plan then doesn’t have it any more, so that the student keeps the one from staff.
 - After a run, `rollover apply` prints the `passwords export` command for each school whose students have new passwords. It writes no file with passwords itself.
 
+### Rehearsal
+
+`enrollwright rehearse --plan ID --config PATH [--db PATH] [--secrets PATH]` compares a saved plan with the directories after staff did the same work by hand. It writes nothing to a directory or the database, and doesn’t decide which side is right. [Rehearse the yearly rollover](pilot-rehearsal.md) has the steps.
+
+| Result | Meaning |
+| --- | --- |
+| `same` | The directory now has what the plan would have set |
+| `differs` | Staff did something else, such as another OU |
+| `extra` | Staff did something that isn’t in the plan |
+| `not_done` | It is as it was before the plan. A note says if only a part of an update was made |
+
+- **Counts** are by target, school and type of change. `--out FILE` also writes each difference to a CSV file, by student number, with the values before, planned and found. It never replaces a file.
+- **Types of change** are those of a plan, and three more: `username` for an account with another username, `link` for a missing or changed student number, and `delete` for an account that is gone.
+- **New accounts:** if staff made one, the create counts as `same`, and each thing that is different about it is a difference of its own. So a username chosen by staff is a `username` difference, not a missing account. Another email then belongs to that difference.
+- **New accounts without a student number** are found like in [a scan](#adopting-existing-accounts), and get a `link` difference that says how. If only the name fits, a person has to check it. If several accounts or students fit, none is picked. Nothing is linked or saved.
+- **Names:** without `--show-names` there are no names, usernames or email addresses. An OU or group is shown only if the plan has it too and its template can’t contain a name, because one that staff chose could be named after a student.
+- **Extra work** is found with a copy of the accounts that `rollover preview` saves with its plan: username, email, OU, groups, status, student number, and the fields that Enrollwright writes. It covers accounts that are linked to a student or in a managed OU. For any other account, only the directory’s ID is saved. The copy has a code against edits, as the plan has. It is deleted when the first rollover plan of a later year is saved. Other plans have no such copy, so extra work can’t be found for them, and the output says so.
+- **Students whom the plan left out** because of a review item can have extra work too. The note names the item.
+- **Not compared:** new passwords are only counted. Entra accounts that AD syncs are left to AD if both are targets.
+- **Which plans:** also one that expired or was rejected. It still can’t be applied. A plan that Enrollwright has started to apply, that was edited, or that is for another directory is refused.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No differences |
+| 10 | There are differences |
+| 2 | The settings or arguments were rejected, or the plan can’t be compared |
+| 1 | Any other error |
+
 ### Exceptions
 
 The plan lists the students who did not simply move up, compared with the grades from before the summer. They don’t stop it. Without an import from before the summer there is nothing to compare, and the preview says so.
@@ -1187,6 +1215,17 @@ The repository includes a small fictional district with spring, transfer and rol
 
 For larger districts, `enrollwright devdata` writes made-up students as `mapped`, `powerschool` or `oneroster` files. The same seed always gives the same files. `--timeline` writes one export for each day from September 1, 2026 to August 31, 2027, and `--fault` writes a broken export. The OneRoster files hold active students only, because the standard has no way to mark a student as withdrawn or pre-enrolled in a full export. In the timeline, graduates get an exit date of June 4 but show as graduated only when the SIS rolls over on July 8. If a whole grade left without being marked as graduated, active students would drop by more than the 5% limit.
 
+### Testing a school year
+
+`make year` runs four made-up districts from September 1, 2026 to August 31, 2027, with one run a day: grade and cohort placement, each with AD and Google and with Entra and Google. The usual commands do the work, on a simulated clock. The directories are kept in memory and pass the same tests as the real connectors, but the connectors themselves are not part of this test.
+
+A simulated person approves every plan without looking at it, which is the worst case. The seed decides on which days an export is broken, a directory fails, or a run is stopped or crashes.
+
+- **Every day:** no active student’s account was turned off, no username is shared or changed, and no student has two accounts in a directory.
+- **After each run that nothing went wrong with:** every account is on or off, and in the OU and groups, as the SIS says. The test works this out without Enrollwright’s own rules.
+- **On failure,** the test names the seed, the first bad day and the students, and prints the command to repeat it.
+- **Size:** each pull request runs 500 students and has to finish in five minutes. Every night there are 10,000, with the date as the seed. The usual tests have one district with 50.
+
 ### Testing with Active Directory
 
 `make ad-up` starts a throwaway Samba domain in a container, with LDAPS, student OUs, student groups and a limited service account. Each start makes a new domain with new passwords. The tests refuse a domain whose name does not end in `.test`. Samba differs from Windows in ways that can hide a bug, such as unlimited search results, so the same tests must also pass on Windows Server before the AD connector is released. `docs/dev/windows-ad.md` has the steps and the known differences.
@@ -1203,7 +1242,7 @@ Option B sells what small districts lack: alerts, updates, backups of settings a
 
 ## Roadmap
 
-The plan aims for a rehearsal at a PowerSchool district on July 1, 2027. Enrollwright previews the rollover without writing, and the district compares it with what staff did by hand. No district has signed up yet, so the search runs alongside the build until April 30. Without one, the rehearsal uses a simulated district, and version 1.0 waits for a real pilot.
+The plan aims for a rehearsal at a PowerSchool district on July 1, 2027. Enrollwright previews the rollover without writing, and the district compares it with what staff did by hand. No district has signed up yet, so the search runs alongside the build until April 30. Without one, the [rehearsal](#rehearsal) uses a simulated district, and version 1.0 waits for a real pilot.
 
 The dates are a proposal worked back from July 1 and depend on how many hours the project gets.
 

@@ -91,6 +91,16 @@ func (s *sealer) progress(p store.ProgressRow) []byte {
 	return mac.Sum(nil)
 }
 
+// snapshot returns the code for a target's accounts that are saved with a plan.
+func (s *sealer) snapshot(planID int64, r store.PlanSnapshotRow) []byte {
+	mac := hmac.New(sha256.New, s.key)
+	writePart(mac, "enrollwright plan snapshot")
+	writeNumber(mac, planID)
+	writePart(mac, r.Target)
+	writePart(mac, string(r.Accounts))
+	return mac.Sum(nil)
+}
+
 func writeNumber(h hash.Hash, n int64) { writePart(h, strconv.FormatInt(n, 10)) }
 
 // writePart puts the length first, so that text can't move from one column to

@@ -314,7 +314,10 @@ func openConnectors(settings *config.Settings, secretsFolder string, enabled []s
 // to close.
 func openConnector(settings *config.Settings, secretsFolder string, target config.Target) (core.Connector, io.Closer, error) {
 	path, isFile := settings.FileTargets[target]
+	inMemory, isInMemory := memoryFiles.Load(path)
 	switch {
+	case isFile && isInMemory:
+		return inMemory.(core.Connector), nil, nil
 	case isFile:
 		dir, err := file.Open(string(target), path)
 		return dir, dir, err

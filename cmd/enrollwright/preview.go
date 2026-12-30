@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
@@ -131,11 +132,8 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if given["out"] {
 		// The import can take a while, so notice this first.
-		if _, err := os.Lstat(opts.out); err == nil {
-			return wrong(opts.out + " already exists. Choose another file for --out")
-		}
-		if info, err := os.Stat(filepath.Dir(opts.out)); err != nil || !info.IsDir() {
-			return wrong("the folder for --out does not exist: " + filepath.Dir(opts.out))
+		if problem := outProblem(opts.out); problem != "" {
+			return wrong(problem)
 		}
 	}
 
@@ -148,6 +146,17 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 1
 	}
 	return previewCodes[made.Status()]
+}
+
+// outProblem says why a new file can't be written there, or nothing.
+func outProblem(path string) string {
+	if _, err := os.Lstat(path); err == nil {
+		return path + " already exists. Choose another file for --out"
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		return "the folder for --out does not exist: " + filepath.Dir(path)
+	}
+	return ""
 }
 
 // previewFailed prints why there is no preview and returns the exit code.
@@ -271,6 +280,10 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 	return made, yearProblem, nil
 }
 
+// memoryFiles is empty except in tests of a whole district, for which a file is too
+// slow. By the path under file_targets, it holds the core.Connector to use instead.
+var memoryFiles sync.Map
+
 // openReaders prepares every target in a way that can't write. The credentials of
 // real directories come from the secrets folder. Call closeReaders in the end.
 func openReaders(settings *config.Settings, secretsFolder string) (map[config.Target]core.Reader, error) {
@@ -279,7 +292,10 @@ func openReaders(settings *config.Settings, secretsFolder string) (map[config.Ta
 		var reader core.Reader
 		var err error
 		path, isFile := settings.FileTargets[target]
+		inMemory, isInMemory := memoryFiles.Load(path)
 		switch {
+		case isFile && isInMemory:
+			reader = inMemory.(core.Connector)
 		case isFile:
 			reader, err = file.OpenReader(string(target), path)
 		case target == config.TargetGoogle:
