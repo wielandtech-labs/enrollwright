@@ -132,7 +132,7 @@ func (b *site) wantText(res *http.Response, status int, texts ...string) string 
 func TestHelpDeskResetsAPassword(t *testing.T) {
 	b := newDeskSite(t)
 	b.wantRedirect(b.get("/"), "/passwords")
-	b.wantText(b.get("/passwords"), http.StatusOK, "these schools:\n100.")
+	b.wantText(b.get("/passwords"), http.StatusOK, "these schools: 100.")
 
 	res := b.send("POST", "/passwords", url.Values{"q": {" Mei "}})
 	raw := body(t, res)
