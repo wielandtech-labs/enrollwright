@@ -43,3 +43,33 @@ func GraduationYear(s core.Student, schoolYearEnd int) (int, error) {
 	}
 	return core.GradYear(s.Grade, schoolYearEnd)
 }
+
+// KeptGradYear is a graduation year that was worked out once and is kept, so that
+// a retained student stays in the same cohort.
+type KeptGradYear struct {
+	Year int
+	// Grade and SchoolYear are what Year was last compared with. SchoolYear is the
+	// year it ends in, or zero if it was not known.
+	Grade      core.Grade
+	SchoolYear int
+}
+
+// Compare returns what to keep once a student is in this grade, in the school year
+// that ends in schoolYear, or zero if that is not known.
+//
+// Another grade in the same school year corrects a mistake, so the year goes with
+// it. In a new school year the grade says only whether the student moved up. Then
+// the year stays. If settled is false, the SIS can still change grades for the new
+// school year, so nothing is compared with that grade later.
+func (k KeptGradYear) Compare(grade core.Grade, schoolYear int, settled bool) KeptGradYear {
+	switch {
+	case schoolYear == 0 || !grade.Valid():
+		return k
+	case schoolYear == k.SchoolYear && k.Grade.Valid():
+		k.Year -= grade.Compare(k.Grade)
+		k.Grade = grade
+	case settled && schoolYear > k.SchoolYear:
+		k.Grade, k.SchoolYear = grade, schoolYear
+	}
+	return k
+}

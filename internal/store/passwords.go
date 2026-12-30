@@ -63,6 +63,43 @@ func (v *View) NewestPassword(ctx context.Context, studentNumber string, at time
 		WHERE expires_at > ?`, studentNumber, formatTime(at))
 }
 
+// RolloverPassword returns the password that an earlier plan of the same year's
+// rollover chose for a student, if it can still be used at the time given.
+func (v *View) RolloverPassword(ctx context.Context, year int, planID int64, studentNumber string, at time.Time) (SavedPassword, bool, error) {
+	return v.password(ctx, `
+		SELECT s.id, s.student_number, s.ciphertext, s.expires_at
+		FROM one_time_secrets s JOIN plan_passwords p ON p.password_id = s.id JOIN plans ON plans.id = p.plan_id
+		WHERE plans.rollover_year = ? AND p.plan_id <> ? AND p.student_number = ? AND s.expires_at > ?
+		ORDER BY s.id DESC LIMIT 1`, year, planID, studentNumber, formatTime(at))
+}
+
+// PasswordGiven says that a student got a password in a target.
+type PasswordGiven struct{ Target, StudentNumber string }
+
+// RolloverPasswords returns who already got a password from a plan for the
+// rollover of a year. It goes by the changes that were made, so it still knows
+// after the passwords were erased. A reset by staff counts too if it came after the
+// first started plan that has new passwords.
+func (v *View) RolloverPasswords(ctx context.Context, year int) (map[PasswordGiven]bool, error) {
+	list, err := queryAll(ctx, v.db, `
+		SELECT c.target, c.student_number
+		FROM plans p JOIN plan_changes c ON c.plan_id = p.id JOIN plan_progress m ON m.plan_id = c.plan_id AND m.position = c.position
+		WHERE p.rollover_year = ?1 AND c.kind IN ('create', 'set_password')
+		UNION
+		SELECT a.target, r.student_number
+		FROM password_resets r JOIN password_reset_accounts a ON a.reset_id = r.id
+		WHERE r.at >= (SELECT min(created_at) FROM plans WHERE rollover_year = ?1 AND reset_grades <> '' AND started_at <> '')`, []any{year},
+		func(scan func(...any) error) (g PasswordGiven, err error) {
+			err = scan(&g.Target, &g.StudentNumber)
+			return g, err
+		})
+	given := make(map[PasswordGiven]bool, len(list))
+	for _, g := range list {
+		given[g] = true
+	}
+	return given, wrapped("read who got a new password in the rollover", err)
+}
+
 func (v *View) password(ctx context.Context, query string, args ...any) (SavedPassword, bool, error) {
 	var p SavedPassword
 	var expires string

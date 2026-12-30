@@ -17,6 +17,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -158,6 +159,9 @@ func importExport(ctx context.Context, opts importOptions, stderr io.Writer) (_ 
 		return importer.Report{}, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	if err := planstore.CheckNoRollover(ctx, &db.View, settings, time.Now()); err != nil {
+		return importer.Report{}, err
+	}
 	var accept *importer.Acceptance
 	if opts.accept != "" {
 		if accept, err = acceptance(ctx, db, opts); err != nil {

@@ -62,6 +62,11 @@ type NewPlan struct {
 	Groups      []string // see preview.Preview
 	Servers     map[config.Target]string
 	SchoolYear  int // the year it ends in, if the import date alone does not show it, or zero
+	// RolloverYear is the year of the rollover that the plan is for, or zero. Such a
+	// plan always needs approval, and is saved even if there is nothing to change,
+	// because applying it ends the rollover.
+	RolloverYear int
+	ResetGrades  string // the grades that get new passwords in a rollover, such as "9,10"
 }
 
 // Created is what Create did.
@@ -100,12 +105,20 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		return Created{}, err
 	}
 	now := s.now()
+	if in.RolloverYear == 0 {
+		if err := CheckNoRollover(ctx, s.view, s.config, now); err != nil {
+			return Created{}, err
+		}
+	}
 	usernames, err := reservations(in, now)
 	if err != nil {
 		return Created{}, err
 	}
 	limits := []Limit{}
 	state := StateReady
+	if in.RolloverYear != 0 {
+		state = StateNeedsApproval
+	}
 	for _, t := range in.Checked.Trips() {
 		state = StateNeedsApproval
 		limits = append(limits, Limit{t.Target, t.Kind, t.Count, t.Active, t.String()})
@@ -114,7 +127,7 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		CreatedAt: store.FormatTime(now), CreatedBy: in.Person, State: string(state), ImportID: in.ImportID,
 		SettingsHash: s.settings, TargetNames: toJSON(in.TargetNames), ChangeCount: int64(len(changes)), Limits: toJSON(limits),
 		Review: toJSON(in.Checked.Review()), GroupNames: toJSON(in.Groups), KeyID: s.seal.keyID, Servers: noServers,
-		SchoolYear: int64(in.SchoolYear),
+		SchoolYear: int64(in.SchoolYear), RolloverYear: int64(in.RolloverYear), ResetGrades: in.ResetGrades,
 	}
 	if len(in.Servers) > 0 {
 		row.Servers = toJSON(in.Servers)
@@ -140,7 +153,7 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		}
 		return replaced, nil
 	}
-	if len(steps) == 0 {
+	if len(steps) == 0 && in.RolloverYear == 0 {
 		replaced, err := replace("a newer plan had nothing to change")
 		if err != nil {
 			return Created{}, err
@@ -182,6 +195,7 @@ func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.Pla
 		}
 		// The review items can differ, such as after a username was saved.
 		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames || old.Servers != row.Servers ||
+			old.RolloverYear != row.RolloverYear || old.ResetGrades != row.ResetGrades ||
 			// A year that someone gave for no reason makes no difference.
 			old.SchoolYear != row.SchoolYear && old.SchoolYear != 0 && row.SchoolYear != 0 {
 			continue
@@ -224,8 +238,8 @@ func reservations(in NewPlan, now time.Time) ([]store.Reservation, error) {
 	return out, nil
 }
 
-// Approve lets a plan that is over a limit be applied. The person and the reason
-// go in the audit log too.
+// Approve lets a plan that is over a limit, or for a rollover, be applied. The
+// person and the reason go in the audit log too.
 func (s *Store) Approve(ctx context.Context, id int64, person, reason string) error {
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("a reason is required")

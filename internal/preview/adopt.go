@@ -72,6 +72,9 @@ func FindMatches(ctx context.Context, in MatchInput) (*Matches, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := KeepGradYears(ctx, in.Students, saved, in.SchoolYearEnd, false); err != nil {
+		return nil, err
+	}
 	rejections, err := in.Students.AdoptRejections(ctx)
 	if err != nil {
 		return nil, err

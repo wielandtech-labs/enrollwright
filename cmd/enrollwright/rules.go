@@ -16,6 +16,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -149,6 +150,11 @@ func testRules(ctx context.Context, settingsPath, database, number string, schoo
 			schoolYear, _ = status.SchoolYearEnd(imp.ImportedAt)
 		}
 	}
+	one := []store.SavedStudent{student}
+	if _, err := preview.KeepGradYears(ctx, db, one, schoolYear, false); err != nil {
+		return "", false, err
+	}
+	student = one[0]
 	result, err := rules.RenderStudent(rules.StudentInput{
 		Settings: settings, Student: student.Student, SchoolYearEnd: schoolYear, SavedUsernames: saved,
 	})
