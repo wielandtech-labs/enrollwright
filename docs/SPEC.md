@@ -212,6 +212,44 @@ The output uses student numbers and gives reasons in Enrollwright’s own words.
 
 There is no automatic rollback. The audit log holds the old OU, status and groups for undoing a change by hand.
 
+### Background service
+
+`enrollwright serve --config PATH [--db PATH] [--secrets PATH]` runs until it is stopped. It starts runs on a schedule, serves the [dashboard](#dashboard-sign-in), or both, depending on which of the two sections the settings have. With neither, it refuses to start. [The setup guide](background-service.md) covers Windows and Linux.
+
+```yaml
+schedule:
+  times: ['05:30', '13:00']    # in the district's time zone
+  on_new_export: true          # also run when an export arrives
+  auto_apply: false            # true applies plans that need no approval
+```
+
+A run imports the export and makes a plan, with the same code and limits as `import` and `plan create`.
+
+- **Before any target is turned on,** a run only imports and previews. It saves no plan, because a saved plan makes its usernames permanent, and the templates may still change.
+- **Applying:** with `auto_apply: true`, a run applies its plan if the plan is `ready`. A plan that needs approval is never applied by the service, not even after a person approved it. That person applies it with `enrollwright apply`. The limits are checked again when the plan is applied, as always.
+- **Password resets** that didn’t reach every account are [tried again](#password-resets) at the start of each run, whatever `auto_apply` says, because a person asked for them. Nothing is tried until a target is turned on. The messages only count them.
+- **One run at a time:** a run takes the [database lock](#database-file). If another command has it, the run waits and tries again each minute.
+- **During a rollover:** while [a rollover plan](#year-rollover) is approved or started, a run that is due waits and says so. It starts once the rollover is done or its plan has expired.
+- **Clock changes:** each time in the list runs once on each day of the district’s calendar. When clocks go forward over a time, its run starts right after the change. When they go back, the second pass through the same hour starts nothing.
+- **After downtime,** one run makes up for all that were missed. The first start ever makes up for nothing, and neither does a time that had passed already when it was added to the settings.
+- **New exports:** the service looks at the export folder each minute, and starts once the files have stopped changing. It doesn’t try the same files twice by itself, unless it is restarted. The next fixed time does try them again.
+- **Failed runs** are not repeated until the next time or the next export.
+- **Settings** are read again before each run. If they have a mistake, runs fail with a message until it is corrected. Only changes to the `dashboard` section other than its roles need a restart. Changing the schedule doesn’t make saved plans unusable.
+- **Stopping** lets the current change finish, for up to five minutes. The plan stays `applying` or `partial`, so it can go on.
+- **After a stop or a crash during a run,** the service goes on with the plan that it was applying when it starts again. It does so only if `auto_apply` is still on, the plan is still usable and it never needed approval. Any other plan waits for a person.
+- **Credentials** that others can read stop the service when it starts, and make a run fail later.
+
+The service writes its messages to the Windows event log, or to the journal on Linux. They have numbers of changes, reasons and commands to run next, but never a student’s name or number. The database keeps the time, reason and outcome of each run. The audit log and the plans name `enrollwright service (ACCOUNT)` as the person.
+
+`enrollwright service install --config PATH [--db PATH] [--secrets PATH] [--account NAME]` makes it a Windows service that starts with Windows, and `service start`, `service stop` and `service remove` control it. They need an administrator.
+
+- **Account:** the service runs as `NT SERVICE\Enrollwright`, which exists only for it, has no password and is not an administrator. `--account` takes a group managed service account instead, which can reach folders on other servers. An account with a password is refused.
+- **Access:** `install` lets that account read the credentials and change files in the database’s folder. It lists the other folders that the account needs, for a person to allow. The program can’t be in the database’s folder, because the service could then replace a program that administrators run.
+- **Crashes:** Windows starts the service again after 1, 5 and then 15 minutes.
+- **`remove`** deletes no data.
+
+On Linux, `packaging/systemd/enrollwright.service` does the same with a user of its own.
+
 ## SIS import
 
 The first importer reads CSV files from a folder, in either OneRoster format or a custom column mapping. OneRoster is the common K-12 roster standard, and [version 1.2](https://www.imsglobal.org/node/204051) is the current final release. The SIS, or an SFTP server the district already runs, drops the files.
@@ -382,6 +420,9 @@ limits:
 | `limits.max_disable_percent` | `2` | 0 to 25, so the limit can't be set too high to ever trip. Up to 10 disables never need approval, even at 0 |
 | `limits.max_import_drop_percent` | `5` | 0 to 25 |
 | `limits.stop_after_failures` | `20` | 1 to 100. How many changes in a row can fail before a [run](#applying-a-plan) stops |
+| `schedule.times` | No fixed times | A list of times from `'00:00'` to `'23:59'`, in the district’s time zone and in quotes. See [Background service](#background-service) |
+| `schedule.on_new_export` | `false` | `true` or `false`. A `schedule` section needs this or at least one time |
+| `schedule.auto_apply` | `false` | `true` or `false` |
 | `dashboard` | No dashboard | See [Dashboard sign-in](#dashboard-sign-in) |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
@@ -732,7 +773,7 @@ A rollover plan is a [saved plan](#saved-plans) with everything that a normal ru
 - **Always approved by a person,** even if it is over no limit. `plan approve` and `apply` refuse it and name the right command. `plan show`, `plan list` and `plan reject` work as for any plan.
 - **When:** from the day the window opens, and also after a missed window. Before that, `rollover preview` refuses, and so it does once the rollover is `complete`.
 - **If the SIS has not [clearly moved](#when-the-sis-has-moved),** `rollover preview` imports the export, then stops and says how many students moved up. A person who has checked the SIS adds `--school-year 2028`, the year in which the new school year ends. No other year is accepted. This is also how a district with nothing to compare runs its first rollover.
-- **Nothing else runs in between.** While a rollover plan is `approved`, `applying` or `partial`, every other command that imports an export or makes a plan stops and says why, because a newer import or plan would end the rollover. So does `account grad-year`. This lasts 24 hours at most, because the plan expires then. Rejecting a plan that has not started ends it sooner. A plan that nobody approved stops nothing.
+- **Nothing else runs in between.** While a rollover plan is `approved`, `applying` or `partial`, every other command that imports an export or makes a plan stops and says why, because a newer import or plan would end the rollover. The [background service](#background-service) waits. So does `account grad-year`. This lasts 24 hours at most, because the plan expires then. Rejecting a plan that has not started ends it sooner. A plan that nobody approved stops nothing.
 - **Never at the same time as another run:** each command that writes takes the [database’s lock](#database-file).
 - **Nothing to change:** the plan is still saved, approved and applied, because that ends the waiting.
 - **Finished** means that every change of the plan is made. If some were not, apply it again, or make a new plan with `rollover preview`. That one has only what is left, and needs approval again. If an account keeps failing, `rollover finish` ends the rollover by a person’s decision, which the audit log records. It works only once a rollover has started. Later runs then try again what is left, except new passwords.
@@ -879,7 +920,7 @@ A target where the student has no account is named, and the others are reset. An
 | The first write had no clear answer | Is not shown. The old one may or may not work, and no other target is written | The student is out of step until another reset |
 | A later write failed | Is shown, with the target that doesn’t have it | The password stays saved for a retry, and the student is out of step |
 
-- **Retry:** `enrollwright passwords retry` sends every saved password again, after the same checks as a reset. If it works, the warning is gone and the password is erased.
+- **Retry:** `enrollwright passwords retry` sends every saved password again, after the same checks as a reset. The [background service](#background-service) does the same at the start of each run. If it works, the warning is gone and the password is erased.
 - **A newer password wins.** If an account that has the reset password changed in any way since, the student may have chosen another password. The retry then sends nothing and erases the saved one, and the student needs another reset. In AD, one case can’t be noticed: someone resets the password again in AD’s own tools, and also makes the student change it at the next sign-in, before the student has done so.
 - **A newer reset** cancels the retry of an older one.
 - **Out of step:** `enrollwright passwords status` lists these students by number, with what to do.
@@ -1023,7 +1064,7 @@ If the key is lost, nothing can be changed until someone runs `enrollwright audi
 
 ### Dashboard sign-in
 
-`enrollwright serve --config PATH` serves the dashboard. Staff sign in with the district's Microsoft or Google accounts, using OpenID Connect. Students can't sign in, because only people with a role get in.
+If the settings have a `dashboard` section, [`enrollwright serve --config PATH`](#background-service) serves the dashboard. Staff sign in with the district's Microsoft or Google accounts, using OpenID Connect. Students can't sign in, because only people with a role get in.
 
 ```yaml
 dashboard:
@@ -1094,7 +1135,7 @@ Enrollwright is one Go program with an embedded database and web dashboard. A te
 | AD | `go-ldap` over LDAPS | Encrypted connection is needed to set passwords |
 | Entra | Microsoft Graph over plain HTTPS | A small client for the few calls needed |
 | Google | Google’s official Go client for the Directory API | Maintained by Google |
-| Installs | Windows service and Linux container | Most AD districts run Windows Server |
+| Installs | Windows service, systemd unit and Linux container | Most AD districts run Windows Server |
 | License | AGPL 3.0 or later | Anyone who runs a changed version as a network service must offer its users the source |
 
 Microsoft also offers an [API for provisioning from outside systems](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/inbound-provisioning-api-concepts). It needs an Entra ID P1 or higher license, and it does not document setting a chosen password. Enrollwright uses the regular Graph user calls instead.
