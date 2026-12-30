@@ -114,10 +114,16 @@ func (v *View) PlanChanges(ctx context.Context, id int64) ([]PlanChangeRow, erro
 	return changes, nil
 }
 
+// NewPlanRows is what SavePlan saves once the new plan's ID is known.
+type NewPlanRows struct {
+	Plan      PlanRow
+	Replaced  []PlanRow // earlier plans, with their new states
+	Snapshots []PlanSnapshotRow
+}
+
 // SavePlan saves a new plan, the usernames that it gives and the new states of
-// the plans that it replaces, or nothing at all. Fill gets the new plan's ID and
-// returns the plan and the plans it replaces.
-func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes []PlanChangeRow, fill func(id int64) (PlanRow, []PlanRow, error)) error {
+// the plans that it replaces, or nothing at all. Fill gets the new plan's ID.
+func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes []PlanChangeRow, fill func(id int64) (NewPlanRows, error)) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		// The ID has to be known first, because the codes cover it. This is the
 		// one that AUTOINCREMENT would give.
@@ -128,10 +134,11 @@ func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes [
 		if err != nil {
 			return err
 		}
-		p, replaced, err := fill(id)
+		rows, err := fill(id)
 		if err != nil {
 			return err
 		}
+		p := rows.Plan
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO plans (id, created_at, created_by, state, import_id, settings_hash, target_names, change_count, limits, review,
 				group_names, approved_by, approved_at, approval_reason, started_at, closed_by, closed_reason, key_id, servers, changes_mac, school_year, rollover_year, reset_grades, mac)
@@ -160,7 +167,10 @@ func (s *Store) SavePlan(ctx context.Context, usernames []Reservation, changes [
 				return err
 			}
 		}
-		return updatePlans(ctx, tx, replaced)
+		if err := saveSnapshots(ctx, tx, p, rows.Snapshots); err != nil {
+			return err
+		}
+		return updatePlans(ctx, tx, rows.Replaced)
 	})
 	if err != nil {
 		return fmt.Errorf("save the plan: %w", err)

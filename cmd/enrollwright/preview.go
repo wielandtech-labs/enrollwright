@@ -131,11 +131,8 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if given["out"] {
 		// The import can take a while, so notice this first.
-		if _, err := os.Lstat(opts.out); err == nil {
-			return wrong(opts.out + " already exists. Choose another file for --out")
-		}
-		if info, err := os.Stat(filepath.Dir(opts.out)); err != nil || !info.IsDir() {
-			return wrong("the folder for --out does not exist: " + filepath.Dir(opts.out))
+		if problem := outProblem(opts.out); problem != "" {
+			return wrong(problem)
 		}
 	}
 
@@ -148,6 +145,17 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 1
 	}
 	return previewCodes[made.Status()]
+}
+
+// outProblem says why a new file can't be written there, or nothing.
+func outProblem(path string) string {
+	if _, err := os.Lstat(path); err == nil {
+		return path + " already exists. Choose another file for --out"
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		return "the folder for --out does not exist: " + filepath.Dir(path)
+	}
+	return ""
 }
 
 // previewFailed prints why there is no preview and returns the exit code.

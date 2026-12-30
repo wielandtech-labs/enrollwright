@@ -15,6 +15,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/guard"
+	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -67,6 +68,9 @@ type NewPlan struct {
 	// because applying it ends the rollover.
 	RolloverYear int
 	ResetGrades  string // the grades that get new passwords in a rollover, such as "9,10"
+	// Snapshots holds what each target held. It is saved only with a plan for a
+	// rollover, for a rehearsal.
+	Snapshots map[config.Target]plan.Snapshot
 }
 
 // Created is what Create did.
@@ -98,6 +102,9 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 	}
 	if in.ImportID == 0 || in.ImportID != latest {
 		return Created{}, errors.New("it is not based on the last import")
+	}
+	if len(in.Snapshots) > 0 && in.RolloverYear == 0 {
+		return Created{}, errors.New("only a plan for a rollover can have the accounts saved with it")
 	}
 	steps := in.Checked.Steps()
 	changes, err := changeRows(steps)
@@ -161,15 +168,22 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		// There will be no run to save the groups.
 		return out, s.db.UpdatePlans(ctx, replaced, in.Groups)
 	}
-	err = s.db.SavePlan(ctx, usernames, changes, func(id int64) (store.PlanRow, []store.PlanRow, error) {
+	snapshots, err := snapshotRows(in.Snapshots)
+	if err != nil {
+		return Created{}, err
+	}
+	err = s.db.SavePlan(ctx, usernames, changes, func(id int64) (store.NewPlanRows, error) {
 		replaced, err := replace(fmt.Sprintf("plan %d replaced it", id))
 		if err != nil {
-			return store.PlanRow{}, nil, err
+			return store.NewPlanRows{}, err
 		}
 		out.ID, row.ID = id, id
 		row.ChangesMAC = s.seal.changes(id, changes)
 		row.MAC = s.seal.plan(row)
-		return row, replaced, nil
+		for i := range snapshots {
+			snapshots[i].MAC = s.seal.snapshot(id, snapshots[i])
+		}
+		return store.NewPlanRows{Plan: row, Replaced: replaced, Snapshots: snapshots}, nil
 	})
 	if err != nil {
 		return Created{}, err

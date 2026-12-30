@@ -51,6 +51,7 @@ internal/guard/          limits and refusals
 internal/schedule/       which scheduled time is due
 internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans
+internal/rehearse/       compare a plan with what staff did by hand
 internal/adopt/          link accounts that exist already
 internal/audit/          append-only log
 internal/passwords/      first passwords, their word lists and the printed sheet
