@@ -108,6 +108,13 @@ func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use fun
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	return resetIn(ctx, db, keys, settings, opts.secrets, person, stderr, use)
+}
+
+// resetIn is withReset for a database that is open already.
+func resetIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, secretsFolder, person string,
+	stderr io.Writer, use func(reset.Input) error,
+) (err error) {
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
 		return err
@@ -116,12 +123,12 @@ func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use fun
 	if err != nil {
 		return err
 	}
-	readers, err := openReaders(settings, opts.secrets)
+	readers, err := openReaders(settings, secretsFolder)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeReaders(readers)) }()
-	connectors, closeAll, err := openConnectors(settings, opts.secrets, enabled, nil)
+	connectors, closeAll, err := openConnectors(settings, secretsFolder, enabled, nil)
 	defer func() { err = errors.Join(err, closeAll()) }()
 	if err != nil {
 		return err
@@ -132,7 +139,7 @@ func withReset(ctx context.Context, opts resetOptions, stderr io.Writer, use fun
 	}
 	// A student who can't sign in shouldn't have to wait for one domain controller.
 	const anyServer = true
-	if err := preferLastServers(ctx, &db.View, settings, opts.secrets, writers, anyServer); err != nil {
+	if err := preferLastServers(ctx, &db.View, settings, secretsFolder, writers, anyServer); err != nil {
 		return err
 	}
 	err = use(reset.Input{

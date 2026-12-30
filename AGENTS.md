@@ -48,6 +48,7 @@ internal/rollover/       saved grades and state of the yearly rollover
 internal/plan/           compare and order changes
 internal/planstore/      saved plans, their states and approvals
 internal/guard/          limits and refusals
+internal/schedule/       which scheduled time is due
 internal/preview/        what a run would do, read-only
 internal/apply/          carry out plans
 internal/adopt/          link accounts that exist already
@@ -56,10 +57,12 @@ internal/passwords/      first passwords, their word lists and the printed sheet
 internal/reset/          one student's new password in every target, and its retry
 internal/connector/      ad, entra, google, file, contracttest
 internal/web/            dashboard
+internal/winservice/     install and run as a Windows service
 internal/devdata/        made-up students, exports and school years
+packaging/               systemd unit
 ```
 
-`rules`, `lifecycle`, `plan` and `guard` are pure: no network, no database, no clock. Pass the time in.
+`rules`, `lifecycle`, `plan`, `guard` and `schedule` are pure: no network, no database, no clock. Pass the time in.
 
 ## Core types
 

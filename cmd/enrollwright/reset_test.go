@@ -30,6 +30,28 @@ func (d *district) reset(wantCode int, args ...string) {
 
 var newPassword = regexp.MustCompile(`New password: (\S+)`)
 
+// leaveReset changes the reset of pupil as if Google had been down, and as if it
+// had given another password.
+func (d *district) leaveReset(password string) {
+	d.t.Helper()
+	keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	ciphertext, err := keys.Encrypt(core.NewSecret(password), pupil)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", d.db)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(d.t.Context(), "UPDATE password_resets SET ciphertext = ?; UPDATE password_reset_accounts SET done = 0 WHERE target = 'google'", ciphertext); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
 func TestPasswordsReset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
@@ -67,26 +89,8 @@ func TestPasswordsReset(t *testing.T) {
 		s.reset(0, "retry")
 		s.plan(0, "create") // nothing for a plan to change
 
-		// As if Google had been down.
-		keys, err := secrets.Open(filepath.Join(s.folder, "secrets"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		const late = "Quiet-Maple-Lantern-42"
-		ciphertext, err := keys.Encrypt(core.NewSecret(late), pupil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		db, err := sql.Open("sqlite", s.db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(t.Context(), "UPDATE password_resets SET ciphertext = ?; UPDATE password_reset_accounts SET done = 0 WHERE target = 'google'", ciphertext); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
+		s.leaveReset(late)
 		s.reset(12, "status")
 		s.wantOutput(pupil, "passwords retry", "March 15, 2027")
 		s.reset(0, "retry")

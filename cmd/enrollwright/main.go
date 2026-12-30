@@ -74,7 +74,11 @@ Commands:
   secrets set NAME             Store a credential for a directory
   secrets list                 Print the names of the stored credentials
   secrets delete NAME          Remove a stored credential
-  serve --config PATH          Serve the dashboard
+  serve --config PATH          Run on the schedule and serve the dashboard, until
+                               it is stopped
+  service install --config PATH
+                               Do that as a Windows service
+  service start|stop|remove    Control the Windows service
   target list --config PATH    Show which directories may be changed
   target enable NAME --config PATH
                                Let runs change a directory
@@ -150,6 +154,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "serve" {
 		return runServe(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "service" {
+		return runService(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "web" {
 		return runWeb(args[1:], stdout, stderr)
