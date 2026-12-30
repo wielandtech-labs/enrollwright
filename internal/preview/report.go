@@ -217,7 +217,7 @@ func summarize(steps []plan.Step, settings *config.Settings, targetNames map[con
 // NewReport prepares a preview or a saved plan for output. ShowNames is as in
 // Preview.Report.
 func NewReport(in Contents, showNames bool) (Report, error) {
-	shown, err := shownKeys(in.Settings, showNames)
+	shown, err := ShownKeys(in.Settings, showNames)
 	if err != nil {
 		return Report{}, err
 	}
@@ -231,7 +231,7 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 		s, known := in.Students[number]
 		out := Student{Number: number, School: s.School}
 		if known && showNames {
-			out.Name = displayName(s)
+			out.Name = DisplayName(s)
 		}
 		return out
 	}
@@ -288,8 +288,8 @@ func NewReport(in Contents, showNames bool) (Report, error) {
 	return r, nil
 }
 
-// displayName is the name that the directory shows.
-func displayName(s core.Student) string {
+// DisplayName is the name that the directory shows.
+func DisplayName(s core.Student) string {
 	first := s.First
 	if strings.TrimSpace(s.Preferred) != "" {
 		first = s.Preferred
@@ -297,10 +297,10 @@ func displayName(s core.Student) string {
 	return first + " " + s.Last
 }
 
-// shownKeys returns which values of a change may be shown. Without names, these
+// ShownKeys returns which values of a change may be shown. Without names, these
 // are the status, and the OU and groups unless their templates could put a name
 // in them. An extra column can hold anything, so it counts as a name.
-func shownKeys(settings *config.Settings, showNames bool) (func(key string) bool, error) {
+func ShownKeys(settings *config.Settings, showNames bool) (func(key string) bool, error) {
 	if showNames {
 		return func(string) bool { return true }, nil
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/lifecycle"
+	"github.com/wielandtech-labs/enrollwright/internal/plan"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
@@ -241,10 +242,17 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 		rolloverYear = made.Rollover.Year
 		schoolYear = rolloverYear + 1
 	}
+	var snapshots map[config.Target]plan.Snapshot
+	if opts.rollover {
+		if snapshots, err = takeSnapshots(ctx, &db.View, settings, made); err != nil {
+			return 0, err
+		}
+	}
 	created, err := plans.Create(ctx, planstore.NewPlan{
 		RolloverYear: rolloverYear, ResetGrades: rollover.FormatGrades(opts.resetGrades),
 		Checked: made.Checked, ImportID: made.Import.ID, Person: person, Usernames: made.Usernames,
 		TargetNames: made.TargetNames, Groups: made.Groups, Servers: made.Servers, SchoolYear: schoolYear,
+		Snapshots: snapshots,
 	})
 	if err != nil {
 		return 0, err

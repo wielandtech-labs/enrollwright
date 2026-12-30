@@ -63,6 +63,8 @@ type Input struct {
 type Preview struct {
 	Import  store.Import // the one the preview is based on
 	Checked guard.Checked
+	// Existing is what every target held.
+	Existing map[config.Target]plan.Existing
 	// Usernames holds the username of each student who should have an account.
 	// The unsaved ones are only proposals.
 	Usernames []rules.AssignedUsername
@@ -151,6 +153,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.Existing = existing
 	saved, err := in.Students.Students(ctx)
 	if err != nil {
 		return nil, err
@@ -503,7 +506,7 @@ func (p *Preview) read(ctx context.Context, in Input) (map[config.Target]plan.Ex
 // checkGroups fails with ErrGroups if students should be in a group that a target
 // can't change.
 func checkGroups(ctx context.Context, in Input, accounts []core.DesiredAccount) error {
-	shown, err := shownKeys(in.Settings, false)
+	shown, err := ShownKeys(in.Settings, false)
 	if err != nil {
 		return err
 	}

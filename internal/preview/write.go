@@ -40,10 +40,7 @@ func (r Report) WriteCSV(w io.Writer) error {
 			cells = slices.Delete(cells, 4, 5)
 		}
 		for i, cell := range cells {
-			// A spreadsheet would run these as formulas.
-			if cell != "" && strings.ContainsRune("=+-@\t\r\n", rune(cell[0])) {
-				cells[i] = "'" + cell
-			}
+			cells[i] = CSVCell(cell)
 		}
 		return out.Write(cells)
 	}
@@ -82,6 +79,14 @@ func (r Report) WriteCSV(w io.Writer) error {
 	}
 	out.Flush()
 	return out.Error()
+}
+
+// CSVCell returns a value that a spreadsheet won't run as a formula.
+func CSVCell(value string) string {
+	if value != "" && strings.ContainsRune("=+-@\t\r\n", rune(value[0])) {
+		return "'" + value
+	}
+	return value
 }
 
 // details says what a change sets, such as "enabled: true -> false". A hidden
@@ -290,6 +295,17 @@ func (r Report) writeDetails(b *strings.Builder) {
 		}
 		t.flush()
 	}
+}
+
+// Table lines up rows for a terminal. The first is the header.
+func Table(rows [][]string) string {
+	var b strings.Builder
+	t := newTable(&b)
+	for _, row := range rows {
+		t.row(slices.Clone(row)...)
+	}
+	t.flush()
+	return b.String()
 }
 
 type table struct{ tab *tabwriter.Writer }

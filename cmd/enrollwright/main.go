@@ -59,6 +59,8 @@ Commands:
                                Reject a plan that has not started
   preview --config PATH        Show what a run would change, without changing any
                                account
+  rehearse --plan ID --config PATH
+                               Compare a plan with what staff did by hand
   rollover preview --config PATH
                                Save a plan for the yearly change of grades
   rollover approve ID --reason TEXT --config PATH
@@ -138,6 +140,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "preview" {
 		return runPreview(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "rehearse" {
+		return runRehearse(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "rollover" {
 		return runRollover(args[1:], stdout, stderr)
