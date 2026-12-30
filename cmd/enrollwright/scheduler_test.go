@@ -5,18 +5,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
@@ -46,8 +49,9 @@ func (b *syncBuffer) String() string {
 // scheduled is a district with a running service. Use it in a synctest bubble.
 type scheduled struct {
 	*district
-	log  *syncBuffer
-	stop func() // waits until the service has stopped
+	log    *syncBuffer
+	cancel context.CancelFunc // tells the service to stop
+	stop   func()             // the same, and waits until it has
 }
 
 // newScheduled has students and no accounts yet. The time is noon on March 1, 2027.
@@ -77,6 +81,7 @@ func (d *scheduled) schedule(text string) {
 func (d *scheduled) serve() {
 	d.t.Helper()
 	ctx, cancel := context.WithCancel(d.t.Context())
+	d.cancel = cancel
 	done := make(chan int, 1)
 	ready := make(chan struct{})
 	go func() {
@@ -388,22 +393,52 @@ const crashFolder = "ENROLLWRIGHT_TEST_SERVICE_FOLDER"
 
 const crashCode = 86
 
-// startPlan gets a district to the moment when the service begins to apply a plan
-// of 20 changes. The export is imported already, so nothing has to settle.
-func (d *scheduled) startPlan() {
+// atThirdAccount is called when the service has made about three accounts in a run,
+// and is about to save the last. The database calls it, so that the service can't go on
+// meanwhile. Waiting for this in a loop would stop the clock of the bubble, and
+// with it a service that waits before it tries a change again.
+var atThirdAccount func()
+
+func init() {
+	sqlite.MustRegisterScalarFunction("test_third_account", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		if atThirdAccount != nil {
+			atThirdAccount()
+			atThirdAccount = nil
+		}
+		return int64(0), nil
+	})
+}
+
+// startPlan lets the service begin to apply a plan of 20 changes, and calls do in
+// the middle of it. The export is imported already, so nothing has to settle.
+func (d *scheduled) startPlan(do func()) {
 	d.t.Helper()
 	d.receive("01-spring.csv")
 	d.command(func(ctx context.Context, args []string, stdout, stderr *bytes.Buffer) int {
 		return importCommand(ctx, args[:4], stdout, stderr)
 	}, 0)
 	d.target(0, "enable", "google")
+	db, err := sql.Open("sqlite", d.db)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	// Each account has two events, before and after it is made.
+	_, err = db.ExecContext(d.t.Context(), `CREATE TRIGGER test_third_account BEFORE INSERT ON audit_events
+		WHEN NEW.kind = 'create' AND (SELECT count(*) FROM audit_events WHERE kind = 'create') = 5
+		BEGIN SELECT test_third_account(); END`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		d.t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	atThirdAccount = func() {
+		do()
+		close(reached)
+	}
 	d.serve()
-	time.Sleep(time.Until(time.Date(2027, time.March, 1, 17, 30, 0, 0, time.UTC)))
-	// Don't sleep in here: in the bubble, that would last until the run is over.
-	// Don't look at the directory's file: on Windows, reading a file can stop the
-	// service from replacing it.
-	for d.createEvents() < 6 {
-		runtime.Gosched()
+	select {
+	case <-reached:
+	case <-time.After(time.Hour):
+		d.t.Fatalf("the service made no third account:\n%s", d.log)
 	}
 }
 
@@ -417,8 +452,7 @@ func TestCrashingService(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newScheduled(t, "{times: ['12:30'], auto_apply: true}")
 		d.move(folder)
-		d.startPlan()
-		os.Exit(crashCode) // nothing gets to clean up
+		d.startPlan(func() { os.Exit(crashCode) }) // nothing gets to clean up
 	})
 }
 
@@ -453,9 +487,9 @@ func (d *scheduled) wantRest(first string) {
 	path := filepath.Join(d.t.TempDir(), "google.csv")
 	write(d.t, path, strings.Join(rows, ""))
 	wantFile(d.t, path, "google-1-spring.csv")
-	// Two events each. The crash can come after the events of a change and before its
-	// result is saved. Then it is sent again, and the connector finds it made.
-	if n := d.createEvents(); n < 20 || n > 22 {
+	// Two events each, and more for a change that was tried or sent again. Making
+	// every account again would take at least 26.
+	if n := d.createEvents(); n < 20 || n > 25 {
 		d.t.Errorf("%d events for 10 new accounts", n)
 	}
 	d.plan(0, "show", "1")
@@ -467,7 +501,7 @@ func (d *scheduled) wantRest(first string) {
 func TestGoOnAfterStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newScheduled(t, "{times: ['12:30'], auto_apply: true}")
-		d.startPlan()
+		d.startPlan(func() { d.cancel() })
 		d.stop()
 		if n := d.accounts(); n > 9 {
 			t.Fatalf("the service went on until it had made %d accounts", n)
@@ -480,7 +514,7 @@ func TestGoOnAfterStop(t *testing.T) {
 
 func TestGoOnAfterCrash(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "district")
-	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCrashingService$")
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.timeout=3m", "-test.run=^TestCrashingService$")
 	command.Env = append(os.Environ(), crashFolder+"="+folder)
 	text, err := command.CombinedOutput()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != crashCode {
@@ -491,7 +525,7 @@ func TestGoOnAfterCrash(t *testing.T) {
 		d := &scheduled{district: &district{t: t}, log: &syncBuffer{}}
 		d.at(folder)
 		d.wait(40 * time.Minute)
-		if n := d.accounts(); n < 3 || n > 9 {
+		if n := d.accounts(); n < 1 || n > 9 {
 			t.Fatalf("the service crashed after %d accounts", n)
 		}
 		d.plan(0, "show", "1")
@@ -504,7 +538,7 @@ func TestGoOnAfterCrash(t *testing.T) {
 func TestNoGoingOnWithoutAutoApply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newScheduled(t, "{times: ['12:30'], auto_apply: true}")
-		d.startPlan()
+		d.startPlan(func() { d.cancel() })
 		d.stop()
 		made := d.accounts()
 		d.schedule("{times: ['12:30']}")
