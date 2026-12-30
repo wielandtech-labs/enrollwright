@@ -7,6 +7,9 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+
+	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/helpdesk"
 )
 
 var (
@@ -26,6 +29,8 @@ type page struct {
 	Provider string // on the sign-in page
 	Start    string
 	Token    string // on the emergency page
+	Limits   []helpdesk.Limit
+	Desk     deskPage
 
 	// render fills these in.
 	Version, SourceURL string
@@ -67,8 +72,20 @@ func (s *Server) notFound(w http.ResponseWriter, _ *http.Request, _ visitor) {
 	s.message(w, http.StatusNotFound, "Page not found", "There is nothing at this address.")
 }
 
-func (s *Server) home(w http.ResponseWriter, _ *http.Request, v visitor) {
-	s.render(w, http.StatusOK, "home.html", page{Title: "Home", Visitor: v})
+func (s *Server) home(w http.ResponseWriter, r *http.Request, v visitor) {
+	if v.Role == config.RoleHelpdesk { // nothing else is for them
+		http.Redirect(w, r, "/passwords", http.StatusSeeOther)
+		return
+	}
+	p := page{Title: "Home", Visitor: v}
+	if v.may(accessAdmin) {
+		var err error
+		if p.Limits, err = s.HelpDesk.LimitsReached(r.Context(), s.Now().Add(-limitNotice)); err != nil {
+			s.Log.Print("can't look for people who reached the limit of password resets: ", err)
+			p.Note = "Enrollwright can't tell whether someone reached the limit of password resets. Its output on the server has the reason."
+		}
+	}
+	s.render(w, http.StatusOK, "home.html", p)
 }
 
 func (s *Server) style(w http.ResponseWriter, _ *http.Request, _ visitor) {

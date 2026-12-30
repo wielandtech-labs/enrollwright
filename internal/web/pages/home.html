@@ -1,3 +1,11 @@
 {{ template "top" . }}
+{{ if .Limits }}<section class="warning" aria-labelledby="limits">
+<h2 id="limits">Many password resets</h2>
+<p>These people reached the limit of password resets in an hour, in the last 24 hours. Check that they made these resets themselves.
+“enrollwright audit search” shows each one.</p>
+<ul>
+{{ range .Limits }}<li>{{ .Person }}, {{ .At.Format "January 2 at 15:04 MST" }}</li>
+{{ end }}</ul>
+</section>{{ end }}
 <p>You are signed in. Plans and approvals will appear here in a later version. Until then, use the command line.</p>
 {{ template "bottom" . }}

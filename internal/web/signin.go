@@ -91,7 +91,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 		return
 	}
 
-	roles, err := s.Roles()
+	settings, err := s.Access()
 	if err != nil {
 		s.Log.Print("can't sign anyone in, because the roles can't be read: ", err)
 		s.recordFailure(r.Context(), failedAccount, audit.ResultFailed, "the settings can't be used")
@@ -99,8 +99,8 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 			"Nobody can sign in until they are fixed. On the server, run “enrollwright config check”.")
 		return
 	}
-	role := roleOf(who, roles)
-	if role == "" {
+	v, ok := visitorFor(who, settings)
+	if !ok {
 		// The ID lets an admin look the person up, and holds no name.
 		s.recordFailure(r.Context(), failedAccount, audit.ResultRefused, "no role for "+who.id)
 		s.endSession(w, r)
@@ -108,7 +108,7 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request, _ visitor)
 		return
 	}
 	if !s.record(r.Context(), audit.Event{Kind: KindSignIn, Person: who.name, Result: audit.ResultOK,
-		Reason: "signed in as " + string(role) + ", " + who.id}) {
+		Reason: "signed in as " + string(v.Role) + ", " + who.id}) {
 		s.notSaved(w)
 		return
 	}
@@ -209,6 +209,7 @@ const (
 	failedOther   failure = iota
 	failedAccount         // with an account that belongs to the district
 	failedLink            // with an emergency link
+	failedStudent         // not a sign-in, but a request for a student of another school
 	failureKinds
 )
 

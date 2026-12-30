@@ -750,7 +750,7 @@ LDAP cannot sync passwords, because AD lets a program set a password but never r
 | --- | --- | --- | --- |
 | Google Password Sync | AD with Google | Google’s free tool on each writable domain controller sends a salted hash to Google | One way, AD to Google; existing passwords sync only after the next change |
 | Single sign-on | Entra with Google | Students sign in to Google [with their Microsoft account](https://support.google.com/chrome/a/answer/12103994), so there is no second password | Chromebook sign-in needs extra setup and testing |
-| Enrollwright reset page | Entra without single sign-on | Staff reset a password in Enrollwright, which writes it to both systems | Changes made elsewhere are not seen |
+| Enrollwright [reset page](#help-desk-page) | Entra without single sign-on | Staff reset a password in Enrollwright, which writes it to both systems | Changes made elsewhere are not seen |
 
 ### What Enrollwright does itself
 
@@ -816,6 +816,23 @@ A target where the student has no account is named, and the others are reset. An
 
 The exit code is 0 if every account has the password, 12 if some don’t or may not, 2 if the settings or arguments were rejected, and 1 if the reset was refused or something else failed. `status` and `retry` give 12 if any student is still out of step.
 
+### Help desk page
+
+The [dashboard](#dashboard-sign-in) has a page for the same reset, at `/passwords`. The `helpdesk` role can use it for the students of its own schools and can do nothing else. Admins can use it for every school. Viewers and operators can’t, unless they are also listed under `helpdesk`.
+
+1. **Search** by a whole student number, a whole username, or the beginnings of names in any order. Accents and uppercase don’t matter. At most 25 students are shown.
+2. **Confirm** the name, student number, grade and school. A student who isn’t active in the latest import can’t be reset.
+3. **Result:** the passphrase, which directories have it, and what to do about the others.
+
+- **Other schools:** a student of another school gets the same answer as one who doesn’t exist, and asking for one is recorded. The school is checked again just before the reset, with the settings and the import as they are then.
+- **Shown once:** each confirm page allows one reset, within 15 minutes. Browsers send a form again when its answer is refreshed, and that neither shows the password nor resets it again. If the browser never got the answer, sending the form again in the same session shows it. The password is kept in memory only, for at most 5 minutes after the reset.
+- **Limit:** one person may reset `dashboard.resets_per_hour` passwords in any hour, admins too. A refused reset counts, but not one that only found the database busy. The count comes from the audit log, so a restart doesn’t clear it.
+- **Alert:** when someone reaches the limit, the audit log gets a `password_reset_limit` event, at most one an hour for each person, and the home page shows it to admins for 24 hours.
+- **During a run** a reset waits up to 30 seconds for the database. Then it says that a run is in progress, and nothing is changed.
+- **Slow directories:** a reset reads every account first, so it may take up to 10 minutes. A proxy in front of the dashboard may give up earlier. [A faster way](https://github.com/wielandtech-labs/enrollwright/issues/98) is planned.
+- **Audit log:** a `password_reset` event has the staff member’s sign-in name, their ID at Microsoft or Google, and the student number. If the reset is refused, a second one has the reason. Each write to a directory has its usual two events.
+- **Privacy:** searches are sent in a form, not in the address, so names stay out of browser history and proxy logs. A directory’s own error message is neither shown nor logged.
+
 ### Why not write our own agent
 
 A custom agent would be a native library loaded into the Windows security process on [every domain controller](https://learn.microsoft.com/en-us/windows/win32/secmgmt/password-filter-programming-considerations). It would see every password in plain text, and a crash could take the controller down. Attackers use [the same technique](https://attack.mitre.org/techniques/T1556/002), so security tools may flag it. Google already ships one, so Enrollwright builds its own only if pilots show a real gap.
@@ -873,7 +890,7 @@ This imports that one export. The ID no longer works once the file, the settings
 - **AD:** a normal service account with rights only on the student OUs and on the members of the student groups, over encrypted LDAP. Its password is stored as `active-directory-password`. [Set up Active Directory](active-directory-setup.md) lists each right and the reason for it. A managed service account, which has no password to store, [may come later](https://github.com/wielandtech-labs/enrollwright/issues/85). Moving an account between OUs [needs a delete right](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6db12dc8-79d8-4d98-900c-04df669b68ee) in AD, so the service account could delete the users in those OUs. Enrollwright has no delete.
 - **Entra:** an app that signs in with a certificate. It may read the directory, and has the [User Administrator role](https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0) on one administrative unit of students, which password resets need too. Creating accounts needs two permissions for the whole tenant. [The setup guide](entra-setup.md) lists what each call needs. The certificate and its private key are stored together as `entra-certificate`, in PEM form.
 - **Google:** a service account that holds two custom admin roles, without domain-wide delegation. See [Google Workspace](#google-workspace).
-- **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator and admin roles.
+- **Dashboard:** sign-in through the district’s Microsoft or Google accounts, with separate viewer, operator, admin and help desk roles.
 
 Credentials are stored on the server that runs Enrollwright, one file each.
 
@@ -936,7 +953,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, and [accepted exports](#accepting-an-export-over-a-limit).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, [accepted exports](#accepting-an-export-over-a-limit), and requests on the [help desk page](#help-desk-page).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
@@ -962,6 +979,9 @@ dashboard:
     viewer: [aaaaaaaa-0000-4000-8000-000000000001]
     operator: [aaaaaaaa-0000-4000-8000-000000000002]
     admin: [aaaaaaaa-0000-4000-8000-000000000003]
+    helpdesk:
+      - member: aaaaaaaa-0000-4000-8000-000000000004
+        schools: ['100', '200']
 ```
 
 | Key in `dashboard` | If left out | Allowed |
@@ -973,14 +993,16 @@ dashboard:
 | `tenant` | Required for `microsoft` | The district's Entra tenant ID. Its name won't do, and the tenant of personal accounts is refused |
 | `domain` | Required for `google` | The district's Google Workspace domain |
 | `client_id` | Required | The ID that Microsoft or Google gave the app |
-| `roles` | Required | One or more of `viewer`, `operator` and `admin`. Each is a list of Entra group IDs for `microsoft`, or of email addresses for `google`. Nothing can be listed twice |
+| `roles` | Required | One or more of `viewer`, `operator`, `admin` and `helpdesk`. The first three are lists of Entra group IDs for `microsoft`, or of email addresses for `google`. Nothing can be listed twice in them |
+| `roles.helpdesk` | Nobody | A list. Each item has a `member`, which is a group ID or an email address as above, and `schools`, a list of school codes as Enrollwright saves them. A member can be listed here once, and can also have another role. New schools have to be added by hand |
+| `resets_per_hour` | `30` | 1 to 200. How many passwords one person may [reset](#help-desk-page) in an hour |
 
 **Set up the app.** Create a web app for one tenant in Entra, or an internal app in Google Cloud. Its redirect address is `url` followed by `/auth/callback`. Store its client secret with `enrollwright secrets set dashboard-client-secret`. In Entra, also add the groups claim to the ID token. Microsoft leaves the groups out for anyone in more than 200, unless the app is set to send only the groups assigned to it.
 
 **Who gets in**
 
 - The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
-- A viewer can read, an operator can also approve plans, and an admin can also change settings. Someone with several roles gets the highest one.
+- A viewer can read, an operator can also approve plans, and an admin can also change settings and [reset passwords](#help-desk-page). Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
 - Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
 - Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard, except someone who already used an emergency link.
 - Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.

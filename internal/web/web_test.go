@@ -122,16 +122,18 @@ func (p *idp) token(t *testing.T) string {
 // site is a dashboard with one browser.
 type site struct {
 	*Server
-	t       *testing.T
-	idp     *idp
-	time    time.Time
-	roles   map[config.Role][]string
-	rolesOK error
-	events  []audit.Event
-	saveErr error
-	link    string // the one emergency link that works
-	cookies map[string]string
-	log     bytes.Buffer
+	t        *testing.T
+	idp      *idp
+	time     time.Time
+	roles    map[config.Role][]string
+	helpDesk []config.HelpDesk
+	desk     fakeDesk
+	rolesOK  error
+	events   []audit.Event
+	saveErr  error
+	link     string // the one emergency link that works
+	cookies  map[string]string
+	log      bytes.Buffer
 }
 
 func newSite(t *testing.T, kind config.SignInProvider) *site {
@@ -153,8 +155,11 @@ func newSite(t *testing.T, kind config.SignInProvider) *site {
 	var err error
 	b.Server, err = New(Options{
 		Settings: settings, ClientSecret: core.NewSecret("s3cret"), Version: "v1", SourceURL: source, Now: now,
-		Log:   log.New(&b.log, "", 0),
-		Roles: func() (map[config.Role][]string, error) { return b.roles, b.rolesOK },
+		Log: log.New(&b.log, "", 0),
+		Access: func() (config.Access, error) {
+			return config.Access{Roles: b.roles, HelpDesk: b.helpDesk}, b.rolesOK
+		},
+		HelpDesk: &b.desk,
 		Record: func(_ context.Context, e audit.Event) error {
 			if b.saveErr == nil {
 				b.events = append(b.events, e)
@@ -173,6 +178,7 @@ func newSite(t *testing.T, kind config.SignInProvider) *site {
 		t.Fatal(err)
 	}
 	b.provider.issuer = b.idp.URL
+	b.tickets.pause = 0
 	return b
 }
 
@@ -663,20 +669,27 @@ func TestEveryRouteChecksARole(t *testing.T) {
 			open = append(open, strings.TrimSpace(r.method+" "+r.path))
 			continue
 		}
-		need := ranks[r.access]
-		if need == 0 {
-			t.Errorf("%s %s has no role check", r.method, r.path)
+		roles, checked := map[access][]config.Role{
+			accessAnyRole: {config.RoleViewer, config.RoleOperator, config.RoleAdmin, config.RoleHelpdesk},
+			accessReset:   {config.RoleAdmin, config.RoleHelpdesk},
+			accessAdmin:   {config.RoleAdmin},
+		}[r.access]
+		if !checked {
+			t.Errorf("%s %s has no role check that this test knows", r.method, r.path)
 		}
 		target := strings.ReplaceAll(r.path, "{$}", "")
-		for _, role := range []config.Role{"", config.RoleViewer, config.RoleOperator, config.RoleAdmin} {
+		for _, role := range []config.Role{"", config.RoleViewer, config.RoleOperator, config.RoleAdmin, config.RoleHelpdesk} {
 			b := newSite(t, config.SignInGoogle)
 			b.roles = map[config.Role][]string{"boss": {"x"}, config.RoleViewer: {"tech@example.org"}}
 			b.signIn()
 			b.roles = map[config.Role][]string{role: {"tech@example.org"}}
-			status := b.send(r.method, target, url.Values{}).StatusCode
-			allowed := status != http.StatusForbidden && status != http.StatusSeeOther
-			if allowed != (ranks[access(role)] >= need) {
-				t.Errorf("%s %s as %q: status %d", r.method, r.path, role, status)
+			if role == config.RoleHelpdesk {
+				b.roles, b.helpDesk = nil, []config.HelpDesk{{Member: "tech@example.org", Schools: []string{"100"}}}
+			}
+			res := b.send(r.method, target, url.Values{})
+			allowed := res.StatusCode != http.StatusForbidden && !strings.HasPrefix(res.Header.Get("Location"), "/sign-in")
+			if allowed != slices.Contains(roles, role) {
+				t.Errorf("%s %s as %q: status %d", r.method, r.path, role, res.StatusCode)
 			}
 		}
 	}
@@ -685,7 +698,7 @@ func TestEveryRouteChecksARole(t *testing.T) {
 	if !slices.Equal(open, want) {
 		t.Errorf("these pages need no sign-in: %q\nwant %q", open, want)
 	}
-	for _, bad := range []access{"", "everyone"} {
+	for _, bad := range []access{"", "everyone", access(config.RoleHelpdesk)} {
 		if _, err := b.mux([]route{{"GET", "/x", bad, b.home}}); err == nil {
 			t.Errorf("a route with access %q was accepted", bad)
 		}

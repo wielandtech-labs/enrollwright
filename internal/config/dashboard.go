@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,9 +15,23 @@ import (
 // Dashboard says how staff reach the web dashboard and who may use it.
 type Dashboard struct {
 	DashboardServer
-	// Roles lists who has each role: group IDs for Microsoft, and email
-	// addresses for Google. All are in lowercase and appear once.
-	Roles map[Role][]string
+	Access
+}
+
+// Access says who may do what in the dashboard. A change applies at once. Members
+// are group IDs for Microsoft, and email addresses for Google, in lowercase.
+type Access struct {
+	// Roles lists who has each role but RoleHelpdesk. Each member appears once.
+	Roles    map[Role][]string
+	HelpDesk []HelpDesk
+	// ResetsPerHour is how many passwords one person may reset in an hour.
+	ResetsPerHour int
+}
+
+// HelpDesk lets a member reset the passwords of students in some schools.
+type HelpDesk struct {
+	Member  string
+	Schools []string // never empty
 }
 
 // DashboardServer is everything about the dashboard but the roles. A change
@@ -43,12 +58,18 @@ const (
 // Role is what someone may do in the dashboard.
 type Role string
 
-// The known roles. Each one may also do what those before it may.
+// The known roles. Of the first three, each one may also do what those before it
+// may.
 const (
 	RoleViewer   Role = "viewer"
 	RoleOperator Role = "operator"
 	RoleAdmin    Role = "admin"
+	// RoleHelpdesk may only reset passwords. Someone can have it next to another
+	// role.
+	RoleHelpdesk Role = "helpdesk"
 )
+
+const defaultResetsPerHour = 30
 
 // personalTenant is the Entra tenant that holds every personal Microsoft
 // account, so anyone in the world can sign in to it.
@@ -66,7 +87,7 @@ func (c *checker) dashboard(root *section, out *Settings) {
 		return
 	}
 	var d Dashboard
-	s := root.section("dashboard", "url", "listen", "certificate", "sign_in", "tenant", "domain", "client_id", "roles")
+	s := root.section("dashboard", "url", "listen", "certificate", "sign_in", "tenant", "domain", "client_id", "roles", "resets_per_hour")
 	required(s, "url", "the address people type, such as https://enrollwright.example.org, without a path. "+
 		"http:// is only for localhost", &d.URL, parseDashboardURL)
 	required(s, "listen", "an IP address and port, such as '127.0.0.1:8080', or '0.0.0.0:443' for every network", &d.Listen, parseListen)
@@ -103,17 +124,22 @@ func (c *checker) dashboard(root *section, out *Settings) {
 		return s, clientIDPattern.MatchString(s)
 	})
 	c.dashboardRoles(s, &d)
+	d.ResetsPerHour = defaultResetsPerHour
+	optional(s, "resets_per_hour", "a whole number from 1 to 200", &d.ResetsPerHour, func(s string) (int, bool) {
+		n, ok := parseCount(s)
+		return n, ok && n >= 1 && n <= 200
+	})
 	out.Dashboard = &d
 }
 
 func (c *checker) dashboardRoles(s *section, d *Dashboard) {
 	all := []Role{RoleViewer, RoleOperator, RoleAdmin}
-	const some = "at least one of viewer, operator and admin, each with a list"
+	const some = "at least one of viewer, operator, admin and helpdesk, each with a list"
 	if s.fields["roles"] == nil {
 		s.missing("roles", some)
 		return
 	}
-	roles := s.section("roles", string(RoleViewer), string(RoleOperator), string(RoleAdmin))
+	roles := s.section("roles", string(RoleViewer), string(RoleOperator), string(RoleAdmin), string(RoleHelpdesk))
 	allowed, parse := "an email address", parseEmail
 	if d.SignIn == SignInMicrosoft {
 		allowed, parse = "a group's object ID, such as 11111111-2222-3333-4444-555555555555", parseGUID
@@ -138,6 +164,27 @@ func (c *checker) dashboardRoles(s *section, d *Dashboard) {
 			lines[who] = item.node.Line
 			d.Roles[role] = append(d.Roles[role], who)
 		}
+	}
+	lines = map[string]int{} // the help desk can also have another role
+	for _, item := range roles.list(string(RoleHelpdesk), "a list, each with a member and schools", false) {
+		found++
+		desk := c.section(item.node, item.path, item.node.Line, "member", "schools")
+		h := HelpDesk{}
+		if d.SignIn != "" {
+			required(desk, "member", allowed, &h.Member, parse)
+		}
+		if first, repeated := lines[h.Member]; repeated && h.Member != "" {
+			c.add(desk.fields["member"].Line, desk.join("member"), fmt.Sprintf("already listed on line %d; list each one once, with all its schools", first))
+		} else if h.Member != "" {
+			lines[h.Member] = desk.fields["member"].Line
+		}
+		const codes = "a list of school codes in quotes, such as ['100', '200']"
+		for _, school := range desk.list("schools", codes, true) {
+			if code, ok := value(c, school.node, school.path, "a school code", parseTrimmed); ok && !slices.Contains(h.Schools, code) {
+				h.Schools = append(h.Schools, code)
+			}
+		}
+		d.HelpDesk = append(d.HelpDesk, h)
 	}
 	if found == 0 && !roles.broken && len(c.problems) == problems {
 		c.add(roles.line, roles.path, "nobody could sign in; use "+some)
