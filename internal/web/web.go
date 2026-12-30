@@ -9,12 +9,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/helpdesk"
 )
 
 // The kinds of audit events that signing in makes.
@@ -30,15 +32,17 @@ const maxBody = 64 << 10
 type Options struct {
 	Settings     config.DashboardServer
 	ClientSecret core.Secret
-	// Roles returns the roles in the settings as they are now. It is called for
-	// every request, so that a change applies at once. If it fails, nobody gets
-	// in.
-	Roles func() (map[config.Role][]string, error)
+	// Access returns who has which role in the settings as they are now. It is
+	// called for every request, so that a change applies at once. If it fails,
+	// nobody gets in.
+	Access func() (config.Access, error)
 	// Record saves an audit event. If it fails, the sign-in fails too.
 	Record func(context.Context, audit.Event) error
 	// UseLink uses up an emergency link and returns who created it. If the link
 	// is not valid, the error matches store.ErrLinkNotValid.
 	UseLink func(ctx context.Context, token string) (createdBy string, err error)
+	// HelpDesk does the work behind the password pages.
+	HelpDesk HelpDesk
 
 	Version   string // shown on every page
 	SourceURL string // the exact source of this build, which every page links to
@@ -56,6 +60,7 @@ type Server struct {
 	usualPort bool
 	flows     flows
 	failures  [failureKinds]failureCount
+	tickets   tickets
 }
 
 // New checks the options and returns the dashboard. It does not contact the
@@ -73,7 +78,7 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Options: o, provider: p, flows: newFlows(), usualPort: address.Scheme == "https" && address.Port() == ""}
+	s := &Server{Options: o, provider: p, flows: newFlows(), tickets: tickets{pause: doubleClick}, usualPort: address.Scheme == "https" && address.Port() == ""}
 	mux, err := s.mux(s.routes())
 	if err != nil {
 		return nil, err
@@ -91,9 +96,12 @@ const (
 	accessViewer   = access(config.RoleViewer)
 	accessOperator = access(config.RoleOperator)
 	accessAdmin    = access(config.RoleAdmin)
+	accessAnyRole  = access("any role")
+	accessReset    = access("reset") // may reset passwords, in at least one school
 )
 
-// ranks orders the roles. A role that isn't here gets no access.
+// ranks orders the roles in which each one may do what those before it may. A
+// role that isn't here, such as helpdesk, gets no access through its rank.
 var ranks = map[access]int{accessViewer: 1, accessOperator: 2, accessAdmin: 3}
 
 type route struct {
@@ -105,13 +113,53 @@ type route struct {
 // visitor is the person who made a request. It is empty on a public route.
 type visitor struct {
 	Name string
-	Role config.Role
+	Role config.Role // the highest one
+	ID   string      // from the provider
+	// Desk is the schools where the person may reset passwords.
+	Desk helpdesk.Scope
+}
+
+// may reports whether the person has access.
+func (v visitor) may(need access) bool {
+	switch need {
+	case accessAnyRole:
+		return v.Role != ""
+	case accessReset:
+		return v.Desk.Any()
+	}
+	return ranks[need] > 0 && ranks[access(v.Role)] >= ranks[need]
+}
+
+// visitorFor returns what the settings let someone do. Without a role, ok is false.
+func visitorFor(who identity, a config.Access) (v visitor, ok bool) {
+	v = visitor{Name: who.name, ID: who.id, Role: roleOf(who, a.Roles)}
+	for _, desk := range a.HelpDesk {
+		if who.isMember(desk.Member) {
+			v.Desk.Schools = append(v.Desk.Schools, desk.Schools...)
+		}
+	}
+	slices.Sort(v.Desk.Schools)
+	v.Desk.Schools = slices.Compact(v.Desk.Schools)
+	if v.Role == config.RoleAdmin {
+		v.Desk = helpdesk.Scope{All: true}
+	}
+	if v.Role == "" && v.Desk.Any() {
+		v.Role = config.RoleHelpdesk
+	}
+	return v, v.Role != ""
 }
 
 // routes lists everything the dashboard serves. A GET must not change anything.
 func (s *Server) routes() []route {
 	return []route{
-		{"GET", "/{$}", accessViewer, s.home},
+		{"GET", "/{$}", accessAnyRole, s.home},
+		{"GET", "/passwords", accessReset, s.searchPage},
+		{"POST", "/passwords", accessReset, s.search},
+		{"POST", "/passwords/confirm", accessReset, s.confirmPage},
+		{"POST", "/passwords/reset", accessReset, s.resetPassword},
+		// For someone who loads the address of a form's answer again.
+		{"GET", "/passwords/confirm", accessReset, s.searchPage},
+		{"GET", "/passwords/reset", accessReset, s.searchPage},
 		{"GET", "/sign-in", public, s.signInPage},
 		{"GET", "/auth/start", public, s.startSignIn},
 		{"GET", "/auth/callback", public, s.finishSignIn},
@@ -127,7 +175,7 @@ func (s *Server) routes() []route {
 func (s *Server) mux(routes []route) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	for _, r := range routes {
-		if r.access != public && ranks[r.access] == 0 {
+		if r.access != public && r.access != accessAnyRole && r.access != accessReset && ranks[r.access] == 0 {
 			return nil, fmt.Errorf("the page %s %s does not say who may use it", r.method, r.path)
 		}
 		mux.HandleFunc(strings.TrimSpace(r.method+" "+r.path), func(w http.ResponseWriter, req *http.Request) {
@@ -210,9 +258,9 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 		return visitor{}, false
 	}
 
-	role := config.RoleAdmin
+	v := visitor{Name: sess.who.name, ID: sess.who.id, Role: config.RoleAdmin, Desk: helpdesk.Scope{All: true}}
 	if !sess.emergency {
-		roles, err := s.Roles()
+		settings, err := s.Access()
 		if err != nil {
 			s.Log.Print("nobody can use the dashboard, because its roles can't be read: ", err)
 			s.message(w, http.StatusServiceUnavailable, "The settings can't be used",
@@ -220,8 +268,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 					"If the dashboard's address or sign-in settings changed, restart Enrollwright.")
 			return visitor{}, false
 		}
-		role = roleOf(sess.who, roles)
-		if role == "" {
+		if v, ok = visitorFor(sess.who, settings); !ok {
 			s.sessions.remove(id)
 			clearCookie(w, sessionCookie)
 			s.record(r.Context(), audit.Event{Kind: KindSignIn, Person: sess.who.name, Result: audit.ResultRefused,
@@ -242,14 +289,14 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need access) 
 			return visitor{}, false
 		}
 	}
-	if ranks[access(role)] < ranks[need] {
-		s.message(w, http.StatusForbidden, "Not allowed", "Your role, "+string(role)+", can't do this.")
+	if !v.may(need) {
+		s.message(w, http.StatusForbidden, "Not allowed", "Your role, "+string(v.Role)+", can't do this.")
 		return visitor{}, false
 	}
-	return visitor{sess.who.name, role}, true
+	return v, true
 }
 
-// roleOf returns the highest role that the settings give someone, or "".
+// roleOf returns the highest role with a rank that the settings give someone, or "".
 func roleOf(who identity, roles map[config.Role][]string) config.Role {
 	var best config.Role
 	for role, members := range roles {
@@ -288,7 +335,7 @@ func localPath(next string) string {
 func (s *Server) record(ctx context.Context, e audit.Event) bool {
 	// Someone who closes the page must not keep the event out of the log.
 	if err := s.Record(context.WithoutCancel(ctx), e); err != nil {
-		s.Log.Print("can't save a sign-in in the audit log: ", err)
+		s.Log.Print("can't save an event in the audit log: ", err)
 		return false
 	}
 	return true

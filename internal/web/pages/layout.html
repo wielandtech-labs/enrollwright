@@ -9,6 +9,7 @@
 <body>
 <header>
 <a class="name" href="/">Enrollwright</a>
+{{ if .Visitor.Desk.Any }}<nav><a href="/passwords">Reset a password</a></nav>{{ end }}
 {{ if .Visitor.Name }}<form method="post" action="/sign-out">
 <span>{{ .Visitor.Name }} ({{ .Visitor.Role }})</span>
 <button>Sign out</button>

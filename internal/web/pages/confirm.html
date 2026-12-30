@@ -1,0 +1,12 @@
+{{ template "top" . }}
+{{ template "student" .Desk.Student }}
+{{ if .Desk.Ticket }}
+<p>The student gets a new password in every directory. The old one stops working at once. The new one is shown once, on the next page.</p>
+<form method="post" action="/passwords/reset">
+<input type="hidden" name="ticket" value="{{ .Desk.Ticket }}">
+<button>Reset the password</button>
+</form>
+<p>This can take a few minutes. Keep the page open.</p>
+{{ else }}<p role="status">The student is not active in the latest import, so the password can't be reset.</p>{{ end }}
+<p><a href="/passwords">Find another student</a></p>
+{{ template "bottom" . }}
