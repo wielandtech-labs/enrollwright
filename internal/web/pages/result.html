@@ -1,0 +1,22 @@
+{{ template "top" . }}
+{{ $r := .Desk.Result }}
+{{ if .Desk.Password }}
+<p class="password">{{ .Desk.Password }}</p>
+<p>Write it down or give it to the student now. It is not shown again.{{ if $r.MustChange }} The student has to choose another one at the next sign-in.{{ end }}</p>
+{{ else if $r.Unclear }}
+<p role="status">There was no clear answer, so the old password may or may not still work. Reset it again.</p>
+{{ else }}
+<p role="status">The old password still works. Try again later.</p>
+{{ end }}
+{{ if .Desk.NotSaved }}<p role="status">Something went wrong while the reset was saved. Tell the person who manages Enrollwright. Its output on the server has the reason.</p>{{ end }}
+{{ if .Desk.Student.StudentNumber }}{{ template "student" .Desk.Student }}{{ end }}
+{{ if or $r.Accounts $r.Missing }}
+<h2>Accounts</h2>
+<ul>
+{{ range $r.Accounts }}<li>{{ $.Desk.TargetLabel .Target }}, {{ .Username }}: {{ if .Done }}has the new password.{{ else }}doesn't have the new password for certain, because {{ .Why }}.{{ end }}</li>
+{{ end }}{{ range $r.Missing }}<li>{{ . }}: no account is linked to the student. One that is made there later gets another password.</li>
+{{ end }}</ul>
+{{ end }}
+{{ if and .Desk.Password (not $r.Done) }}<p role="status">The student's passwords differ now. Reset the password again later, or ask the person who manages Enrollwright to run “enrollwright passwords retry” on the server.</p>{{ end }}
+<p><a href="/passwords">Find another student</a></p>
+{{ template "bottom" . }}

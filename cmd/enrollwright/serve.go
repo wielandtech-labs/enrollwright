@@ -218,8 +218,8 @@ func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.
 			return nil, err
 		}
 	}
-	options := dashboardOptions(files, settings)
-	options.ClientSecret, options.Version, options.SourceURL, options.Log = clientSecret, build.version, sourceURL, logger
+	options := dashboardOptions(files, settings, logger)
+	options.ClientSecret, options.Version, options.SourceURL = clientSecret, build.version, sourceURL
 	pages, err := web.New(options)
 	if err != nil {
 		return nil, err
@@ -253,11 +253,11 @@ func (d *dashboardServer) serve(ctx context.Context, listener net.Listener) erro
 }
 
 // dashboardOptions connects the dashboard to the settings, database and audit log.
-func dashboardOptions(files serviceFiles, settings *config.Dashboard) web.Options {
+func dashboardOptions(files serviceFiles, settings *config.Dashboard, logger *log.Logger) web.Options {
 	return web.Options{
-		Settings: settings.DashboardServer, Now: time.Now,
-		Roles: func() (map[config.Role][]string, error) {
-			return currentRoles(files.settings, settings.DashboardServer)
+		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger},
+		Access: func() (config.Access, error) {
+			return currentAccess(files.settings, settings.DashboardServer)
 		},
 		Record: func(ctx context.Context, e audit.Event) error {
 			return withSignIns(ctx, files, func(_ *store.SignIns, l *audit.SignInLog) error { return l.Record(ctx, e) })
@@ -331,18 +331,18 @@ func withSignIns(ctx context.Context, files serviceFiles, do func(*store.SignIns
 	return do(db, l)
 }
 
-// currentRoles reads the roles again, so that a change applies without a
+// currentAccess reads the roles again, so that a change applies without a
 // restart. Anything else about the dashboard needs one: a role for a group of
 // another tenant must not apply to people from the first.
-func currentRoles(path string, started config.DashboardServer) (map[config.Role][]string, error) {
+func currentAccess(path string, started config.DashboardServer) (config.Access, error) {
 	settings, err := config.Load(path)
 	if err != nil {
-		return nil, err
+		return config.Access{}, err
 	}
 	if settings.Dashboard == nil || settings.Dashboard.DashboardServer != started {
-		return nil, errors.New("the dashboard's settings changed: restart Enrollwright")
+		return config.Access{}, errors.New("the dashboard's settings changed: restart Enrollwright")
 	}
-	return settings.Dashboard.Roles, nil
+	return settings.Dashboard.Access, nil
 }
 
 func localLogin(ctx context.Context, files serviceFiles, settings *config.Settings, stdout, _ io.Writer) error {
