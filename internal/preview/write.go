@@ -48,7 +48,7 @@ func (r Report) WriteCSV(w io.Writer) error {
 		return err
 	}
 	for _, c := range r.Changes {
-		if err := write("change", c.Target, c.Student, string(c.Kind), c.details(), c.Reason); err != nil {
+		if err := write("change", c.Target, c.Student, string(c.Kind), c.Details(), c.Reason); err != nil {
 			return err
 		}
 	}
@@ -89,9 +89,9 @@ func CSVCell(value string) string {
 	return value
 }
 
-// details says what a change sets, such as "enabled: true -> false". A hidden
+// Details says what a change sets, such as "enabled: true -> false". A hidden
 // value leaves only the name of what is set.
-func (c ChangeReport) details() string {
+func (c ChangeReport) Details() string {
 	parts := make([]string, len(c.Fields))
 	for i, key := range c.Fields {
 		before, hadBefore := c.Before[key]
@@ -214,27 +214,40 @@ func (r RolloverReport) Text() string {
 
 func (r Report) summaryTable() string { return countTable(r.Summary) }
 
-// countTable has a line for each target and school, and for each grade if the counts
-// have any. The counts must be sorted.
 func countTable(counts []Count) string {
+	header, rows := CountTable(counts)
+	var b strings.Builder
+	t := newTable(&b)
+	for i := range header {
+		header[i] = strings.ToUpper(header[i])
+	}
+	t.row(header...)
+	for _, row := range rows {
+		t.row(row...)
+	}
+	t.flush()
+	return b.String()
+}
+
+// CountTable has a row for each target and school, and for each grade if the counts
+// have any. After these columns, there is one for each kind of change, with that kind
+// in the header. An empty cell means none. The counts must be sorted.
+func CountTable(counts []Count) (header []string, rows [][]string) {
 	var used []core.ChangeKind
 	for _, kind := range kinds {
 		if slices.ContainsFunc(counts, func(c Count) bool { return c.Kind == kind }) {
 			used = append(used, kind)
 		}
 	}
-	var b strings.Builder
-	t := newTable(&b)
-	header := []string{"TARGET", "SCHOOL"}
+	header = []string{"target", "school"}
 	byGrade := slices.ContainsFunc(counts, func(c Count) bool { return c.Grade != "" })
 	if byGrade {
-		header = append(header, "GRADE")
+		header = append(header, "grade")
 	}
 	columns := len(header)
 	for _, kind := range used {
-		header = append(header, strings.ToUpper(string(kind)))
+		header = append(header, string(kind))
 	}
-	t.row(header...)
 	same := func(x, y Count) bool { return x.Target == y.Target && x.School == y.School && x.Grade == y.Grade }
 	// They are sorted, so the counts of one line are together.
 	for i := 0; i < len(counts); {
@@ -247,10 +260,9 @@ func countTable(counts []Count) string {
 		for ; i < len(counts) && same(counts[i], first); i++ {
 			cells[columns+slices.Index(used, counts[i].Kind)] = strconv.Itoa(counts[i].Count)
 		}
-		t.row(cells...)
+		rows = append(rows, cells)
 	}
-	t.flush()
-	return b.String()
+	return header, rows
 }
 
 func (r Report) writeDetails(b *strings.Builder) {
@@ -270,7 +282,7 @@ func (r Report) writeDetails(b *strings.Builder) {
 	if len(r.Changes) > 0 {
 		t := section("Changes, in order", append(who("STUDENT", "NAME"), "TARGET", "CHANGE", "DETAILS", "REASON"))
 		for _, c := range r.Changes {
-			t.row(append(who(c.Number, c.Name), c.Target, string(c.Kind), c.details(), c.Reason)...)
+			t.row(append(who(c.Number, c.Name), c.Target, string(c.Kind), c.Details(), c.Reason)...)
 		}
 		t.flush()
 	}

@@ -53,6 +53,20 @@ const (
 type holdOptions struct {
 	settings, database, secrets string
 	student, until, reason      string
+	actor
+}
+
+// actor says who makes a change, and how to open the database for it: the dashboard
+// waits a while for a run, and a command doesn't.
+type actor struct {
+	person string
+	open   func(context.Context, string) (*store.Store, error)
+}
+
+// commandActor is the person who runs a command.
+func commandActor() (actor, error) {
+	person, err := currentPerson()
+	return actor{person, store.OpenExisting}, err
 }
 
 func runHold(args []string, stdout, stderr io.Writer) int {
@@ -102,16 +116,16 @@ func holdCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		opts.student = others[0]
 	}
 	settings, err := config.Load(opts.settings)
+	if err == nil && command != "list" {
+		opts.actor, err = commandActor()
+	}
 	if err == nil {
 		today := lifecycle.Day(time.Now().In(settings.District.Timezone))
 		switch command {
 		case "add":
-			until, parseErr := time.Parse(time.DateOnly, opts.until)
-			if parseErr != nil {
-				return wrongUsage("--until must be a date such as 2027-08-15")
-			}
-			if until.Before(today) || until.After(today.AddDate(1, 0, 0)) {
-				return wrongUsage("--until must be between today and a year from now")
+			until, problem := holdUntil(opts.until, today)
+			if problem != "" {
+				return wrongUsage("--until " + problem)
 			}
 			err = holdAdd(ctx, opts, today, until, stdout)
 		case "remove":
@@ -128,6 +142,18 @@ func holdCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 	return 0
+}
+
+// holdUntil reads the last day of a hold. If it can't be used, problem says why.
+func holdUntil(text string, today time.Time) (until time.Time, problem string) {
+	until, err := time.Parse(time.DateOnly, text)
+	switch {
+	case err != nil:
+		return time.Time{}, "must be a date such as 2027-08-15"
+	case until.Before(today) || until.After(today.AddDate(1, 0, 0)):
+		return time.Time{}, "must be between today and a year from now"
+	}
+	return until, ""
 }
 
 func holdList(ctx context.Context, opts holdOptions, settings *config.Settings, today time.Time, stdout, stderr io.Writer) (err error) {
@@ -202,20 +228,16 @@ type holdChange struct {
 // changeHold makes a change between two events in the audit log. Prepare checks
 // that it can be made.
 func changeHold(ctx context.Context, opts holdOptions, prepare func(db *store.Store, person string) (holdChange, error), stdout io.Writer) (err error) {
-	person, err := currentPerson()
-	if err != nil {
-		return err
-	}
 	keys, err := secrets.Open(opts.secrets)
 	if err != nil {
 		return err
 	}
-	db, err := store.OpenExisting(ctx, opts.database)
+	db, err := opts.open(ctx, opts.database)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	c, err := prepare(db, person)
+	c, err := prepare(db, opts.person)
 	if err != nil {
 		return fmt.Errorf("student %q: %w", opts.student, err)
 	}
@@ -223,7 +245,7 @@ func changeHold(ctx context.Context, opts holdOptions, prepare func(db *store.St
 	if err != nil {
 		return err
 	}
-	event := audit.Event{Kind: c.kind, StudentNumber: opts.student, Reason: c.reason, Person: person, Result: audit.ResultStarted}
+	event := audit.Event{Kind: c.kind, StudentNumber: opts.student, Reason: c.reason, Person: opts.person, Result: audit.ResultStarted}
 	if err := log.Record(ctx, event); err != nil {
 		return err
 	}

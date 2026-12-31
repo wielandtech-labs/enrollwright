@@ -136,7 +136,7 @@ func TestHelpDeskResetsAPassword(t *testing.T) {
 
 	res := b.send("POST", "/passwords", url.Values{"q": {" Mei "}})
 	raw := body(t, res)
-	if !strings.Contains(raw, "Li&lt;script&gt;, Mei") || strings.Contains(raw, "<script") {
+	if !strings.Contains(raw, "Li&lt;script&gt;, Mei") || strings.Contains(raw, "<script>") {
 		t.Errorf("the name is missing or not escaped:\n%s", raw)
 	}
 	if strings.Contains(raw, "Okafor") || strings.Contains(raw, "0002") {

@@ -4,18 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ .Title }} - Enrollwright</title>
+<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true}'>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/htmx.min.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to the content</a>
 <header>
 <a class="name" href="/">Enrollwright</a>
-{{ if .Visitor.Desk.Any }}<nav><a href="/passwords">Reset a password</a></nav>{{ end }}
 {{ if .Visitor.Name }}<form method="post" action="/sign-out">
 <span>{{ .Visitor.Name }} ({{ .Visitor.Role }})</span>
 <button>Sign out</button>
 </form>{{ end }}
+{{ if .Visitor.Menu }}<nav aria-label="Pages"><ul>
+{{ range .Visitor.Menu }}<li><a href="{{ .Path }}"{{ if eq .Path $.At }} aria-current="page"{{ end }}>{{ .Label }}</a></li>
+{{ end }}</ul></nav>{{ end }}
 </header>
-<main>
+<main id="main" tabindex="-1">
 <h1>{{ .Title }}</h1>
 {{ if .Note }}<p role="status">{{ .Note }}</p>{{ end }}
 {{ end }}
@@ -29,3 +34,38 @@
 </body>
 </html>
 {{ end }}
+
+{{/* Filters change the list without loading the page again. Without scripts, the button does it. */}}
+{{ define "filters" }}<form class="filters" method="get" action="{{ .Path }}" hx-get="{{ .Path }}" hx-trigger="change" hx-target="#list" hx-select="#list" hx-swap="outerHTML" hx-select-oob="#count:innerHTML" hx-replace-url="true" role="search" aria-label="Filter the list">
+{{ range .List }}<div><label for="f-{{ .Name }}">{{ .Label }}</label>
+<select id="f-{{ .Name }}" name="{{ .Name }}">
+<option value="">All</option>
+{{ $value := .Value }}{{ range .Options }}<option value="{{ .Value }}"{{ if eq .Value $value }} selected{{ end }}>{{ .Label }}</option>
+{{ end }}</select></div>
+{{ end }}<button>Filter</button>
+</form>{{ end }}
+
+{{ define "count" }}<p id="count" role="status" class="quiet">{{ if .Total }}{{ if gt .Pages 1 }}{{ .First }} to {{ .Last }} of {{ end }}{{ .Total }} {{ if eq .Total 1 }}row{{ else }}rows{{ end }}{{ else }}Nothing fits{{ end }}</p>{{ end }}
+
+{{ define "pages" }}{{ if gt .Pages 1 }}<nav class="pages" aria-label="Pages of the list">
+{{ if .Prev }}<a href="{{ .Prev }}" rel="prev">Previous</a>{{ end }}
+<span>Page {{ .Page }} of {{ .Pages }}</span>
+{{ if .Next }}<a href="{{ .Next }}" rel="next">Next</a>{{ end }}
+</nav>{{ end }}{{ end }}
+
+{{ define "who" }}{{ if .Name }}{{ .Name }}{{ else if .Number }}Unknown{{ else }}-{{ end }}{{ end }}
+
+{{ define "reviewlist" }}
+{{ template "filters" .Filters }}
+{{ template "count" .Pager }}
+<div id="list">
+{{ if .Rows }}<div class="scroll" role="region" aria-label="Review items" tabindex="0">
+<table>
+<thead><tr><th scope="col">Kind</th><th scope="col">Student</th><th scope="col">Number</th><th scope="col">School</th><th scope="col">Details</th></tr></thead>
+<tbody>
+{{ range .Rows }}<tr><td>{{ plain .Kind }}</td><td>{{ template "who" . }}</td><td>{{ .Number }}</td><td>{{ .School }}</td><td>{{ .Detail }}</td></tr>
+{{ end }}</tbody>
+</table>
+</div>{{ end }}
+{{ template "pages" .Pager }}
+</div>{{ end }}

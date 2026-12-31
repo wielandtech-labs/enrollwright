@@ -255,7 +255,7 @@ func (d *dashboardServer) serve(ctx context.Context, listener net.Listener) erro
 // dashboardOptions connects the dashboard to the settings, database and audit log.
 func dashboardOptions(files serviceFiles, settings *config.Dashboard, logger *log.Logger) web.Options {
 	return web.Options{
-		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger},
+		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger}, Office: officeWork{files},
 		Access: func() (config.Access, error) {
 			return currentAccess(files.settings, settings.DashboardServer)
 		},

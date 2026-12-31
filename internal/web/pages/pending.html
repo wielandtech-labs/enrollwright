@@ -1,0 +1,19 @@
+{{ template "top" . }}
+{{ $v := .Visitor }}
+<p>The accounts of these students will be turned off later, if nothing changes in the SIS. The last run or preview found them.</p>
+{{ with .Data }}
+{{ template "filters" .Filters }}
+{{ template "count" .Pager }}
+<div id="list">
+{{ if .Rows }}<div class="scroll" role="region" aria-label="Pending disables" tabindex="0">
+<table>
+<thead><tr><th scope="col">Student</th><th scope="col">Number</th><th scope="col">School</th><th scope="col">Due</th><th scope="col">Reason</th><th scope="col">Hold</th></tr></thead>
+<tbody>
+{{ range .Rows }}<tr><th scope="row">{{ template "who" . }}</th><td>{{ .Number }}</td><td>{{ .School }}</td><td>{{ if .Due }}{{ .Due }}{{ else }}No date yet{{ end }}</td><td>{{ .Reason }}</td><td>{{ if .HoldUntil }}Through {{ .HoldUntil }}{{ else if $v.May "operator" }}<a href="/holds?student={{ .Number }}" aria-label="Add a hold for {{ .Name }}, {{ .Number }}">Add</a>{{ else }}None{{ end }}</td></tr>
+{{ end }}</tbody>
+</table>
+</div>{{ end }}
+{{ template "pages" .Pager }}
+</div>
+{{ end }}
+{{ template "bottom" . }}

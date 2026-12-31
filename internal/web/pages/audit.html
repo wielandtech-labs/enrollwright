@@ -1,0 +1,21 @@
+{{ template "top" . }}
+{{ with .Data }}
+<form class="filters" method="get" action="/audit" role="search" aria-label="Search the audit log">
+<div><label for="student">Student number</label><input id="student" name="student" value="{{ .Form.Number }}" maxlength="64" autocomplete="off"></div>
+<div><label for="from">From</label><input id="from" name="from" type="date" value="{{ .Form.From }}"></div>
+<div><label for="to">Through</label><input id="to" name="to" type="date" value="{{ .Form.To }}"></div>
+<button>Search</button>
+</form>
+{{ if .Events }}<p>Newest first, in the district's time zone. An event that is only “started” may or may not have been made.</p>
+<div class="scroll" role="region" aria-label="Events" tabindex="0">
+<table>
+<thead><tr><th scope="col">Event</th><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Result</th><th scope="col">Student</th><th scope="col">Target</th><th scope="col">Details</th><th scope="col">Reason</th><th scope="col">Person</th><th scope="col">Approver</th><th scope="col">Plan</th></tr></thead>
+<tbody>
+{{ range .Events }}<tr><td class="number">{{ .ID }}</td><td class="time">{{ when .Time }}</td><td>{{ plain .Kind }}</td><td>{{ plain .Result }}</td><td>{{ .StudentNumber }}</td><td>{{ .Target }}</td><td>{{ range $i, $d := .Details }}{{ if $i }}; {{ end }}{{ $d }}{{ end }}</td><td>{{ .Reason }}</td><td>{{ .Person }}</td><td>{{ .Approver }}</td><td>{{ if .PlanID }}<a href="/plans/{{ .PlanID }}">{{ .PlanID }}</a>{{ end }}</td></tr>
+{{ end }}</tbody>
+</table>
+</div>
+{{ if .Older }}<p><a href="{{ .Older }}">Older events</a></p>{{ end }}
+{{ else }}<p>No events found.</p>{{ end }}
+{{ end }}
+{{ template "bottom" . }}

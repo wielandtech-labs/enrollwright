@@ -1,0 +1,66 @@
+{{ template "top" . }}
+{{ $v := .Visitor }}
+{{ with .Data }}
+{{ if .Report.Limits }}<section class="warning" aria-labelledby="limits">
+<h2 id="limits">Over a limit</h2>
+<ul>
+{{ range .Report.Limits }}<li>{{ .Target }}: {{ .Detail }}</li>
+{{ end }}</ul>
+</section>{{ end }}
+<dl>
+<dt>State</dt><dd>{{ state .State }}{{ if and .ClosedReason (eq .State "expired") }}: {{ .ClosedReason }}{{ end }}</dd>
+{{ if .RolloverYear }}<dt>Rollover</dt><dd>{{ .RolloverYear }}{{ if .ResetGrades }}, with new passwords for grades {{ .ResetGrades }}{{ end }}</dd>{{ end }}
+<dt>Changes</dt><dd>{{ .Changes }}{{ if .Made }}, {{ .MadeCount }} of them made{{ end }}</dd>
+<dt>Accounts turned off</dt><dd>{{ .Disables }}</dd>
+<dt>Made</dt><dd>{{ when .CreatedAt }} by {{ .CreatedBy }}, from the import of {{ .Report.Import.Source }} on {{ when .Report.Import.At }}</dd>
+{{ if .State.Open }}<dt>Expires</dt><dd>{{ when .Expires }}, or earlier if a newer import, a newer plan or a change of the settings replaces it</dd>{{ end }}
+{{ if .ApprovedBy }}<dt>Approved</dt><dd>{{ when .ApprovedAt }} by {{ .ApprovedBy }}: {{ .ApprovalReason }}</dd>{{ end }}
+{{ if .RejectedBy }}<dt>Rejected</dt><dd>By {{ .RejectedBy }}{{ if .ClosedReason }}: {{ .ClosedReason }}{{ end }}</dd>{{ end }}
+</dl>
+{{ if .Command }}<p>{{ if .Made }}To go on with this plan{{ else }}To apply this plan{{ end }}, run <code>{{ .Command }}</code> on the server.</p>{{ end }}
+<h2>Summary</h2>
+{{ if .Summary }}<div class="scroll" role="region" aria-label="Summary" tabindex="0">
+<table>
+<thead><tr>{{ range .Header }}<th scope="col">{{ plain . }}</th>{{ end }}</tr></thead>
+<tbody>
+{{ range .Summary }}<tr>{{ range $i, $cell := . }}{{ if eq $i 0 }}<th scope="row">{{ $cell }}</th>{{ else }}<td>{{ $cell }}</td>{{ end }}{{ end }}</tr>
+{{ end }}</tbody>
+</table>
+</div>{{ else }}<p>This plan changes no account.</p>{{ end }}
+<p>{{ if .Reviews }}<a href="/plans/{{ .ID }}/review">Review items: {{ .Reviews }}</a>. The plan does nothing about these.{{ else }}There are no review items.{{ end }}</p>
+{{ if and .CanReject ($v.May "operator") }}
+<h2>Decide</h2>
+<p id="reason-help">Your name and the reason go in the audit log for good, so don't name a student.</p>
+{{ if .CanApprove }}<form class="stack" method="post" action="/plans/{{ .ID }}/approve">
+<h3>Approve</h3>
+{{ if .RolloverYear }}<p>Until the rollover is done or the plan expires, nothing else imports an export or makes a plan.</p>{{ end }}
+<label for="approve-reason">Reason to approve</label>
+<input id="approve-reason" name="reason" value="{{ .Reason }}" maxlength="500" autocomplete="off" required aria-describedby="reason-help">
+{{ if .Disables }}<label for="accounts">Number of accounts that this turns off</label>
+<input id="accounts" name="accounts" value="{{ .Accounts }}" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required aria-describedby="accounts-help">
+<p id="accounts-help">Type the number from the top of this page. A student with accounts in two directories counts as two.</p>{{ end }}
+<button>Approve the plan</button>
+</form>{{ end }}
+<form class="stack" method="post" action="/plans/{{ .ID }}/reject">
+<h3>Reject</h3>
+<label for="reject-reason">Reason to reject (optional)</label>
+<input id="reject-reason" name="reason" maxlength="500" autocomplete="off" aria-describedby="reason-help">
+<button>Reject the plan</button>
+</form>
+{{ end }}
+{{ if .Report.Changes }}<h2>Changes</h2>
+{{ template "filters" .Filters }}
+{{ template "count" .Pager }}
+<div id="list">
+{{ if .Rows }}<div class="scroll" role="region" aria-label="Changes" tabindex="0">
+<table>
+<thead><tr><th scope="col">Order</th><th scope="col">Change</th><th scope="col">Student</th><th scope="col">Number</th><th scope="col">School</th><th scope="col">Target</th><th scope="col">Details</th><th scope="col">Reason</th>{{ if .Made }}<th scope="col">Made</th>{{ end }}</tr></thead>
+<tbody>
+{{ $started := .Made }}{{ range .Rows }}<tr><td class="number">{{ .Position }}</td><td>{{ plain .Kind }}</td><td>{{ template "who" . }}</td><td>{{ .Number }}</td><td>{{ .School }}</td><td>{{ .Target }}</td><td>{{ .Details }}</td><td>{{ .Reason }}</td>{{ if $started }}<td>{{ if .Made }}Yes{{ else }}No{{ end }}</td>{{ end }}</tr>
+{{ end }}</tbody>
+</table>
+</div>{{ end }}
+{{ template "pages" .Pager }}
+</div>{{ end }}
+{{ end }}
+{{ template "bottom" . }}

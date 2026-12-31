@@ -130,26 +130,34 @@ func single(err error) error {
 
 var errNoDashboard = errors.New("the settings have no dashboard section")
 
-// deskProblem says why a reset failed. Only errors that can't have a student in
-// them are repeated: a directory's own message can hold a name.
+// deskProblem says why a reset failed.
 func deskProblem(err error) string {
+	if text, known := knownProblem(err); known {
+		return text
+	}
+	return "something went wrong with a directory or the database. To see what, run \"enrollwright passwords reset\" as the user that the dashboard runs as"
+}
+
+// knownProblem returns the text of an error that can't have a student in it. A
+// directory's own message can hold a name.
+func knownProblem(err error) (text string, known bool) {
 	if problems, ok := errors.AsType[config.Problems](err); ok {
-		return problems.Error()
+		return problems.Error(), true
 	}
 	for _, known := range []error{audit.ErrNotSent, audit.ErrResultNotSaved, errNoDashboard} {
 		if errors.Is(err, known) {
-			return known.Error()
+			return known.Error(), true
 		}
 	}
 	for _, known := range []error{secrets.ErrExposed, secrets.ErrNotFound, secrets.ErrUnusable, errNoConnector} {
 		if errors.Is(err, known) {
-			return err.Error()
+			return err.Error(), true
 		}
 	}
 	if file, ok := errors.AsType[*fs.PathError](err); ok {
-		return file.Error()
+		return file.Error(), true
 	}
-	return "something went wrong with a directory or the database. To see what, run \"enrollwright passwords reset\" as the user that the dashboard runs as"
+	return "", false
 }
 
 // openWhenFree waits a while for a command that is using the database.

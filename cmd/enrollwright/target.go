@@ -115,7 +115,10 @@ func targetCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			}
 			return 0
 		}
-		err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", stdout)
+		var who actor
+		if who, err = commandActor(); err == nil {
+			err = targetSwitch(ctx, settings, *database, *folder, target, command == "enable", "", who, stdout)
+		}
 	}
 	if err != nil {
 		return failed(err)
@@ -155,21 +158,23 @@ func targetList(ctx context.Context, settings *config.Settings, database, folder
 	return t.Flush()
 }
 
-func targetSwitch(ctx context.Context, settings *config.Settings, database, folder string, target config.Target, on bool, stdout io.Writer) (err error) {
-	person, err := currentPerson()
-	if err != nil {
-		return err
-	}
+// errOtherTarget means that the settings name another directory now than the one that
+// a person was shown.
+var errOtherTarget = errors.New("the settings name another directory now")
+
+// targetSwitch turns a target on or off. Seen is the name of the directory that the
+// person looked at, or empty for whatever the settings have.
+func targetSwitch(ctx context.Context, settings *config.Settings, database, folder string, target config.Target, on bool, seen string, who actor, stdout io.Writer) (err error) {
 	keys, err := secrets.Open(folder)
 	if err != nil {
 		return err
 	}
-	db, err := store.OpenExisting(ctx, database)
+	db, err := who.open(ctx, database)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	event := audit.Event{Kind: kindDisableTarget, Target: string(target), Person: person, Result: audit.ResultStarted}
+	event := audit.Event{Kind: kindDisableTarget, Target: string(target), Person: who.person, Result: audit.ResultStarted}
 	save := func() error { return db.DisableTarget(ctx, string(target)) }
 	done := fmt.Sprintf("Turned off %s. \"enrollwright apply\" no longer changes it.", target)
 	if on {
@@ -177,10 +182,14 @@ func targetSwitch(ctx context.Context, settings *config.Settings, database, fold
 		if err != nil {
 			return err
 		}
+		defer func() { err = errors.Join(err, closeReaders(readers)) }()
 		name := readers[target].Name()
+		if seen != "" && seen != name {
+			return errOtherTarget
+		}
 		event.Kind, event.Target = kindEnableTarget, name
 		save = func() error {
-			return db.EnableTarget(ctx, store.EnabledTarget{Target: string(target), Connector: name, Person: person, At: time.Now()})
+			return db.EnableTarget(ctx, store.EnabledTarget{Target: string(target), Connector: name, Person: who.person, At: time.Now()})
 		}
 		done = fmt.Sprintf("Turned on %s. \"enrollwright apply\" can change it from now on.", name)
 	}

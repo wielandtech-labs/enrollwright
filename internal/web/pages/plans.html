@@ -1,0 +1,15 @@
+{{ template "top" . }}
+{{ with .Data }}
+{{ template "count" .Pager }}
+<div class="scroll" role="region" aria-label="Plans" tabindex="0">
+<table>
+<thead><tr><th scope="col">Plan</th><th scope="col">State</th><th scope="col">Changes</th><th scope="col">Made</th><th scope="col">Made by</th><th scope="col">Approved by</th></tr></thead>
+<tbody>
+{{ range .Plans }}{{ if .Problem }}<tr><th scope="row">Plan {{ .ID }}</th><td colspan="5">Can't be used: {{ .Problem.Error }}</td></tr>
+{{ else }}<tr><th scope="row"><a href="/plans/{{ .ID }}">Plan {{ .ID }}</a>{{ if .RolloverYear }}, rollover {{ .RolloverYear }}{{ end }}</th><td>{{ state .State }}</td><td class="number">{{ .Changes }}</td><td>{{ when .CreatedAt }}</td><td>{{ .CreatedBy }}</td><td>{{ .ApprovedBy }}</td></tr>
+{{ end }}{{ end }}</tbody>
+</table>
+</div>
+{{ template "pages" .Pager }}
+{{ end }}
+{{ template "bottom" . }}

@@ -2,10 +2,32 @@
 {{ if .Limits }}<section class="warning" aria-labelledby="limits">
 <h2 id="limits">Many password resets</h2>
 <p>These people reached the limit of password resets in an hour, in the last 24 hours. Check that they made these resets themselves.
-“enrollwright audit search” shows each one.</p>
+The <a href="/audit">audit log</a> has each one.</p>
 <ul>
 {{ range .Limits }}<li>{{ .Person }}, {{ .At.Format "January 2 at 15:04 MST" }}</li>
 {{ end }}</ul>
 </section>{{ end }}
-<p>You are signed in. Plans and approvals will appear here in a later version. Until then, use the command line.</p>
+{{ with .Data }}
+{{ if .Warnings }}<section class="warning" aria-labelledby="warnings">
+<h2 id="warnings">Needs a look</h2>
+<ul>
+{{ range .Warnings }}<li>{{ .Text }}{{ if .Link }} <a href="{{ .Link }}">{{ .LinkText }}</a>{{ end }}</li>
+{{ end }}</ul>
+</section>{{ end }}
+<h2>Waiting for approval</h2>
+{{ if .Waiting }}<ul>
+{{ range .Waiting }}<li><a href="/plans/{{ .ID }}">Plan {{ .ID }}</a>{{ if .RolloverYear }} for the rollover of {{ .RolloverYear }}{{ end }}: {{ .Changes }} change{{ if ne .Changes 1 }}s{{ end }}, until {{ when .Expires }}</li>
+{{ end }}</ul>{{ else }}<p>No plan waits for approval.</p>{{ end }}
+{{ if .Open }}<h2>To be applied</h2>
+<ul>
+{{ range .Open }}<li><a href="/plans/{{ .ID }}">Plan {{ .ID }}</a>{{ if .RolloverYear }} for the rollover of {{ .RolloverYear }}{{ end }}: {{ state .State }}, {{ .Changes }} change{{ if ne .Changes 1 }}s{{ end }}, until {{ when .Expires }}</li>
+{{ end }}</ul>{{ end }}
+<h2>Last import</h2>
+{{ with .Import }}<p>{{ when .ImportedAt }}, from {{ .Source }}: {{ .StudentCount }} students, {{ .ActiveCount }} of them active.</p>
+{{ else }}<p>There was no import yet.</p>{{ end }}
+<h2>Last scheduled run</h2>
+{{ with .Run }}<p>{{ when .StartedAt }} ({{ reason .Reason }}): {{ if .Outcome }}{{ outcome .Outcome }}.{{ else }}it is not finished. It is still going, or was cut off.{{ end }}{{ if .PlanID }} <a href="/plans/{{ .PlanID }}">Plan {{ .PlanID }}</a>{{ end }}</p>
+{{ if .Detail }}<p>{{ .Detail }}</p>{{ end }}
+{{ else }}<p>The background service has not started a run yet.</p>{{ end }}
+{{ end }}
 {{ template "bottom" . }}

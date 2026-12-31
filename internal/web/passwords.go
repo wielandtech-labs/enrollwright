@@ -85,7 +85,7 @@ func (s *Server) searchPage(w http.ResponseWriter, _ *http.Request, v visitor) {
 }
 
 func (s *Server) showSearch(w http.ResponseWriter, status int, v visitor, note string) {
-	s.render(w, status, "passwords.html", page{Title: "Reset a password", Visitor: v, Note: note})
+	s.render(w, status, "passwords.html", page{Title: "Reset a password", Visitor: v, At: "/passwords", Note: note})
 }
 
 // search is a POST, so that names stay out of the browser's history and the logs of
@@ -101,7 +101,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v visitor) {
 		s.deskFailed(w, r, v, err)
 		return
 	}
-	s.render(w, http.StatusOK, "passwords.html", page{Title: "Reset a password", Visitor: v,
+	s.render(w, http.StatusOK, "passwords.html", page{Title: "Reset a password", Visitor: v, At: "/passwords",
 		Desk: deskPage{Query: text, Searched: true, Students: found, More: more}})
 }
 
@@ -129,7 +129,7 @@ func (s *Server) showConfirm(w http.ResponseWriter, r *http.Request, v visitor, 
 		s.deskFailed(w, r, v, err)
 		return
 	}
-	p := page{Title: "Is this the right student?", Visitor: v, Note: note, Desk: deskPage{Student: student}}
+	p := page{Title: "Is this the right student?", Visitor: v, At: "/passwords", Note: note, Desk: deskPage{Student: student}}
 	if p.Desk.Active(student) {
 		p.Desk.Ticket = s.tickets.add(sessionID(r), number, s.Now())
 	}
@@ -159,12 +159,7 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, v visitor
 		s.showSearch(w, http.StatusConflict, v,
 			"This form was used already or is too old. A password is never shown twice. If you didn't see it, find the student and reset it again.")
 	}
-	// The server's usual limits are too short for this. Not every
-	// ResponseWriter has them.
-	limit := time.Now().Add(resetTime + time.Minute)
-	control := http.NewResponseController(w)
-	_ = control.SetReadDeadline(limit)
-	_ = control.SetWriteDeadline(limit)
+	extend(w, resetTime+time.Minute) // the server's usual limits are too short
 
 	t := s.tickets.use(r.PostFormValue("ticket"), sessionID(r), s.Now(), func(number string) (*reset.Result, error) {
 		// It goes on if the browser leaves.
@@ -202,7 +197,7 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, v visitor
 		s.showSearch(w, http.StatusServiceUnavailable, v,
 			"The password was not reset, and nothing was changed. Enrollwright's output on the server has the reason.")
 	default:
-		p := page{Title: "New password", Visitor: v,
+		p := page{Title: "New password", Visitor: v, At: "/passwords",
 			Desk: deskPage{Student: result.Student, Result: result, Password: result.Password.Reveal(), NotSaved: err != nil}}
 		if p.Desk.Password == "" {
 			p.Title = "The password was not reset"
