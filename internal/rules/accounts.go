@@ -138,6 +138,9 @@ type AccountResult struct {
 	// gets a new account.
 	Usernames []AssignedUsername
 	Review    []ReviewItem // in student number order
+	// NeedSchoolYear is how many students are held back only because the school year
+	// is not known.
+	NeedSchoolYear int
 }
 
 // DesiredAccounts works out the account each student should have in each target.
@@ -155,8 +158,10 @@ type AccountResult struct {
 //   - In Fields, an empty value means the field should be blank. A field that is
 //     not there is not Enrollwright's to change.
 //   - If one target has two accounts for a student, neither is returned.
+//   - A student whose account needs a graduation year that can't be worked out,
+//     because the school year is not known, is held back in every target.
 //
-// It fails only if the input itself is wrong, or with ErrSchoolYearUnknown.
+// It fails only if the input itself is wrong.
 func DesiredAccounts(in AccountInput) (AccountResult, error) {
 	b, err := newBuilder(in)
 	if err != nil {
@@ -218,7 +223,7 @@ func DesiredAccounts(in AccountInput) (AccountResult, error) {
 	slices.SortStableFunc(result.Accounts, func(x, y core.DesiredAccount) int {
 		return cmp.Compare(x.StudentNumber, y.StudentNumber)
 	})
-	result.Review = b.review
+	result.Review, result.NeedSchoolYear = b.review, b.needSchoolYear
 	slices.SortStableFunc(result.Review, func(x, y ReviewItem) int {
 		return cmp.Compare(x.StudentNumber, y.StudentNumber)
 	})
@@ -261,7 +266,8 @@ type builder struct {
 	names  map[nameKey][]string
 	emails map[nameKey][]string
 
-	review []ReviewItem
+	review         []ReviewItem
+	needSchoolYear int // see AccountResult
 }
 
 func newBuilder(in AccountInput) (*builder, error) {
@@ -355,7 +361,7 @@ func (b *builder) canCreateOff(in AccountInput) ([]core.Student, error) {
 			continue
 		}
 		if s.GradYear == 0 && (usernameUses && !b.saved[s.StudentNumber] || b.templates.Email.Uses(fieldGradYear)) {
-			b.flag(s.StudentNumber, ReviewTemplateFailed, "the username or email address needs a graduation year, and the SIS gives none. "+
+			b.flag(s.StudentNumber, ReviewGradYearUnknown, "the username or email address needs a graduation year, and the SIS gives none. "+
 				"The grade of a pre-enrolled student may be next year's, so the account is only created once they are active")
 			continue
 		}
@@ -364,8 +370,8 @@ func (b *builder) canCreateOff(in AccountInput) ([]core.Student, error) {
 	return students, nil
 }
 
-// withGradYears returns the students with their graduation years filled in. A
-// year that can't be worked out stops the run only if a template needs it.
+// withGradYears returns the students with their graduation years filled in. If the
+// school year is not known, it leaves out those for whom a template needs the year.
 func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]core.Student, error) {
 	yearEnd := in.SchoolYearEnd
 	if yearEnd == 0 {
@@ -381,9 +387,9 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 		always = always || uses(t)
 	}
 
-	for i := range students {
-		s := &students[i]
-		year, err := GraduationYear(*s, yearEnd)
+	known := make([]core.Student, 0, len(students))
+	for _, s := range students {
+		year, err := GraduationYear(s, yearEnd)
 		if err != nil {
 			hasUsername, hasEmail, needsAccount := b.saved[s.StudentNumber], false, false
 			for _, target := range b.settings.Targets {
@@ -395,13 +401,21 @@ func (b *builder) withGradYears(in AccountInput, students []core.Student) ([]cor
 			}
 			held := b.holdsAll(s.StudentNumber)
 			if always && !held || usernameUses && !hasUsername || uses(b.templates.Email) && !hasEmail || b.password != nil && uses(b.password) && needsAccount {
-				return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
+				if !errors.Is(err, ErrSchoolYearUnknown) {
+					return nil, fmt.Errorf("student number %q: %w", s.StudentNumber, err)
+				}
+				b.needSchoolYear++
+				b.flag(s.StudentNumber, ReviewGradYearUnknown, "a graduation year is needed, and it is not certain which school year the grade is from. "+
+					"Nothing is done for the student until the SIS has clearly moved to the new school year or the rollover window is over. "+
+					"To go on sooner, add --school-year, map grad_year from the SIS, or use \"enrollwright account grad-year\"")
+				continue
 			}
-			continue
+		} else {
+			s.GradYear = year
 		}
-		s.GradYear = year
+		known = append(known, s)
 	}
-	return students, nil
+	return known, nil
 }
 
 // holdsAll reports whether every account of a student keeps what a rollover

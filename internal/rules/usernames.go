@@ -81,6 +81,10 @@ const (
 	// ReviewTemplateFailed means the email, OU, a group or a field can't be
 	// worked out for the student.
 	ReviewTemplateFailed ReviewKind = "template_failed"
+	// ReviewGradYearUnknown means the student's account needs a graduation year
+	// that can't be known for certain yet. Nothing is done for the student until it
+	// can.
+	ReviewGradYearUnknown ReviewKind = "grad_year_unknown"
 	// ReviewEmailInUse means another student or account has the email address
 	// this student would get.
 	ReviewEmailInUse ReviewKind = "email_in_use"

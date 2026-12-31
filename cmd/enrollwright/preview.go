@@ -27,7 +27,6 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/rollover"
-	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
@@ -48,7 +47,8 @@ there is no new export, the preview uses the last import.
   --details           List every change, not only how many there are
   --show-names        Add names, usernames and email addresses
   --school-year YEAR  The year in which the export's school year ends, such as
-                      2027. Needed only if the date of the import does not show it
+                      2027. If the date of the import does not show it, students who
+                      need a graduation year may have to wait without this
   --format FORMAT     Also write every change to a file, as json or csv
   --out FILE          The file to write. It must not exist yet
 
@@ -161,13 +161,10 @@ func outProblem(path string) string {
 
 // previewFailed prints why there is no preview and returns the exit code.
 func previewFailed(err error, stderr io.Writer) int {
-	if errors.Is(err, rules.ErrSchoolYearUnknown) {
-		err = fmt.Errorf("%w. To say which, add --school-year", err)
-	}
 	_, _ = fmt.Fprintf(stderr, "enrollwright: %v\n", err)
 	_, invalid := errors.AsType[config.Problems](err)
 	_, rejected := errors.AsType[*importer.Rejection](err)
-	if invalid || rejected || errors.Is(err, rules.ErrSchoolYearUnknown) || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) || errors.Is(err, errNoRollover) || errors.Is(err, preview.ErrGroups) {
+	if invalid || rejected || errors.Is(err, errNoConnector) || errors.Is(err, errWrongSchoolYear) || errors.Is(err, errNoRollover) || errors.Is(err, preview.ErrGroups) {
 		return 2
 	}
 	return 1
@@ -257,6 +254,14 @@ func previewIn(ctx context.Context, db *store.Store, settings *config.Settings, 
 		if p, ok := reader.(pinned); ok && p.Notice() != "" {
 			_, _ = fmt.Fprintf(stderr, "Warning: %s: %s\n", reader.Name(), p.Notice())
 		}
+	}
+	if n := made.NeedSchoolYear; n > 0 {
+		who := "1 student waits"
+		if n > 1 {
+			who = fmt.Sprintf("%d students wait", n)
+		}
+		_, _ = fmt.Fprintf(stderr, "Warning: %s, because a graduation year is needed and the school year is not certain. "+
+			"Nothing is done for them until it is. Everyone else's changes go on. If you know the school year, add --school-year to \"preview\" or \"plan create\".\n", who)
 	}
 	pending := make([]store.PendingDisable, len(made.Waiting))
 	for i, w := range made.Waiting {

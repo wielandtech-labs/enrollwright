@@ -337,16 +337,23 @@ func withoutAFifth(students []core.Student, day int) []core.Student {
 // It reports whether everything there was to do is done.
 func (y *year) work() (done bool, err error) {
 	// While a rollover is started, no other plan can be made.
-	if code, _ := y.command(rolloverCommand, "status"); code == 11 {
+	if y.rolloverIsReady() {
 		return y.rollOver()
 	}
 	if done, err := y.dailyRun(); !done || err != nil {
 		return false, err
 	}
-	if code, _ := y.command(rolloverCommand, "status"); code == 11 {
+	if y.rolloverIsReady() {
 		return y.rollOver()
 	}
 	return true, nil
+}
+
+// rolloverIsReady reports whether the SIS has clearly moved and a person has to act.
+func (y *year) rolloverIsReady() bool {
+	code, _ := y.command(rolloverCommand, "status")
+	y.expected.sisMoved = y.expected.sisMoved || code == 11
+	return code == 11
 }
 
 func (y *year) dailyRun() (done bool, err error) {
@@ -356,15 +363,6 @@ func (y *year) dailyRun() (done bool, err error) {
 		}
 	}
 	code, out := y.command(planCommand, "create")
-	if code == 2 && strings.Contains(out, "add --school-year") {
-		// Issue #101 is to make this unnecessary. The person knows whether the SIS has
-		// moved up.
-		end := "2027"
-		if !y.today.Before(time.Date(2027, time.July, 8, 0, 0, 0, 0, time.UTC)) {
-			end = "2028"
-		}
-		code, out = y.command(planCommand, "create", "--school-year", end)
-	}
 	switch code {
 	case 0:
 		return true, nil

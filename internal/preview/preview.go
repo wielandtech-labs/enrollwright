@@ -89,6 +89,9 @@ type Preview struct {
 	// empty if HeldProblem says why they can't be worked out.
 	Held        []plan.Step
 	HeldProblem string
+	// NeedSchoolYear is how many students wait because nobody has said which school
+	// year it is. See rules.AccountResult.
+	NeedSchoolYear int
 
 	// Seen holds the account of each student who has exactly one in a target. Save
 	// it with every plan, so that a later one notices if an account is gone.
@@ -120,8 +123,7 @@ type Missing struct {
 	Imports       int // how many count toward lifecycle.missing_imports_before_inactive
 }
 
-// Make works out a preview. It fails with ErrNoStudents before the first import,
-// and with rules.ErrSchoolYearUnknown if it needs to be told the school year.
+// Make works out a preview. It fails with ErrNoStudents before the first import.
 func Make(ctx context.Context, in Input) (*Preview, error) {
 	p, err := prepare(ctx, in)
 	if err != nil {
@@ -250,7 +252,7 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		return nil, err
 	}
 	desired.Review = append(desired.Review, exceptions...)
-	p.Usernames = desired.Usernames
+	p.Usernames, p.NeedSchoolYear = desired.Usernames, desired.NeedSchoolYear
 	if err := checkGroups(ctx, in, desired.Accounts); err != nil {
 		return nil, err
 	}
@@ -300,12 +302,12 @@ func prepare(ctx context.Context, in Input) (*Preview, error) {
 		// What the same run would change if nothing had to wait.
 		want.Hold = false
 		all, err := rules.DesiredAccounts(want)
-		switch {
-		case errors.Is(err, rules.ErrSchoolYearUnknown):
-			p.HeldProblem = "Changes that depend on the graduation year wait for the rollover. They can't be counted until the school year is known."
-		case err != nil:
+		if err != nil {
 			return nil, err
-		default:
+		}
+		if all.NeedSchoolYear > p.NeedSchoolYear {
+			p.HeldProblem = "Changes that depend on the graduation year wait for the rollover. They can't be counted until the school year is known."
+		} else {
 			checked, err := check(all, nil)
 			if err != nil {
 				return nil, err

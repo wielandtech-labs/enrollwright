@@ -23,7 +23,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
-	"github.com/wielandtech-labs/enrollwright/internal/rules"
+	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
@@ -662,7 +662,7 @@ func TestScheduleWaitsForTheRollover(t *testing.T) {
 func TestReasonOf(t *testing.T) {
 	secret := errors.New("Alex Smith already exists")
 	for _, err := range []error{
-		secret, fmt.Errorf("list: %w", &core.RetryableError{Err: secret}), fmt.Errorf("Alex Smith: %w", rules.ErrSchoolYearUnknown),
+		secret, fmt.Errorf("list: %w", &core.RetryableError{Err: secret}), fmt.Errorf("Alex Smith: %w", preview.ErrNoStudents),
 		errors.Join(secret, planstore.ErrExpired),
 	} {
 		if text := reasonOf(err); text == "" || strings.Contains(text, "Smith") {

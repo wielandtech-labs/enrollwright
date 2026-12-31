@@ -20,7 +20,6 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
 	"github.com/wielandtech-labs/enrollwright/internal/reset"
-	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/schedule"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
@@ -334,7 +333,7 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 		return err
 	}
 	if created.ID == 0 {
-		r.Outcome, r.Detail = store.RunNothing, "Every account is as it should be."
+		r.Outcome, r.Detail = store.RunNothing, "There is nothing to change."
 		return nil
 	}
 	p, err := plans.Get(ctx, created.ID)
@@ -540,7 +539,7 @@ func reasonOf(err error) string {
 		return "The settings can't be used: " + problems.Error()
 	}
 	for _, known := range []error{
-		rules.ErrSchoolYearUnknown, preview.ErrNoStudents, planstore.ErrExpired, planstore.ErrEdited, planstore.ErrOtherKey, planstore.ErrWrongState,
+		preview.ErrNoStudents, planstore.ErrExpired, planstore.ErrEdited, planstore.ErrOtherKey, planstore.ErrWrongState,
 	} {
 		if errors.Is(err, known) {
 			return known.Error() + "."

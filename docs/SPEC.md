@@ -121,7 +121,7 @@ These review items come from comparing with the directory. Those under [Username
 - **Summary:** the number of changes of each kind for each target and school, the review items, the limits that the plan is over, how many students have accounts due to be disabled later, and how many active students are missing from the last import. `--details` lists each of them.
 - **Files:** `--format json --out FILE` or `--format csv --out FILE` also writes every change to a file. It never replaces one. In a CSV file, a cell that a spreadsheet could run as a formula starts with `'`.
 - **Names:** the output has student numbers. Usernames, email addresses and name fields are named, but their values are left out. OUs and groups are shown, unless a template for them uses a name, the username or an extra column. The OU that an account is in now is shown as the directory has it. `--show-names` shows everything and prints a privacy reminder.
-- **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, and the SIS hasn’t [clearly moved](#when-the-sis-has-moved) either, add `--school-year 2027`, the year it ends in. If the school year is settled and the option says something else, the option is used, with a warning.
+- **School year:** a missing [graduation year](#graduation-year) is worked out from the date of the last import, because the grades are from then. If that date doesn’t settle the school year, and the SIS hasn’t [clearly moved](#when-the-sis-has-moved) either, students who need that year [wait](#graduation-year), and a warning says how many. To go on with them, add `--school-year 2027`, the year it ends in. If the school year is settled and the option says something else, the option is used, with a warning.
 - **Waiting for the rollover:** in summer, the preview counts the changes that [wait for the rollover](#what-waits). They aren’t part of the plan. `plan create` shows them too, but doesn’t save them.
 - **Who is disabled:** see [Account lifecycle](#account-lifecycle). The students who are due to be disabled later are saved with their dates, for the dashboard.
 - **Targets:** [Active Directory](active-directory-setup.md), [Entra](entra-setup.md), [Google](#google-workspace), or a CSV file under [`file_targets`](#testing-with-flat-files). `--secrets` names the folder with the credentials.
@@ -132,7 +132,7 @@ These review items come from comparing with the directory. Those under [Username
 | 0 | Nothing to change. There can still be review items |
 | 10 | Changes are ready |
 | 11 | The changes need approval, because they are over a limit |
-| 2 | The export, settings or arguments were rejected, a group can’t be changed, or the school year is needed |
+| 2 | The export, settings or arguments were rejected, or a group can’t be changed |
 | 1 | Any other error |
 
 [The quickstart](quickstart.md) goes from made-up students to a preview.
@@ -570,6 +570,7 @@ A student with a problem is held back and gets a review item. If only one target
 | Review item | Meaning |
 | --- | --- |
 | `template_failed` | The email, OU, a group, a field or the first password can't be worked out. It names the setting |
+| `grad_year_unknown` | The account needs a [graduation year](#graduation-year) that isn’t certain yet. It usually goes away by itself |
 | `email_in_use` | Another student would get the same email, or another account has it. It names both student numbers, or says that the account isn't linked. A student who already has the address keeps it |
 | `emails_disagree` | The student's accounts have different emails, so a new account can't copy one |
 | `account_deleted` | The student had an account in the target, but it is gone or no longer has the student number. They get no new one until a person decides. See [Deleted accounts](#deleted-accounts) |
@@ -582,7 +583,13 @@ What changes on an account that should be off is under [Disabled accounts](#disa
 
 If the SIS gives no `grad_year`, it is worked out from the grade and the school year. The date shows which school year it is, except between June 1 (or the start of the rollover window, if earlier) and the end of the window. The SIS can move students up on any day in that time, and a wrong year would end up in permanent usernames.
 
-During that time a run stops with an error if it needs a year it can't work out, unless it is told the school year. Once the SIS has [clearly moved](#when-the-sis-has-moved), the new school year is used. Mapping `grad_year` avoids the stop. So does an account that exists in every target, because what depends on the year [waits](#what-waits) anyway.
+During that time a student whose account needs a year that can't be worked out waits, and becomes a `grad_year_unknown` review item. This is usually a new student. A student who has an account in every target rarely has to, because what depends on the year [waits for the rollover](#what-waits) anyway.
+
+- **Nothing is done for a student who waits.** No account is created, turned on or changed, and no username or graduation year is saved. An account that is on stays on.
+- **Everyone else’s changes go on,** however many students wait. `preview`, `plan create` and the [background service](#background-service) print a warning with the number.
+- **It ends by itself** in the first run after the SIS has [clearly moved](#when-the-sis-has-moved), because the new school year is used from then on, or with the first import after the window.
+- **To go on sooner,** add `--school-year` to `plan create`, map `grad_year`, or set one student’s year with `account grad-year`, as below.
+- **A person has to give the school year** for `rollover preview`, `adopt scan` and `rules test`, which stop without it if they need it. A scan could otherwise miss an account that belongs to a student.
 
 Once worked out, the year is saved for each active student by `plan create` and `rollover preview`, and kept:
 
@@ -695,7 +702,7 @@ If the export gives no exit reason, or the student is just missing from it, a st
 - **Missing seniors:** those who count as [graduates](#graduates) need the same number of imports, but their delay counts from the first import without them.
 - **Active again:** the pending disable is gone.
 
-**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `template_failed` review item, because the grade may already be next year’s.
+**Pre-enrolled students.** With `lifecycle.create_pre_enrolled: true`, they get accounts that are turned off. The [username](#usernames) is permanent from then on. Once the student is active, the next run gives the account a new [first password](#first-passwords) and turns it on, because it was never in use. An account that the student already had stays as it is. If the username or email address needs a graduation year and the SIS gives none, the student waits and becomes a `grad_year_unknown` review item, because the grade may already be next year’s.
 
 **Holds.** Pending disables are stored with their due date and shown in the dashboard. A technician can hold one, for example for a student finishing summer credit recovery.
 

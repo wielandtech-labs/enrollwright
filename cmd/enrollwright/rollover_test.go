@@ -234,14 +234,17 @@ func TestRolloverSchoolYear(t *testing.T) {
 		s.rows["000099"] = "0,Theo,,Marsh,10,400,,"
 		sleepUntil(2027, time.July, 6)
 		s.export()
-		s.plan(2, "create")
-		if !strings.Contains(s.stderr, "--school-year") {
+		p := s.run("000099")
+		if !strings.Contains(s.stderr, "1 student waits") {
 			t.Errorf("after one import: %s", s.stderr)
+		}
+		if len(p.Held) == 0 || p.HeldProblem != "" {
+			t.Errorf("held: %d changes, %q, although only the new student needs a year", len(p.Held), p.HeldProblem)
 		}
 		sleepUntil(2027, time.July, 7)
 		s.export()
 		s.plan(2, "create", "--school-year", "2027") // it contradicts the SIS
-		p := s.run("000099", core.ChangeCreate, core.ChangeAddGroup)
+		p = s.run("000099", core.ChangeCreate, core.ChangeAddGroup)
 		for _, u := range p.Usernames {
 			if u.StudentNumber == "000099" && u.Username.Username != "2030000099" {
 				t.Errorf("username %s, want 2030000099", u.Username.Username)
