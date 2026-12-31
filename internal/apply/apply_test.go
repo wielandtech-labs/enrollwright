@@ -54,8 +54,9 @@ type district struct {
 	off  config.Target
 	stop int // limits.stop_after_failures
 	// passwords holds who gets a new password, by target.
-	passwords map[config.Target][]string
-	lost      bool // the answer to a change was lost, and its plan was never finished
+	passwords      map[config.Target][]string
+	lost           bool // the answer to a change was lost, and its plan was never finished
+	disablePercent int  // limits.max_disable_percent
 }
 
 // emptyDatabase is a database without rows. Copying it is much faster than
@@ -103,7 +104,7 @@ func newDistrict(t *testing.T) *district {
 
 // openDistrict uses a folder that newDistrict has filled.
 func openDistrict(t *testing.T, folder string) *district {
-	return &district{t: t, folder: folder, now: time.Now, stop: 20}
+	return &district{t: t, folder: folder, now: time.Now, stop: 20, disablePercent: 2}
 }
 
 func (d *district) path(target config.Target) string {
@@ -208,8 +209,8 @@ file_targets: {active_directory: '%s', google: '%s'}
 username: {templates: ['s{{ .StudentNumber }}']}
 email: '{{ .Username }}@example.org'
 placement: {mode: grade, ou: '/Students/{{ .School }}', managed_ous: [/Students]}
-limits: {stop_after_failures: %d}
-`, d.path(ad), d.path(google), d.stop))
+limits: {stop_after_failures: %d, max_disable_percent: %d}
+`, d.path(ad), d.path(google), d.stop, d.disablePercent))
 	d.must(err)
 	keys, err := secrets.Open(filepath.Join(d.folder, "secrets"))
 	d.must(err)
@@ -806,16 +807,16 @@ func TestRetries(t *testing.T) {
 	}
 }
 
-// The limits count again, with the directory as it is now.
-func TestLimitsAreCheckedAgain(t *testing.T) {
-	d := newDistrict(t)
+// planMany saves a plan that changes the first accounts of many in the same way. The
+// students are numbered from 100.
+func (d *district) planMany(accounts, changed int, want core.DesiredAccount) (id int64) {
+	d.t.Helper()
 	var rows strings.Builder
-	for i := 100; i < 1100; i++ {
+	for i := 100; i < 100+accounts; i++ {
 		fmt.Fprintf(&rows, "g-%d,%d,s%d,s%d@example.org,true,/Students/300,students-300,false,\n", i, i, i, i)
 	}
 	d.write(google, header+rows.String())
-	var id int64
-	ctx := t.Context()
+	ctx := d.t.Context()
 	d.with(func(in Input) {
 		existing, err := preview.ReadTarget(ctx, in.Connectors[google])
 		d.must(err)
@@ -823,44 +824,100 @@ func TestLimitsAreCheckedAgain(t *testing.T) {
 		grade, err := core.ParseGrade("9")
 		d.must(err)
 		var students []core.Student
-		for i := 100; i < 1100; i++ {
+		for i := 100; i < 100+accounts; i++ {
 			number := fmt.Sprint(i)
 			compare.Students = append(compare.Students, number)
 			students = append(students, core.Student{StudentNumber: number, Status: core.StatusInactive, First: "Mei", Last: "Li", Grade: grade, School: "300"})
-			if i < 120 { // exactly at the limit of 2 percent
-				compare.Desired = append(compare.Desired, core.DesiredAccount{Target: string(google), StudentNumber: number, Placement: "/Students/300"})
+			if i < 100+changed {
+				want.Target, want.StudentNumber, want.Username, want.Email = string(google), number, "s"+number, "s"+number+"@example.org"
+				compare.Desired = append(compare.Desired, want)
 			}
 		}
 		made, err := plan.Make(compare)
 		d.must(err)
 		checked, err := guard.Check(guard.Input{
-			Plan: made, Existing: compare.Existing, Students: compare.Students, ManagedOUs: in.Settings.Placement.ManagedOUs, MaxDisablePercent: 2,
+			Plan: made, Existing: compare.Existing, Students: compare.Students, ManagedOUs: in.Settings.Placement.ManagedOUs,
+			MaxDisablePercent: in.Settings.Limits.MaxDisablePercent,
 		})
 		d.must(err)
 		imported, err := in.DB.SaveImport(ctx, store.Import{Source: "a.csv", FileHash: "x", ImportedAt: d.now()}, students)
 		d.must(err)
-		created, err := in.Plans.Create(ctx, planstore.NewPlan{Checked: checked, ImportID: imported.ID, Person: "maker"})
+		created, err := in.Plans.Create(ctx, planstore.NewPlan{
+			Checked: checked, ImportID: imported.ID, Person: "maker", TargetNames: map[config.Target]string{google: "google (file)"},
+		})
 		d.must(err)
 		id = created.ID
 	})
 	if state := d.state(id); state != planstore.StateReady {
-		t.Fatalf("the plan is %s, want it under the limits at first", state)
+		d.t.Fatalf("the plan is %s, want it under the limits at first", state)
 	}
-	// Someone turns off 500 others.
-	text := d.read(google)
-	for i := 600; i < 1100; i++ {
-		text = strings.Replace(text, fmt.Sprintf("s%d@example.org,true", i), fmt.Sprintf("s%d@example.org,false", i), 1)
+	return id
+}
+
+// The limits count again, with the directory as it is now.
+func TestLimitsAreCheckedAgain(t *testing.T) {
+	groups := []string{"students-300"}
+	for _, tt := range []struct {
+		name  string
+		count int // exactly at the limit of 2 or 10 percent
+		want  core.DesiredAccount
+		text  string
+	}{
+		{"disable", 20, core.DesiredAccount{Placement: "/Students/300"}, "20 accounts to disable"},
+		{"move", 100, core.DesiredAccount{Enabled: true, Placement: "/Students/400", Groups: groups}, "100 accounts to move"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDistrict(t)
+			id := d.planMany(1000, tt.count, tt.want)
+			// Someone turns off 500 others.
+			text := d.read(google)
+			for i := 600; i < 1100; i++ {
+				text = strings.Replace(text, fmt.Sprintf("s%d@example.org,true", i), fmt.Sprintf("s%d@example.org,false", i), 1)
+			}
+			d.write(google, text)
+			_, err := d.apply(t.Context(), id)
+			if !errors.Is(err, ErrNeedsApproval) || !strings.Contains(err.Error(), tt.text) {
+				t.Errorf("over a limit: %v", err)
+			}
+			if d.read(google) != text {
+				t.Error("accounts were changed")
+			}
+			if state := d.state(id); state != planstore.StateReady {
+				t.Errorf("the plan is %s", state)
+			}
+		})
 	}
-	d.write(google, text)
-	_, err := d.apply(ctx, id)
-	if !errors.Is(err, ErrNeedsApproval) || !strings.Contains(err.Error(), "20 accounts to disable") {
-		t.Errorf("over a limit: %v", err)
+}
+
+// A run that stops after the disables goes on. The moves to the holding OU that are
+// left are more than the limit, but the accounts are off.
+func TestMovesAfterDisablesNeedNoApproval(t *testing.T) {
+	d := newDistrict(t)
+	d.disablePercent = 25
+	id := d.planMany(120, 30, core.DesiredAccount{Placement: "/Students/Disabled"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	disables := 0
+	d.wrap = failing(func(_ config.Target, c core.Change) error {
+		if c.Kind == core.ChangeMove {
+			t.Error("an account was moved before the run stopped")
+		}
+		if c.Kind == core.ChangeDisable {
+			if disables++; disables == 30 {
+				cancel()
+			}
+		}
+		return nil
+	})
+	r, err := d.apply(ctx, id)
+	d.must(err)
+	if disables != 30 || r.Made != 30 || r.Stopped == "" {
+		t.Fatalf("%d disables, report %+v", disables, r)
 	}
-	if d.read(google) != text {
-		t.Error("accounts were changed")
-	}
-	if state := d.state(id); state != planstore.StateReady {
-		t.Errorf("the plan is %s", state)
+	d.wrap = nil
+	d.wantDone(id)
+	if n := strings.Count(d.read(google), ",false,/Students/Disabled,"); n != 30 {
+		t.Errorf("%d accounts are off and in the holding OU, want 30", n)
 	}
 }
 
