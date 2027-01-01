@@ -111,7 +111,7 @@ func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
 	columns := []string{"Student_Number", "First_Name", "Middle_Name", "Last_Name", "student_number", "username", "email", "password_hash"}
 	var tables []string // the exports are in the archive
 	err := filepath.WalkDir(d.folder, func(path string, _ fs.DirEntry, err error) error {
-		if strings.Contains(filepath.Base(path), ".csv") {
+		if strings.Contains(filepath.Base(path), ".csv") && filepath.Ext(path) != ".lock" {
 			tables = append(tables, path)
 		}
 		return err
@@ -127,7 +127,7 @@ func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
 			o.t.Fatal(path, err)
 		}
 		if len(rows) == 0 {
-			continue // a lock
+			continue
 		}
 		for i, column := range rows[0] {
 			for _, row := range rows[1:] {
@@ -347,6 +347,7 @@ func TestAlertsNeverStopARun(t *testing.T) {
 				o.fail(tt.deliver)
 				d.target(0, "enable", "google")
 				d.serve()
+				d.wait(10 * time.Second) // so that no check is just looking when an export comes
 				d.receive("01-spring.csv")
 				d.wait(time.Hour)
 				d.receive("02-transfers.csv")

@@ -123,7 +123,7 @@ func TestDoctorFindsProblems(t *testing.T) {
 		if err := os.Remove(filepath.Dir(d.export)); err != nil {
 			t.Fatal(err)
 		}
-		d.wantProblem("no such file", "source.path")
+		d.wantProblem("Export folder: open "+filepath.Dir(d.export), "source.path")
 	})
 	t.Run("no right to change files", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
