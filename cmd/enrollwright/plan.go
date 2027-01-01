@@ -191,25 +191,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
-	if opts.rollover {
-		// The same, for what the import can't change.
-		status, err := rollover.Load(ctx, &db.View, settings, time.Now())
-		if err != nil {
-			return 0, err
-		}
-		if problem := status.Problem(); problem != "" {
-			return 0, fmt.Errorf("%w: %s", errNoRollover, problem)
-		}
-		// Once some students have new passwords, the rest of their grades get them too.
-		if earlier := status.Plans.ResetGrades; earlier != "" {
-			grades, err := rollover.ParseGrades(strings.Join(slices.DeleteFunc([]string{earlier, rollover.FormatGrades(opts.resetGrades)}, func(s string) bool { return s == "" }), ","))
-			if err != nil {
-				return 0, err
-			}
-			opts.resetGrades = grades
-		}
-	}
-	made, created, err := savePlan(ctx, planInput{db, keys, settings, plans, person}, opts.previewOptions, stdout, stderr)
+	made, created, err := createIn(ctx, planInput{db, keys, settings, plans, person}, &opts.previewOptions, stdout, stderr)
 	if err != nil {
 		return 0, err
 	}
@@ -264,6 +246,30 @@ type planInput struct {
 	settings *config.Settings
 	plans    *planstore.Store
 	person   string
+}
+
+// createIn makes a plan as a person asked for it, also one for the rollover. It adds
+// the grades that an earlier plan for the same rollover had to the options.
+func createIn(ctx context.Context, in planInput, opts *previewOptions, stdout, stderr io.Writer) (*preview.Preview, planstore.Created, error) {
+	if opts.rollover {
+		// Before the import, for what that can't change.
+		status, err := rollover.Load(ctx, &in.db.View, in.settings, time.Now())
+		if err != nil {
+			return nil, planstore.Created{}, err
+		}
+		if problem := status.Problem(); problem != "" {
+			return nil, planstore.Created{}, fmt.Errorf("%w: %s", errNoRollover, problem)
+		}
+		// Once some students have new passwords, the rest of their grades get them too.
+		if earlier := status.Plans.ResetGrades; earlier != "" {
+			grades, err := rollover.ParseGrades(strings.Join(slices.DeleteFunc([]string{earlier, rollover.FormatGrades(opts.resetGrades)}, func(s string) bool { return s == "" }), ","))
+			if err != nil {
+				return nil, planstore.Created{}, err
+			}
+			opts.resetGrades = grades
+		}
+	}
+	return savePlan(ctx, in, *opts, stdout, stderr)
 }
 
 // savePlan imports the export and saves a plan. Of the options, it uses the

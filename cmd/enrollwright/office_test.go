@@ -51,7 +51,7 @@ func newOffice(t *testing.T) (*school, officeWork) {
 	}
 	s.export()
 	s.plan(11, "create")
-	return s, officeWork{work.files}
+	return s, officeWork{files: work.files}
 }
 
 // addDashboard puts the section back after setLifecycle has written the settings.
@@ -183,7 +183,7 @@ func TestExpiredPlanIsNotApproved(t *testing.T) {
 				before := readFile(t, s.directory)
 				test.expire(s)
 				err := office.Decide(t.Context(), web.Decision{Plan: 4, Approve: true, Person: "op@example.org", Reason: "checked", AccountsToTurnOff: 22})
-				refused(t, err, test.want, "enrollwright plan create")
+				refused(t, err, test.want, "Make a new plan on the home page")
 				t.Log(err)
 				if strings.Contains(s.auditLog(), "approve_plan") || readFile(t, s.directory) != before {
 					t.Error("something was approved or changed")
@@ -202,7 +202,7 @@ func TestExpiredPlanIsNotApproved(t *testing.T) {
 func TestHoldsOnTheDashboard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _, work, _ := newDesk(t)
-		office, ctx := officeWork{work.files}, t.Context()
+		office, ctx := officeWork{files: work.files}, t.Context()
 		s.setLifecycle("inactive_disable_after: 30d")
 		s.addDashboard()
 		s.rows["000001"] = "2,Ada,,Byron,9,300,2027-02-20,T1"
@@ -259,7 +259,7 @@ func TestHoldsOnTheDashboard(t *testing.T) {
 func TestTargetsOnTheDashboard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _, work, _ := newDesk(t)
-		office, ctx := officeWork{work.files}, t.Context()
+		office, ctx := officeWork{files: work.files}, t.Context()
 		data, err := office.Targets(ctx)
 		if err != nil || len(data.Targets) != 2 || !data.Targets[0].On || !data.Targets[1].On || data.AutoApply {
 			t.Fatalf("targets: %+v, %v", data, err)
@@ -289,7 +289,7 @@ func TestTargetsOnTheDashboard(t *testing.T) {
 func TestReviewItemsOnTheDashboard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
-		office := officeWork{serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}
+		office := officeWork{files: serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}
 		s.start()
 		s.editRow("000001", ",true,", ",false,") // staff turned it off
 		s.export()
@@ -308,7 +308,7 @@ func TestReviewItemsOnTheDashboard(t *testing.T) {
 func TestRolloverOnTheDashboard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
-		office, ctx := officeWork{serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}, t.Context()
+		office, ctx := officeWork{files: serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}, t.Context()
 		s.start()
 		data, err := office.Rollover(ctx)
 		if err != nil || data.Year != 2026 || data.Plan != nil || len(data.Text) < 3 {
@@ -340,7 +340,7 @@ func TestRolloverOnTheDashboard(t *testing.T) {
 func TestOfficeBeforeTheFirstImport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchool(t, "")
-		office, ctx := officeWork{serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}, t.Context()
+		office, ctx := officeWork{files: serviceFiles{s.settings, s.db, filepath.Join(s.folder, "secrets")}}, t.Context()
 		db, err := store.Open(ctx, s.db)
 		if err != nil {
 			t.Fatal(err)
@@ -373,11 +373,18 @@ func TestOfficeErrorsHideNames(t *testing.T) {
 // signedIn returns a browser of an admin who used an emergency link.
 func signedIn(t *testing.T, files serviceFiles) func(method, path string, form url.Values) (status int, text string) {
 	t.Helper()
+	return signedInTo(t, files, nil)
+}
+
+// signedInTo is signedIn for a service that carries out runs. What it returns can be
+// used by several goroutines.
+func signedInTo(t *testing.T, files serviceFiles, runs *scheduler) func(method, path string, form url.Values) (status int, text string) {
+	t.Helper()
 	settings, err := config.Load(files.settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := dashboardOptions(files, settings.Dashboard, log.New(t.Output(), "", 0))
+	options := dashboardOptions(files, settings.Dashboard, runs, log.New(t.Output(), "", 0))
 	options.SourceURL = "https://example.org/source"
 	dashboard, err := web.New(options)
 	if err != nil {
@@ -397,6 +404,9 @@ func signedIn(t *testing.T, files serviceFiles) func(method, path string, form u
 		dashboard.ServeHTTP(w, r)
 		if c := w.Result().Cookies(); len(c) > 0 {
 			cookie = c[0]
+		}
+		if to := w.Header().Get("Location"); to != "" {
+			return w.Code, to
 		}
 		return w.Code, html.UnescapeString(w.Body.String())
 	}

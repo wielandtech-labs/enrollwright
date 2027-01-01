@@ -202,37 +202,46 @@ func finishRollover(ctx context.Context, opts planOptions, stdout io.Writer) (er
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	plans, err := planstore.Open(ctx, db, keys, settings, time.Now)
+	year, err := finishIn(ctx, db, keys, settings, person, opts.reason)
 	if err != nil {
 		return err
+	}
+	_, err = fmt.Fprintf(stdout, "The rollover of %d is finished. Later runs make the changes that are left, except new passwords.\n", year)
+	return err
+}
+
+// finishIn ends the rollover by a person's decision, and returns its year.
+func finishIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings *config.Settings, person, reason string) (year int, err error) {
+	plans, err := planstore.Open(ctx, db, keys, settings, time.Now)
+	if err != nil {
+		return 0, err
 	}
 	status, err := rollover.Load(ctx, &db.View, settings, time.Now())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if status.State != lifecycle.RolloverApplying {
-		return fmt.Errorf("%w: the rollover of %d is %s. Only one that has started can be ended", errCannotFinish, status.Year, status.State)
+		return 0, fmt.Errorf("%w: the rollover of %d is %s. Only one that has started can be ended", errCannotFinish, status.Year, status.State)
 	}
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	event := audit.Event{
 		Kind: rollover.KindFinish, Person: person, Result: audit.ResultStarted,
-		Reason: fmt.Sprintf("Rollover of %d: %s", status.Year, opts.reason),
+		Reason: fmt.Sprintf("Rollover of %d: %s", status.Year, reason),
 	}
 	if err := log.Record(ctx, event); err != nil {
-		return err
+		return 0, err
 	}
 	event.Result = audit.ResultOK
 	if err = plans.FinishRollover(ctx, status.Year); err != nil {
 		event.Result = audit.ResultFailed
 	}
 	if logErr := log.Record(context.WithoutCancel(ctx), event); logErr != nil || err != nil {
-		return errors.Join(err, logErr)
+		return 0, errors.Join(err, logErr)
 	}
-	_, err = fmt.Fprintf(stdout, "The rollover of %d is finished. Later runs make the changes that are left, except new passwords.\n", status.Year)
-	return err
+	return status.Year, nil
 }
 
 func rolloverStatus(ctx context.Context, settingsPath, database string) (_ rollover.Status, err error) {

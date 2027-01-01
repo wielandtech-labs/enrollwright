@@ -17,7 +17,11 @@
 {{ if .ApprovedBy }}<dt>Approved</dt><dd>{{ when .ApprovedAt }} by {{ .ApprovedBy }}: {{ .ApprovalReason }}</dd>{{ end }}
 {{ if .RejectedBy }}<dt>Rejected</dt><dd>By {{ .RejectedBy }}{{ if .ClosedReason }}: {{ .ClosedReason }}{{ end }}</dd>{{ end }}
 </dl>
-{{ if .Command }}<p>{{ if .Made }}To go on with this plan{{ else }}To apply this plan{{ end }}, run <code>{{ .Command }}</code> on the server.</p>{{ end }}
+{{ if and .CanApply ($v.May "operator") }}{{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/plans/{{ .ID }}/apply">
+<p id="apply-help">{{ if .Made }}This makes the changes that are left.{{ else }}This changes the accounts in every target that is turned on.{{ end }} The limits are checked again first. Your name goes in the audit log.</p>
+<input type="hidden" name="newest" value="{{ .Now.Newest }}">
+<button aria-describedby="apply-help">{{ if .Made }}Go on with this plan{{ else }}Apply this plan{{ end }}</button>
+</form>{{ end }}{{ end }}
 <h2>Summary</h2>
 {{ if .Summary }}<div class="scroll" role="region" aria-label="Summary" tabindex="0">
 <table>

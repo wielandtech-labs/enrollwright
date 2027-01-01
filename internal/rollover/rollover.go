@@ -206,7 +206,18 @@ func (s Status) CheckSchoolYear(given int) error {
 	if s.Latest != nil {
 		why = fmt.Sprintf("in the last import, %d of %d students had moved up one grade (%.1f%%)", s.Latest.MovedUp, s.Latest.Students, s.Latest.Percent())
 	}
-	return fmt.Errorf("the SIS has not clearly moved to the new school year: %s. Check it in the SIS. If it has moved, add --school-year %d", why, s.Year+1)
+	return &NotMovedError{Why: fmt.Sprintf("the SIS has not clearly moved to the new school year: %s. Check it in the SIS", why), SchoolYear: s.Year + 1}
+}
+
+// NotMovedError means that a person has to say that the SIS has moved to the new
+// school year.
+type NotMovedError struct {
+	Why        string // has no student in it
+	SchoolYear int    // the year in which the new one ends
+}
+
+func (e *NotMovedError) Error() string {
+	return fmt.Sprintf("%s. If it has moved, add --school-year %d", e.Why, e.SchoolYear)
 }
 
 // Warning is not empty if the window was missed.
@@ -228,8 +239,16 @@ func (s Status) expires() string {
 	return s.Plans.Open.Expires().In(s.settings.District.Timezone).Format("January 2 at 15:04")
 }
 
-// Text explains the status to a person.
+// Text explains the status to a person who uses the command line.
 func (s Status) Text() string {
+	return s.Explain("run \"enrollwright rollover preview\"", func(plan int64) string {
+		return fmt.Sprintf("run \"enrollwright rollover apply %d\"", plan)
+	})
+}
+
+// Explain is Text with other words for what the person has to do: make a plan for the
+// rollover, or apply one.
+func (s Status) Explain(preview string, apply func(plan int64) string) string {
 	window := s.settings.Rollover
 	var b strings.Builder
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
@@ -249,19 +268,19 @@ func (s Status) Text() string {
 	case lifecycle.RolloverWaiting:
 		line("The window is open. The SIS does not seem to have moved to the new school year yet.")
 	case lifecycle.RolloverReady:
-		line("The SIS has moved to the new school year. A person can review and approve the rollover: run \"enrollwright rollover preview\".")
+		line("The SIS has moved to the new school year. A person can review and approve the rollover: %s.", preview)
 	case lifecycle.RolloverApproved:
-		line("A person approved the rollover. It has not started. To start it before %s, run \"enrollwright rollover apply %d\".", s.expires(), s.Plans.Open.ID)
+		line("A person approved the rollover. It has not started. To start it before %s, %s.", s.expires(), apply(s.Plans.Open.ID))
 	case lifecycle.RolloverApplying:
 		if s.Plans.Open != nil {
-			line("The rollover has started and is not finished. To go on before %s, run \"enrollwright rollover apply %d\".", s.expires(), s.Plans.Open.ID)
+			line("The rollover has started and is not finished. To go on before %s, %s.", s.expires(), apply(s.Plans.Open.ID))
 		} else {
-			line("The rollover has started and is not finished, and its plan has expired. For a plan with the rest, run \"enrollwright rollover preview\".")
+			line("The rollover has started and is not finished, and its plan has expired. For a plan with the rest, %s.", preview)
 		}
 	case lifecycle.RolloverComplete:
 		line("The rollover is finished.")
 	case lifecycle.RolloverMissed:
-		line("The window closed and nobody approved a rollover. No student was moved. A person has to run the rollover late: run \"enrollwright rollover preview\".")
+		line("The window closed and nobody approved a rollover. No student was moved. A person has to run the rollover late: %s.", preview)
 	}
 
 	switch {

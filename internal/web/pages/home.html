@@ -1,4 +1,5 @@
 {{ template "top" . }}
+{{ $operator := .Visitor.May "operator" }}
 {{ if .Limits }}<section class="warning" aria-labelledby="limits">
 <h2 id="limits">Many password resets</h2>
 <p>These people reached the limit of password resets in an hour, in the last 24 hours. Check that they made these resets themselves.
@@ -25,9 +26,16 @@ The <a href="/audit">audit log</a> has each one.</p>
 <h2>Last import</h2>
 {{ with .Import }}<p>{{ when .ImportedAt }}, from {{ .Source }}: {{ .StudentCount }} students, {{ .ActiveCount }} of them active.</p>
 {{ else }}<p>There was no import yet.</p>{{ end }}
-<h2>Last scheduled run</h2>
-{{ with .Run }}<p>{{ when .StartedAt }} ({{ reason .Reason }}): {{ if .Outcome }}{{ outcome .Outcome }}.{{ else }}it is not finished. It is still going, or was cut off.{{ end }}{{ if .PlanID }} <a href="/plans/{{ .PlanID }}">Plan {{ .PlanID }}</a>{{ end }}</p>
-{{ if .Detail }}<p>{{ .Detail }}</p>{{ end }}
+<h2>Last run</h2>
+{{ with .Run }}<p><a href="/runs/{{ .ID }}">Run {{ .ID }}</a>, {{ when .StartedAt }} ({{ reason .Reason }}): {{ template "ended" . }}.{{ if .PlanID }} <a href="/plans/{{ .PlanID }}">Plan {{ .PlanID }}</a>{{ end }}</p>
+{{ if .Detail }}<p class="lines">{{ .Detail }}</p>{{ end }}
 {{ else }}<p>The background service has not started a run yet.</p>{{ end }}
+{{ if $operator }}<h2>Make a plan</h2>
+{{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/plans/new">
+<p id="make-help">This imports the SIS export and saves a plan with the changes that are needed. It changes no account. New usernames in the plan become permanent.{{ if or .Waiting .Open }} A plan that is not finished expires if the new one is different, or if the export has changed.{{ end }}</p>
+<input type="hidden" name="newest" value="{{ .Now.Newest }}">
+<button aria-describedby="make-help">Import and make a plan</button>
+</form>{{ end }}
+{{ end }}
 {{ end }}
 {{ template "bottom" . }}

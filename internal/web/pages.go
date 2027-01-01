@@ -81,16 +81,20 @@ func (s *Server) notFound(w http.ResponseWriter, _ *http.Request, _ visitor) {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request, v visitor) {
+	s.showHome(w, r, v, http.StatusOK, "")
+}
+
+func (s *Server) showHome(w http.ResponseWriter, r *http.Request, v visitor, status int, note string) {
 	if v.Role == config.RoleHelpdesk { // nothing else is for them
 		http.Redirect(w, r, "/passwords", http.StatusSeeOther)
 		return
 	}
-	p := page{Title: "Home", Visitor: v, At: "/"}
+	p := page{Title: "Home", Visitor: v, At: "/", Note: note}
 	if v.may(accessAdmin) {
 		var err error
 		if p.Limits, err = s.HelpDesk.LimitsReached(r.Context(), s.Now().Add(-limitNotice)); err != nil {
 			s.Log.Print("can't look for people who reached the limit of password resets: ", err)
-			p.Note = "Enrollwright can't tell whether someone reached the limit of password resets. Its output on the server has the reason."
+			p.Note += " Enrollwright can't tell whether someone reached the limit of password resets. Its output on the server has the reason."
 		}
 	}
 	data, err := s.Office.Home(r.Context())
@@ -99,7 +103,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v visitor) {
 		return
 	}
 	p.Data = data
-	s.render(w, http.StatusOK, "home.html", p)
+	s.render(w, status, "home.html", p)
 }
 
 func (s *Server) style(w http.ResponseWriter, _ *http.Request, _ visitor) {

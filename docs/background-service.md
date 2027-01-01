@@ -17,7 +17,7 @@ The service imports exports and makes plans on a schedule, and serves the dashbo
     auto_apply: false
   ```
 
-- Leave `auto_apply: false` at first. The service then only makes plans, and you apply them with `enrollwright apply`. It doesn't even save a plan until you turn on a target with `enrollwright target enable NAME`.
+- Leave `auto_apply: false` at first. The service then only makes plans, and you apply them on the dashboard or with `enrollwright apply`. It doesn't even save a plan until you turn on a target with `enrollwright target enable NAME`.
 - With `auto_apply: true`, the service applies plans that stay within the [limits](SPEC.md#limits-on-every-run). A plan over a limit always waits for you.
 - Use full paths in the settings, such as `D:\enrollwright\incoming`. A service has no current folder of its own.
 
@@ -108,12 +108,14 @@ This account only runs the service. Enrollwright still signs in to AD [with the 
 | --- | --- |
 | `previewed` | No target is on. Look at `enrollwright preview`, then turn on a target |
 | `nothing to change`, `applied` | Nothing |
-| `plan ready` | Apply the plan with the command in the message |
-| `needs approval` | Look at the plan with `enrollwright plan show`, then approve and apply it, or reject it |
+| `plan ready` | Apply the plan on the dashboard or with the command in the message |
+| `needs approval` | Look at the plan on the dashboard or with `enrollwright plan show`, then approve and apply it, or reject it |
 | `partial` | Some changes were not made. The command in the message tries them again and says why |
 | `rejected` | The export was refused. The message says why. Nothing was changed |
 | `failed` | The message says what is wrong. The next run tries again |
-| `interrupted` | The service was stopped during a run. It goes on when it starts again |
+| `interrupted` | The service was stopped during a run. It goes on when it starts again, unless a person started the run or approved the plan. Then go on with the plan on the dashboard |
+| `stopped` | Someone stopped the run on the dashboard. The plan can go on |
+| `needs school year` | The SIS has not clearly moved up. Check it, then confirm the school year on the dashboard's rollover page |
 | `a rollover is waiting to be applied` | Apply the rollover, or reject its plan. The run starts after that |
 | `another Enrollwright command is using the database` | Nothing. The run starts when that command has finished |
 

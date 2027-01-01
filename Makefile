@@ -103,4 +103,4 @@ test-ad:
 test-browser: export ENROLLWRIGHT_TEST_BROWSER ?= $(firstword $(foreach name,google-chrome chromium chromium-browser,$(shell command -v $(name))))
 test-browser:
 	@[ -n "$$ENROLLWRIGHT_TEST_BROWSER" ] || { echo "Chrome is not installed, or ENROLLWRIGHT_TEST_BROWSER must name it."; exit 1; }
-	go test -count=1 -v -run '^(TestOnlyWithKeys|TestFiltersInTheBrowser|TestAccessibility)$$' ./internal/web
+	go test -count=1 -v -run '^(TestOnlyWithKeys|TestFiltersInTheBrowser|TestRunsInTheBrowser|TestAccessibility)$$' ./internal/web

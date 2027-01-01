@@ -78,8 +78,8 @@ func (s *sessions) add(sess session) string {
 	return id
 }
 
-// use returns a session that has not ended, and notes that it was used.
-func (s *sessions) use(id string, now time.Time) (session, bool) {
+// use returns a session that has not ended. If a person used it, it lasts longer.
+func (s *sessions) use(id string, now time.Time, byPerson bool) (session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.all[id]
@@ -90,8 +90,10 @@ func (s *sessions) use(id string, now time.Time) (session, bool) {
 		delete(s.all, id)
 		return session{}, false
 	}
-	sess.seen = now
-	s.all[id] = sess
+	if byPerson {
+		sess.seen = now
+		s.all[id] = sess
+	}
 	return sess, true
 }
 
@@ -132,7 +134,8 @@ func (s *Server) session(r *http.Request, now time.Time) (string, session, bool)
 	if err != nil {
 		return "", session{}, false
 	}
-	sess, ok := s.sessions.use(c.Value, now)
+	// Confirming a session isn't use either, because a page does it by itself.
+	sess, ok := s.sessions.use(c.Value, now, !byItself(r) && r.URL.Path != "/auth/start")
 	return c.Value, sess, ok
 }
 

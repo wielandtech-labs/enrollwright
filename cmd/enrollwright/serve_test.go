@@ -318,7 +318,7 @@ func TestCurrentRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		// These are what the running program uses.
-		access, err := dashboardOptions(files, loaded.Dashboard, nil).Access()
+		access, err := dashboardOptions(files, loaded.Dashboard, nil, nil).Access()
 		if (err == nil) != tt.ok || (access.Roles != nil) != tt.ok {
 			t.Errorf("%s: %v, %v", name, access, err)
 		}

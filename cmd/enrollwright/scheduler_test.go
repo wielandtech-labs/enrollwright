@@ -427,6 +427,9 @@ func TestServeNeedsSomethingToDo(t *testing.T) {
 // crashFolder tells TestCrashingService where its files are.
 const crashFolder = "ENROLLWRIGHT_TEST_SERVICE_FOLDER"
 
+// crashPerson makes the run one that a person started.
+const crashPerson = "ENROLLWRIGHT_TEST_SERVICE_PERSON"
+
 const crashCode = 86
 
 // atThirdAccount is called when the service has made about three accounts in a run,
@@ -446,8 +449,15 @@ func init() {
 }
 
 // startPlan lets the service begin to apply a plan of 20 changes, and calls do in
-// the middle of it. The export is imported already, so nothing has to settle.
+// the middle of it.
 func (d *scheduled) startPlan(do func()) {
+	d.t.Helper()
+	d.applySlowly(do, d.serve)
+}
+
+// applySlowly calls do in the middle of a plan that start leads to. The export is
+// imported already, so nothing has to settle.
+func (d *scheduled) applySlowly(do, start func()) {
 	d.t.Helper()
 	d.receive("01-spring.csv")
 	d.command(func(ctx context.Context, args []string, stdout, stderr *bytes.Buffer) int {
@@ -470,7 +480,7 @@ func (d *scheduled) startPlan(do func()) {
 		do()
 		close(reached)
 	}
-	d.serve()
+	start()
 	select {
 	case <-reached:
 	case <-time.After(time.Hour):
@@ -486,9 +496,19 @@ func TestCrashingService(t *testing.T) {
 		t.Skip("only for TestGoOnAfterCrash")
 	}
 	synctest.Test(t, func(t *testing.T) {
-		d := newScheduled(t, "{times: ['12:30'], auto_apply: true}")
+		byPerson := os.Getenv(crashPerson) != ""
+		at := "12:30"
+		if byPerson {
+			at = "05:30" // no run by itself
+		}
+		d := newScheduled(t, "{times: ['"+at+"'], auto_apply: true}")
 		d.move(folder)
-		d.startPlan(func() { os.Exit(crashCode) }) // nothing gets to clean up
+		crash := func() { os.Exit(crashCode) } // nothing gets to clean up
+		if byPerson {
+			newDashboardRuns(t, d).applySlowly(crash)
+			return
+		}
+		d.startPlan(crash)
 	})
 }
 
@@ -548,14 +568,21 @@ func TestGoOnAfterStop(t *testing.T) {
 	})
 }
 
-func TestGoOnAfterCrash(t *testing.T) {
+// crash lets another process die in the middle of a run, and returns its folder.
+func crash(t *testing.T, environment ...string) string {
+	t.Helper()
 	folder := filepath.Join(t.TempDir(), "district")
 	command := exec.CommandContext(t.Context(), os.Args[0], "-test.timeout=3m", "-test.run=^TestCrashingService$")
-	command.Env = append(os.Environ(), crashFolder+"="+folder)
+	command.Env = append(append(os.Environ(), crashFolder+"="+folder), environment...)
 	text, err := command.CombinedOutput()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != crashCode {
 		t.Fatalf("the service did not crash: %v\n%s", err, text)
 	}
+	return folder
+}
+
+func TestGoOnAfterCrash(t *testing.T) {
+	folder := crash(t)
 	synctest.Test(t, func(t *testing.T) {
 		sleepUntil(2027, time.March, 1)
 		d := &scheduled{district: &district{t: t}, log: &syncBuffer{}}
@@ -566,7 +593,7 @@ func TestGoOnAfterCrash(t *testing.T) {
 		}
 		d.plan(0, "show", "1")
 		d.wantOutput("Plan 1: applying")
-		d.wantRest("")
+		d.wantRest("interrupted")
 	})
 }
 
