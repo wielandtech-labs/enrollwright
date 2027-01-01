@@ -269,6 +269,27 @@ func TestRunsInTheBrowser(t *testing.T) {
 	}
 }
 
+// The content policy has to allow the sheet's style. It can't be tested without a
+// browser, which would only drop the style.
+func TestSheetInTheBrowser(t *testing.T) {
+	b := newBrowser(t)
+	b.open("/sheets")
+	// This browser shows one tab only.
+	read[bool](b, `document.querySelector('form[target]').removeAttribute('target') === undefined`)
+	b.press(`form[action="/sheets/open"] button`, kb.Enter)
+	b.waitFor(`document.title === 'First passwords, school 100'`)
+	if got := read[string](b, `getComputedStyle(document.querySelector('.slip')).borderTopStyle + ' ' + getComputedStyle(document.querySelector('.slips')).display`); got != "dashed grid" {
+		t.Errorf("the sheet has lost its style: %s", got)
+	}
+	call(b, emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Media: "print"})
+	if got := read[string](b, `getComputedStyle(document.querySelector('.note')).display`); got != "none" {
+		t.Errorf("the note is printed: %s", got)
+	}
+	if len(b.problems) > 0 {
+		t.Errorf("the browser complains: %q", b.problems)
+	}
+}
+
 func TestAccessibility(t *testing.T) {
 	b := newBrowser(t)
 	axe, err := os.ReadFile("testdata/axe-core/axe.min.js")
@@ -313,6 +334,10 @@ func TestAccessibility(t *testing.T) {
 				check(fmt.Sprintf("%s during a run, %s, %d pixels", path, scheme, width))
 			}
 			b.office.going = 0
+			b.open("/sheets")
+			read[bool](b, `(() => { const f = document.querySelector('form[target]'); f.target = ''; f.submit(); return true })()`)
+			b.waitFor(`document.title === 'First passwords, school 100'`)
+			check(fmt.Sprintf("the sheet, %s, %d pixels", scheme, width))
 		}
 	}
 	call(b, network.ClearBrowserCookies, cdp.Empty{})

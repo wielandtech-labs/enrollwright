@@ -33,7 +33,10 @@ type deskWork struct {
 	log   *log.Logger
 }
 
-var _ web.HelpDesk = deskWork{}
+var (
+	_ web.HelpDesk = deskWork{}
+	_ web.Sheets   = deskWork{}
+)
 
 func (d deskWork) view(ctx context.Context, use func(*store.View) error) (err error) {
 	view, err := store.OpenReadOnly(ctx, d.files.database)

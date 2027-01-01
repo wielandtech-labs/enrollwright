@@ -187,7 +187,10 @@ func TestRolloverOnlyInTheBrowser(t *testing.T) {
 		if status, text := d.send("POST", "/plans/new", d.fill("/", "/plans/new", nil)); status != http.StatusConflict || !strings.Contains(text, "A rollover plan is approved or has started") {
 			t.Errorf("status %d:\n%s", status, text)
 		}
-		d.ends(d.press("/plans/3", "/plans/3/apply", nil), "Applied", "The rollover of 2027 is finished.", "enrollwright passwords export --school")
+		d.ends(d.press("/plans/3", "/plans/3/apply", nil), "Applied", "The rollover of 2027 is finished.", "enrollwright passwords export --school", `<a href="/sheets">`)
+		if status, text := d.send("POST", "/sheets/open", url.Values{"school": {"400"}}); status != http.StatusOK || !strings.Contains(text, `class="password"`) {
+			t.Errorf("no sheet after the rollover: status %d\n%s", status, text)
+		}
 		d.page("/rollover", "The rollover is finished.")
 		if now := s.row("000001"); now == first || !strings.Contains(now, "Grade 10") {
 			t.Errorf("the student was not moved: %s", now)

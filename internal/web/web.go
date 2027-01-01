@@ -43,6 +43,8 @@ type Options struct {
 	UseLink func(ctx context.Context, token string) (createdBy string, err error)
 	// HelpDesk does the work behind the password pages.
 	HelpDesk HelpDesk
+	// Sheets does the work behind the password sheets.
+	Sheets Sheets
 	// Office does the work behind the other pages.
 	Office Office
 
@@ -99,7 +101,7 @@ const (
 	accessOperator = access(config.RoleOperator)
 	accessAdmin    = access(config.RoleAdmin)
 	accessAnyRole  = access("any role")
-	accessReset    = access("reset") // may reset passwords, in at least one school
+	accessReset    = access("reset") // may reset and print passwords, in at least one school
 )
 
 // ranks orders the roles in which each one may do what those before it may. A
@@ -117,7 +119,7 @@ type visitor struct {
 	Name string
 	Role config.Role // the highest one
 	ID   string      // from the provider
-	// Desk is the schools where the person may reset passwords.
+	// Desk is the schools where the person may reset and print passwords.
 	Desk helpdesk.Scope
 }
 
@@ -182,6 +184,8 @@ func (s *Server) routes() []route {
 		{"POST", "/passwords", accessReset, s.search},
 		{"POST", "/passwords/confirm", accessReset, s.confirmPage},
 		{"POST", "/passwords/reset", accessReset, s.resetPassword},
+		{"GET", "/sheets", accessReset, s.sheetsPage},
+		{"POST", "/sheets/open", accessReset, s.openSheet},
 		// For someone who loads the address of a form's answer again.
 		{"GET", "/plans/{id}/approve", accessViewer, s.planPage},
 		{"GET", "/plans/{id}/reject", accessViewer, s.planPage},
@@ -194,6 +198,7 @@ func (s *Server) routes() []route {
 		{"GET", "/targets/switch", accessViewer, s.targetsPage},
 		{"GET", "/passwords/confirm", accessReset, s.searchPage},
 		{"GET", "/passwords/reset", accessReset, s.searchPage},
+		{"GET", "/sheets/open", accessReset, s.sheetsPage},
 		{"GET", "/sign-in", public, s.signInPage},
 		{"GET", "/auth/start", public, s.startSignIn},
 		{"GET", "/auth/callback", public, s.finishSignIn},

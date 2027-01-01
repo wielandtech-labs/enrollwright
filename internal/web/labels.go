@@ -87,7 +87,7 @@ func (v visitor) Menu() []menuItem {
 			{"/review", "Review items"}, {"/rollover", "Rollover"}, {"/audit", "Audit log"}, {"/targets", "Targets"}}
 	}
 	if v.may(accessReset) {
-		menu = append(menu, menuItem{"/passwords", "Reset a password"})
+		menu = append(menu, menuItem{"/passwords", "Reset a password"}, menuItem{"/sheets", "Password sheets"})
 	}
 	return menu
 }

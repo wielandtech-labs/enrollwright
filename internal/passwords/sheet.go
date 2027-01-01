@@ -24,7 +24,21 @@ var ErrUnknownSchool = errors.New("no student has this school code")
 //go:embed sheet.html
 var sheetText string
 
-var sheetPage = template.Must(template.New("sheet").Parse(sheetText))
+// Git can write the file with Windows line ends. A browser reads them as plain ones
+// before it compares SheetStyle's checksum.
+var sheetPage = template.Must(template.New("sheet").Parse(strings.ReplaceAll(sheetText, "\r\n", "\n")))
+
+// SheetStyle is the text of the page's style element, for a content policy that
+// allows only this one.
+var SheetStyle = func() string {
+	page, err := new(Sheet).HTML()
+	_, style, found := strings.Cut(string(page), "<style>")
+	style, _, closed := strings.Cut(style, "</style>")
+	if err != nil || !found || !closed {
+		panic("the password sheet has no style")
+	}
+	return style
+}()
 
 // homeroomField is the extra field that sorts the slips, if the district maps it.
 const homeroomField = "homeroom"
@@ -35,6 +49,9 @@ type Sheet struct {
 	Groups []Group
 	// Expires is when the first of the passwords is erased.
 	Expires time.Time
+
+	// InBrowser means that a person sees the page on the dashboard, and not as a file.
+	InBrowser bool
 
 	// These students are left out. They are given by student number.
 	Unclear    []string // it isn't known if an account has the password
@@ -62,6 +79,26 @@ type SlipAccount struct {
 	Works           []string
 }
 
+// LeftOut is why some students are not on the sheet.
+type LeftOut struct {
+	Numbers []string
+	Why     string
+}
+
+// LeftOut returns the students who are left out, by reason.
+func (s *Sheet) LeftOut() []LeftOut {
+	var list []LeftOut
+	for _, l := range []LeftOut{
+		{s.Unclear, "the result of the change is not known. Go on with the plan to finish it"},
+		{s.Unreadable, "the data key was lost or changed, so it can't be read. Reset the password"},
+	} {
+		if len(l.Numbers) > 0 {
+			list = append(list, l)
+		}
+	}
+	return list
+}
+
 // Count returns the number of students on the sheet.
 func (s *Sheet) Count() int {
 	n := 0
@@ -74,33 +111,18 @@ func (s *Sheet) Count() int {
 // ReadSheet collects the passwords that were given to the accounts of a school's
 // active students, and have not expired.
 func ReadSheet(ctx context.Context, db *store.View, keys *secrets.Store, school string, now time.Time) (*Sheet, error) {
-	saved, err := db.Students(ctx)
+	students, handOuts, err := given(ctx, db, now)
 	if err != nil {
 		return nil, err
 	}
-	students, known := map[string]core.Student{}, false
-	for _, s := range saved {
-		if s.School != school {
-			continue
-		}
-		known = true
-		if s.Status == core.StatusActive {
-			students[s.StudentNumber] = s.Student
-		}
-	}
-	if !known {
+	if !slices.ContainsFunc(students, func(s store.SavedStudent) bool { return s.School == school }) {
 		return nil, ErrUnknownSchool
-	}
-	handOuts, err := db.HandOuts(ctx, now)
-	if err != nil {
-		return nil, err
 	}
 
 	sheet := &Sheet{School: school}
 	var slips []Slip
 	for _, h := range handOuts {
-		student, found := students[h.StudentNumber]
-		if !found {
+		if h.student.School != school {
 			continue
 		}
 		if len(h.Uses) == 0 {
@@ -119,11 +141,43 @@ func ReadSheet(ctx context.Context, db *store.View, keys *secrets.Store, school 
 			sheet.Expires = h.ExpiresAt
 		}
 		slips = append(slips, Slip{
-			Name: fullName(student), Grade: student.Grade.String(), Password: password, Accounts: slipAccounts(h.Uses), student: student,
+			Name: fullName(h.student), Grade: h.student.Grade.String(), Password: password, Accounts: slipAccounts(h.Uses), student: h.student,
 		})
 	}
 	sheet.Groups = grouped(slips)
 	return sheet, nil
+}
+
+// handOut is a password with the active student whom it is for.
+type handOut struct {
+	store.HandOut
+	student core.Student
+}
+
+// given returns every student, and the passwords that active ones got and that have
+// not expired.
+func given(ctx context.Context, db *store.View, now time.Time) ([]store.SavedStudent, []handOut, error) {
+	students, err := db.Students(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	active := map[string]core.Student{}
+	for _, s := range students {
+		if s.Status == core.StatusActive {
+			active[s.StudentNumber] = s.Student
+		}
+	}
+	saved, err := db.HandOuts(ctx, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	var list []handOut
+	for _, h := range saved {
+		if student, found := active[h.StudentNumber]; found {
+			list = append(list, handOut{h, student})
+		}
+	}
+	return students, list, nil
 }
 
 // HTML returns the sheet as one file that needs nothing else. It shows the

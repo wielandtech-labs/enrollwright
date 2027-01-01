@@ -156,7 +156,7 @@ func applyIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings
 		return nil, nil, err
 	}
 	if p.RolloverYear != 0 && p.State == planstore.StateApplied {
-		schools, err := passwordSchools(ctx, &db.View, plans, p)
+		schools, err := passwordSchools(ctx, &db.View, &plans.Reader, p)
 		return &apply.Report{Plan: p, Earlier: len(p.Steps)}, schools, err
 	}
 	create, approve := "plan create", "plan approve"
@@ -203,14 +203,14 @@ func applyIn(ctx context.Context, db *store.Store, keys *secrets.Store, settings
 	if report != nil && opts.rollover {
 		// Even after Ctrl+C: some students have new passwords.
 		var schoolsErr error
-		schools, schoolsErr = passwordSchools(context.WithoutCancel(ctx), &db.View, plans, report.Plan)
+		schools, schoolsErr = passwordSchools(context.WithoutCancel(ctx), &db.View, &plans.Reader, report.Plan)
 		err = errors.Join(err, schoolsErr)
 	}
 	return report, schools, err
 }
 
 // passwordSchools returns the schools of the students who got a password from a plan.
-func passwordSchools(ctx context.Context, view *store.View, plans *planstore.Store, p *planstore.FullPlan) ([]string, error) {
+func passwordSchools(ctx context.Context, view *store.View, plans *planstore.Reader, p *planstore.FullPlan) ([]string, error) {
 	made, err := plans.Progress(ctx, p)
 	if err != nil {
 		return nil, err

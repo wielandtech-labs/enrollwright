@@ -59,6 +59,9 @@ type RunData struct {
 	Made, Total int             // changes of its plan
 	PlanState   planstore.State // empty while it is going, or without a plan
 	Skips       []SkipRow
+	// NewPasswords means that the run changed accounts and its plan gave students new
+	// passwords.
+	NewPasswords bool
 }
 
 // SkipRow is an account or OU that the run did not do everything for.

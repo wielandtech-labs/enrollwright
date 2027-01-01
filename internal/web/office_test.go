@@ -27,15 +27,16 @@ const script = `<script>alert('x')</script>`
 
 // fakeOffice has something on every page, and remembers what it was asked to do.
 type fakeOffice struct {
-	err     error // of everything that changes something
-	readErr error
-	state   planstore.State // of plan 7; the zero value means that it needs approval
-	changes int             // of plan 7, besides the two that turn accounts off
-	asked   []string
-	audits  []AuditForm
-	on      bool
-	ended   bool
-	going   int64 // the run that is going, or zero
+	err          error // of everything that changes something
+	readErr      error
+	state        planstore.State // of plan 7; the zero value means that it needs approval
+	changes      int             // of plan 7, besides the two that turn accounts off
+	asked        []string
+	audits       []AuditForm
+	on           bool
+	ended        bool
+	going        int64 // the run that is going, or zero
+	newPasswords bool  // from run 3
 }
 
 var (
@@ -174,7 +175,7 @@ func (o *fakeOffice) Run(_ context.Context, id int64) (*RunData, error) {
 	case id != 3:
 		return nil, ErrNoRun
 	}
-	data := &RunData{RunRow: o.run(), Now: o.now(), Made: 1, Total: 2}
+	data := &RunData{RunRow: o.run(), Now: o.now(), Made: 1, Total: 2, NewPasswords: o.newPasswords}
 	if !data.Going {
 		data.PlanState = planstore.StatePartial
 		data.Skips = []SkipRow{{testStudent, store.RunSkip{StudentNumber: testStudent.Number, Target: "google", Kind: "disable", Reason: "the directory reported an error" + script, Changes: 3}}}
@@ -223,7 +224,7 @@ func newOfficeSite(t *testing.T, role config.Role) *site {
 	return b
 }
 
-var officePages = []string{"/", "/plans", "/plans/7", "/plans/7/review", "/pending", "/holds", "/holds/end?student=000123", "/review", "/rollover", "/audit", "/targets", "/runs", "/runs/3", "/runs/3/now"}
+var officePages = []string{"/", "/plans", "/plans/7", "/plans/7/review", "/pending", "/holds", "/holds/end?student=000123", "/review", "/rollover", "/audit", "/targets", "/runs", "/runs/3", "/runs/3/now", "/sheets"}
 
 func TestTextIsEscaped(t *testing.T) {
 	b := newOfficeSite(t, config.RoleAdmin)
@@ -267,11 +268,11 @@ func TestPagesOfficeForEachRole(t *testing.T) {
 		config.RoleViewer:   {},
 		config.RoleOperator: {"/": "/plans/new", "/rollover": "/rollover/preview /rollover/finish", "/runs/3": "/plans/7/apply", "/runs/3/now": "/plans/7/apply", "/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end"},
 		config.RoleAdmin: {"/": "/plans/new", "/rollover": "/rollover/preview /rollover/finish", "/runs/3": "/plans/7/apply", "/runs/3/now": "/plans/7/apply", "/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end",
-			"/targets": "/targets/switch /targets/switch"},
+			"/targets": "/targets/switch /targets/switch", "/sheets": "/sheets/open /sheets/open"},
 	} {
 		b := newOfficeSite(t, role)
 		for _, path := range officePages {
-			if path == "/holds/end?student=000123" && role == config.RoleViewer {
+			if path == "/holds/end?student=000123" && role == config.RoleViewer || path == "/sheets" && role != config.RoleAdmin {
 				b.wantStatus(b.get(path), http.StatusForbidden)
 				continue
 			}
@@ -290,7 +291,7 @@ func TestPagesOfficeForEachRole(t *testing.T) {
 	}
 	b := newOfficeSite(t, config.RoleAdmin)
 	b.roles, b.helpDesk = nil, []config.HelpDesk{{Member: "tech@example.org", Schools: []string{"100"}}}
-	if text := body(t, b.get("/passwords")); strings.Contains(text, `href="/plans"`) || !strings.Contains(text, `href="/passwords"`) {
+	if text := body(t, b.get("/passwords")); strings.Contains(text, `href="/plans"`) || !strings.Contains(text, `href="/passwords"`) || !strings.Contains(text, `href="/sheets"`) {
 		t.Errorf("the menu for the help desk:\n%s", text)
 	}
 }
@@ -438,6 +439,9 @@ func TestOfficeCantRead(t *testing.T) {
 	b := newOfficeSite(t, config.RoleAdmin)
 	b.office.readErr = errors.New("the settings are broken")
 	for _, path := range officePages {
+		if path == "/sheets" { // not for the home page, which only adds a note
+			b.sheets.readErr = b.office.readErr
+		}
 		res := b.get(path)
 		if res.Header.Get("HX-Refresh") != "true" {
 			t.Errorf("%s: htmx would show nothing", path)

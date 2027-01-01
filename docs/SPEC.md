@@ -904,7 +904,17 @@ A first password is made when a plan is applied, just before the student's first
 - The file is never replaced, and on Linux only its owner can read it. Anyone who has it can sign in as those students, so print it and delete it.
 - The audit log gets one event before the file is written and one with the result, with the person, the school code and the number of students.
 
-The exit code is 0 if the page was written, 2 if the settings or arguments were rejected or no student has the school code, and 1 if there is nothing to print or something else failed.
+**On the dashboard,** the page “Password sheets” at `/sheets` opens the same sheet, in a new tab. The people who may [reset passwords](#help-desk-page) can use it: admins for every school, and the `helpdesk` role for its own schools.
+
+- The page lists the schools with something to print, with the number of students and when the first password is erased. Students with an unknown result are listed by number.
+- **Recorded first:** if the first audit event can’t be saved, no password is shown. The second event says whether the sheet was sent to the browser. It can’t tell if it was printed. Opening or refreshing a sheet again makes two more events.
+- **Admins are told:** their home page lists who opened sheets in the last 24 hours, also with the command. There is no limit, because one person may have to print every school in a day.
+- **Another school** gets the same answer as one that doesn’t exist, and asking for it is recorded.
+- **During a run** it waits up to 30 seconds for the database and then opens nothing, because the sheet could miss students.
+- **Not stored:** the browser is told not to keep the page, and nothing is written on the server. Someone can still save the page, so the sheet tells them not to. The sheet’s style is the only one written in a page that the browser may use, by its checksum.
+- **No new sign-in** is asked for. Google [doesn’t support that](https://developers.google.com/identity/siwg/security-bundle), and the usual [checks of a session](#dashboard-sign-in) apply.
+
+The exit code of the command is 0 if the page was written, 2 if the settings or arguments were rejected or no student has the school code, and 1 if there is nothing to print or something else failed.
 
 ### Password resets
 
@@ -944,7 +954,7 @@ The exit code is 0 if every account has the password, 12 if some don’t or may 
 
 ### Help desk page
 
-The [dashboard](#dashboard-sign-in) has a page for the same reset, at `/passwords`. The `helpdesk` role can use it for the students of its own schools and can do nothing else. Admins can use it for every school. Viewers and operators can’t, unless they are also listed under `helpdesk`.
+The [dashboard](#dashboard-sign-in) has a page for the same reset, at `/passwords`. The `helpdesk` role can use it for the students of its own schools, can print their [password sheets](#first-passwords), and can do nothing else. Admins can use it for every school. Viewers and operators can’t, unless they are also listed under `helpdesk`.
 
 1. **Search** by a whole student number, a whole username, or the beginnings of names in any order. Accents and uppercase don’t matter. At most 25 students are shown.
 2. **Confirm** the name, student number, grade and school. A student who isn’t active in the latest import can’t be reset.
@@ -1130,7 +1140,7 @@ dashboard:
 **Who gets in**
 
 - The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
-- A viewer can read, an operator can also approve plans, [start and stop runs](#starting-runs-on-the-dashboard) and add or end holds, and an admin can also turn targets on or off and [reset passwords](#help-desk-page). The settings file can't be edited in the dashboard. Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
+- A viewer can read, an operator can also approve plans, [start and stop runs](#starting-runs-on-the-dashboard) and add or end holds, and an admin can also turn targets on or off, [reset passwords](#help-desk-page) and [print password sheets](#first-passwords). The settings file can't be edited in the dashboard. Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets and password sheets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
 - Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
 - Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard, except someone who already used an emergency link.
 - Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.
@@ -1140,7 +1150,7 @@ dashboard:
 
 - If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused.
 - Cookies are sent only over HTTPS, and scripts can't read them. Safari doesn't keep them on `http://localhost`.
-- Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site. The only script is a copy of [htmx](https://htmx.org), and the browser runs no script that is written in a page. htmx is set to keep no pages in the browser, because they have student names in them.
+- Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site. Apart from the [password sheet](#first-passwords), no page has a style written in it. The only script is a copy of [htmx](https://htmx.org), and the browser runs no script that is written in a page. htmx is set to keep no pages in the browser, because they have student names in them.
 - Every route names the role it needs. The program does not start if one doesn't.
 
 **Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved. The command needs a settings file without mistakes.
@@ -1166,8 +1176,9 @@ dashboard:
 | Rollover | The [status](#year-rollover), the newest rollover plan and the students who [did not simply move up](#exceptions) | Operators preview and finish the rollover |
 | Audit log | The [events](#audit-log), newest first, by student number and day | |
 | Targets | Which targets are on, and who turned them on | Admins |
+| Password sheets | The schools with [first passwords](#first-passwords) to print | Admins and the help desk role open sheets |
 
-- **Who sees what:** viewers, operators and admins see every page, with the names, usernames and email addresses of students. The help desk role sees only [its own page](#help-desk-page).
+- **Who sees what:** apart from the password sheets, viewers, operators and admins see every page, with the names, usernames and email addresses of students. The help desk role sees only the pages to [reset a password](#help-desk-page) and to [print password sheets](#first-passwords).
 - **Approving** needs a reason. If the plan turns accounts off, the person also types how many. It is the number of accounts, so a student with accounts in two directories counts as two. With a wrong number, nothing is approved. A reason to reject is optional.
 - **A plan that has changed:** all rules for [saved plans](#saved-plans) are checked again when the form is sent. If the plan expired while the page was open, the page says why and how to make a new one.
 - **During a run** any other form waits up to 30 seconds for the database. Then it changes nothing and says that a run is in progress.
@@ -1179,7 +1190,7 @@ dashboard:
 
 ### Starting runs on the dashboard
 
-An operator can do everything from a new export to a finished rollover in the browser. Accepting a rejected export, linking existing accounts, allowing a new account in place of a deleted one and [printing password sheets](https://github.com/wielandtech-labs/enrollwright/issues/108) still need the command line.
+An operator can do everything from a new export to a finished rollover in the browser. Accepting a rejected export, linking existing accounts and allowing a new account in place of a deleted one still need the command line. New passwords are printed on the page [Password sheets](#first-passwords), by admins and the help desk role.
 
 | Button | Page | Same as |
 | --- | --- | --- |

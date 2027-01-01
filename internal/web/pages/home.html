@@ -8,6 +8,14 @@ The <a href="/audit">audit log</a> has each one.</p>
 {{ range .Limits }}<li>{{ .Person }}, {{ .At.Format "January 2 at 15:04 MST" }}</li>
 {{ end }}</ul>
 </section>{{ end }}
+{{ if .Sheets.List }}<section class="warning" aria-labelledby="sheets">
+<h2 id="sheets">Opened password sheets</h2>
+<p>These people opened sheets with first passwords in the last 24 hours. Check that they did this themselves.</p>
+<ul>
+{{ range .Sheets.List }}<li>{{ .Person }}, {{ .At.Format "January 2 at 15:04 MST" }}: {{ .What }}</li>
+{{ end }}</ul>
+{{ if .Sheets.More }}<p>There were {{ .Sheets.More }} more before these. The <a href="/audit">audit log</a> has all of them.</p>{{ end }}
+</section>{{ end }}
 {{ with .Data }}
 {{ if .Warnings }}<section class="warning" aria-labelledby="warnings">
 <h2 id="warnings">Needs a look</h2>

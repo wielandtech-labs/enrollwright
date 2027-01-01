@@ -656,6 +656,13 @@ func (o officeWork) Run(ctx context.Context, id int64) (data *web.RunData, err e
 			return err
 		}
 		data.PlanState = p.State
+		if r.Job != store.JobPlan && r.Job != store.JobRolloverPlan {
+			schools, err := passwordSchools(ctx, in.view, in.plans, p)
+			if err != nil {
+				return err
+			}
+			data.NewPasswords = len(schools) > 0
+		}
 		skips, err := in.view.RunSkips(ctx, id)
 		if err != nil || len(skips) == 0 {
 			return err
