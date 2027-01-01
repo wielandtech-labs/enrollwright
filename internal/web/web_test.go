@@ -703,7 +703,7 @@ func TestEveryRouteChecksARole(t *testing.T) {
 		}
 	}
 	want := []string{"GET /sign-in", "GET /auth/start", "GET /auth/callback", "POST /sign-out",
-		"GET /local-login", "POST /local-login", "GET /static/style.css", "GET /static/htmx.min.js", "/"}
+		"GET /local-login", "POST /local-login", "GET /healthz", "GET /static/style.css", "GET /static/htmx.min.js", "/"}
 	if !slices.Equal(open, want) {
 		t.Errorf("these pages need no sign-in: %q\nwant %q", open, want)
 	}
@@ -772,6 +772,37 @@ func TestRequestsFromOtherSites(t *testing.T) {
 		"evil.example": 421, "enrollwright.example.org:80": 421, "enrollwright.example.org.": 421, "": 421,
 	} {
 		b.wantStatus(b.send("GET", "/sign-in", nil, func(r *http.Request) { r.Host = host }), status)
+	}
+}
+
+// A monitoring tool asks without signing in, by any name or address of the server.
+func TestHealth(t *testing.T) {
+	b := newSite(t, config.SignInGoogle)
+	healthy := true
+	b.Healthy = func() bool { return healthy }
+	for _, tt := range []struct {
+		healthy bool
+		status  int
+		body    string
+	}{{true, 200, `{"status":"ok"}`}, {false, 503, `{"status":"failing"}`}} {
+		healthy = tt.healthy
+		for _, host := range []string{"enrollwright.example.org", "10.0.0.5:8443", ""} {
+			for _, method := range []string{"GET", "HEAD"} {
+				res := b.send(method, "/healthz", nil, func(r *http.Request) { r.Host = host })
+				b.wantStatus(res, tt.status)
+				if got := strings.TrimSpace(body(t, res)); got != tt.body {
+					t.Errorf("got %q, want only %q", got, tt.body)
+				}
+				if res.Header.Get("Cache-Control") != "no-store" || len(res.Cookies()) != 0 {
+					t.Errorf("the headers are %v", res.Header)
+				}
+			}
+		}
+	}
+	b.wantStatus(b.send("POST", "/healthz", nil), http.StatusNotFound)
+	b.wantStatus(b.send("GET", "/healthz/../plans", nil, func(r *http.Request) { r.Host = "evil.example" }), http.StatusMisdirectedRequest)
+	if len(b.events) != 0 {
+		t.Errorf("recorded %v", b.events)
 	}
 }
 

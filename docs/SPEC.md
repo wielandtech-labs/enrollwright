@@ -168,7 +168,7 @@ A plan can no longer be approved, started or resumed when:
 
 - **It is 24 hours old**, counted from when it was made. Approval doesn’t extend that. A run that is already going may finish.
 - **A newer import was saved**, even by a preview. An export that is the same as the last one doesn’t count.
-- **The settings changed.** Comments, layout and the `dashboard` section don’t count.
+- **The settings changed.** Comments, layout and the `dashboard` and `alerts` sections don’t count.
 - **A newer plan was made.** If it would have the same changes and limits as a plan that hasn’t started, that one is kept instead, with its approval.
 
 This holds for a plan that was cut off too. A new plan compares with the directory as it is, so it has only what is left to do. It may need approval again.
@@ -233,7 +233,7 @@ A run imports the export and makes a plan, with the same code and limits as `imp
 - **Clock changes:** each time in the list runs once on each day of the district’s calendar. When clocks go forward over a time, its run starts right after the change. When they go back, the second pass through the same hour starts nothing.
 - **After downtime,** one run makes up for all that were missed. The first start ever makes up for nothing, and neither does a time that had passed already when it was added to the settings.
 - **New exports:** the service looks at the export folder each minute, and starts once the files have stopped changing. It doesn’t try the same files twice by itself, unless it is restarted. The next fixed time does try them again.
-- **Failed runs** are not repeated until the next time or the next export.
+- **Failed runs** are not repeated until the next time or the next export. [Alerts](#alerts) tell people about them.
 - **Settings** are read again before each run. If they have a mistake, runs fail with a message until it is corrected. Only changes to the `dashboard` section other than its roles need a restart. Changing the schedule doesn’t make saved plans unusable.
 - **Stopping** lets the current change finish, for up to five minutes. The plan stays `applying` or `partial`, so it can go on.
 - **After a stop or a crash during a run,** the service goes on with the plan that it was applying when it starts again. It does so only if `auto_apply` is still on, the plan is still usable and it never needed approval. Any other plan waits for a person, and so does a run that a person started or stopped.
@@ -250,6 +250,94 @@ The service writes its messages to the Windows event log, or to the journal on L
 - **`remove`** deletes no data.
 
 On Linux, `packaging/systemd/enrollwright.service` does the same with a user of its own.
+
+### Alerts
+
+With an `alerts` section, the [background service](#background-service) tells people about problems by email, with a signed webhook, or both.
+
+```yaml
+alerts:
+  email:
+    server: smtp-relay.gmail.com:587
+    from: enrollwright@example.org
+    to: [it@example.org]
+  webhook: https://example.org/hooks/enrollwright
+  no_export_hours: 36
+  export_days: [mon, tue, wed, thu, fri]
+  expires:
+    dashboard-client-secret: 2028-06-30
+```
+
+| Key in `alerts` | If left out | Allowed |
+| --- | --- | --- |
+| `email`, `webhook` | One of them is required | |
+| `email.server` | Required for email | A mail server, with a port if it isn’t 587. Port 465 starts with TLS. On every other port the server must offer STARTTLS |
+| `email.from` | Required for email | One email address |
+| `email.to` | Required for email | One or more email addresses |
+| `email.username` | No sign-in | The user name for the mail server. Its password is stored as `smtp-password`. There is no OAuth |
+| `webhook` | No webhook | An address that starts with `https://`. The key to sign with is stored as `alert-webhook-secret` |
+| `no_export_hours` | `36` | 1 to 336 |
+| `export_days` | Every day | A list of `sun`, `mon`, `tue`, `wed`, `thu`, `fri` and `sat`. Hours on other days don’t count toward `no_export_hours` |
+| `expires` | None | The last day of a credential whose date Enrollwright can’t read: `active-directory-password`, `alert-webhook-secret`, `dashboard-client-secret`, `google-service-account` or `smtp-password`, with a date such as `2028-06-30` |
+
+| Problem | When it is over | Repeated |
+| --- | --- | --- |
+| `run_failed`: the newest run that shows whether runs work failed | A run doesn’t fail | Daily |
+| `run_partial`: that run did not make all of its changes | A run does | Daily |
+| `run_blocked`: for an hour, no run could start, or the settings have a mistake | Runs can start | Daily |
+| `export_rejected`: the last export was refused | An export is imported | Daily |
+| `no_export`: nothing arrived for `no_export_hours` | An export arrives | Daily |
+| `plan_needs_approval`: a plan waits for a person, or expired without one | Someone decides, or there is a newer plan or run that needs no approval | Daily |
+| `rollover_ready`: the [rollover](#year-rollover) can be approved | It is approved or the window closes | Weekly, and daily in its last 7 days |
+| `rollover_missed`: the window closed without approval | The rollover is done or ended | Daily |
+| `credential_expires`: a credential expires within 30 days, or has expired | There is a new one | Weekly, and daily from 7 days before |
+| `password_reset_limit`: someone reached the [limit on resets](#help-desk-page) | Not reported | Never |
+
+- **No student data:** a message has kinds of problem, counts, dates, plan numbers and links to the dashboard. It never has a name, a username, a student number, a password or the text of an error.
+- **At most one alert a day for each problem.** Problems found together share a message. When a problem is over, one message says so. If it comes back within a day, the next alert waits until a day after the last one. What was sent is saved, so a restart repeats nothing.
+- **New exports:** an export counts when its files arrive, even if it is rejected or the same as before.
+- **Runs come first.** Alerts are sent beside the runs, so a slow or broken mail server can’t hold one up. An alert that can’t be sent is tried again after 5 minutes, then less often, down to once an hour. Until one arrives, the home page and the messages of the service say so. If it is not clear whether an alert arrived, it is not sent again, because two are worse than a day’s wait.
+- **Commands** that someone runs by hand raise no alert about themselves, because that person sees the result. A plan that they leave for approval does.
+- **During a rollover,** runs that wait for an approved rollover raise no alert.
+- **Expiry dates** of the Entra certificate and the dashboard’s certificate are read from them. The alert also comes while the dashboard still uses an old certificate and needs a restart.
+- **The `alerts` section** is read each minute, so changing it needs no restart. It doesn’t make saved plans unusable.
+- **If the service itself is down,** it can’t send anything. Let a monitoring tool ask for [`/healthz`](#health-checks).
+
+The webhook gets a `POST` with JSON, signed as [Standard Webhooks](https://www.standardwebhooks.com) describes: the headers `webhook-id`, `webhook-timestamp` and `webhook-signature`, with a key of 24 to 64 random bytes in base64. Any answer from 200 to 299 counts as delivered. Redirects are not followed. If the same alert is tried again, it has the same `webhook-id`.
+
+```json
+{
+  "type": "enrollwright.alert",
+  "timestamp": "2027-03-02T10:30:30Z",
+  "data": {
+    "title": "A plan needs approval",
+    "items": [
+      {
+        "kind": "plan_needs_approval",
+        "status": "new",
+        "title": "A plan needs approval",
+        "text": "Plan 7 has 1234 changes and waits until a person approves or rejects it. None of them are made before that.",
+        "to_do": "Look at it on the dashboard.",
+        "link": "https://enrollwright.example.org/plans/7"
+      }
+    ]
+  }
+}
+```
+
+`status` is `new`, `ongoing` or `solved`. An item for `credential_expires` also has `credential`, such as `smtp-password`.
+
+### Health checks
+
+**`/healthz`** on the dashboard is for monitoring tools. It needs no sign-in and answers under any host name. It gives status 200 and `{"status":"ok"}`, or 503 and `{"status":"failing"}` if the service stopped looking for work for 5 minutes, or can’t read its settings or database. It says nothing else, and a failed run doesn’t change it, because alerts are for that. Without a `dashboard` section there is no such page.
+
+**`enrollwright doctor --config PATH [--db PATH] [--secrets PATH]`** checks the settings, credentials and their dates, folders, database, audit key, directories and mail server. It says how to fix each problem, and changes no account, setting or file. Warnings are things to look at that don’t stop a run, such as a target that is off. `--send-test` also sends a message by email and to the webhook. Run it as the user that the service runs as, because rights differ between users.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No problems. There can still be warnings |
+| 2 | The settings or arguments were rejected |
+| 1 | Any other problem |
 
 ## SIS import
 
@@ -425,6 +513,7 @@ limits:
 | `schedule.on_new_export` | `false` | `true` or `false`. A `schedule` section needs this or at least one time |
 | `schedule.auto_apply` | `false` | `true` or `false` |
 | `dashboard` | No dashboard | See [Dashboard sign-in](#dashboard-sign-in) |
+| `alerts` | No alerts | See [Alerts](#alerts) |
 
 Unknown and repeated keys are errors, and so are credentials. Credentials are stored with `enrollwright secrets set NAME`.
 
@@ -746,7 +835,7 @@ Rollover is its own run that a person approves, not a side effect of the nightly
 3. **SIS rolls over.** Enrollwright notices when most students’ grades have gone up by one and reports that the SIS is ready.
 4. **Preview.** A [rollover plan](#running-the-rollover) shows the changes by school and grade, plus [exceptions](#exceptions): retained students, skipped grades, changes of school and graduates.
 5. **Approve and apply.** New OUs are created first, then students move, then any password resets run. After that, nightly runs handle grade changes normally again.
-6. **Window closes.** If nobody approved a rollover, Enrollwright alerts the district instead of running it. Grade changes go on waiting until a person runs the rollover late. Otherwise the first nightly run in September would move everyone.
+6. **Window closes.** If nobody approved a rollover, Enrollwright [alerts](#alerts) the district instead of running it. Grade changes go on waiting until a person runs the rollover late. Otherwise the first nightly run in September would move everyone.
 
 `enrollwright rollover status --config PATH [--db PATH]` explains the state, and how many students moved up. It only reads the database and shows no student. The exit code is 11 if a person has to act, because the state is `ready`, `approved`, `applying` or `missed`. Otherwise it is 0, or as for the other commands if something is wrong.
 
@@ -963,7 +1052,7 @@ The [dashboard](#dashboard-sign-in) has a page for the same reset, at `/password
 - **Other schools:** a student of another school gets the same answer as one who doesn’t exist, and asking for one is recorded. The school is checked again just before the reset, with the settings and the import as they are then.
 - **Shown once:** each confirm page allows one reset, within 15 minutes. Browsers send a form again when its answer is refreshed, and that neither shows the password nor resets it again. If the browser never got the answer, sending the form again in the same session shows it. The password is kept in memory only, for at most 5 minutes after the reset.
 - **Limit:** one person may reset `dashboard.resets_per_hour` passwords in any hour, admins too. A refused reset counts, but not one that only found the database busy. The count comes from the audit log, so a restart doesn’t clear it.
-- **Alert:** when someone reaches the limit, the audit log gets a `password_reset_limit` event, at most one an hour for each person, and the home page shows it to admins for 24 hours.
+- **Alert:** when someone reaches the limit, the audit log gets a `password_reset_limit` event, at most one an hour for each person, and the home page shows it to admins for 24 hours. An [alert](#alerts) is sent too, without the person’s name.
 - **During a run** a reset waits up to 30 seconds for the database. Then it says that a run is in progress, and nothing is changed.
 - **Slow directories:** a reset may take up to 10 minutes, because it lists a whole directory if the student [seems to have no account there](#password-resets). A proxy in front of the dashboard may give up earlier.
 - **Audit log:** a `password_reset` event has the staff member’s sign-in name, their ID at Microsoft or Google, and the student number. If the reset is refused, a second one has the reason. Each write to a directory has its usual two events.
@@ -1047,6 +1136,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
 - **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
+- **Alerts:** `smtp-password` is the password for the mail server, and `alert-webhook-secret` is the key that signs webhooks.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
 
@@ -1148,10 +1238,10 @@ dashboard:
 
 **Protections**
 
-- If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused.
+- If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused, except for [`/healthz`](#health-checks).
 - Cookies are sent only over HTTPS, and scripts can't read them. Safari doesn't keep them on `http://localhost`.
 - Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site. Apart from the [password sheet](#first-passwords), no page has a style written in it. The only script is a copy of [htmx](https://htmx.org), and the browser runs no script that is written in a page. htmx is set to keep no pages in the browser, because they have student names in them.
-- Every route names the role it needs. The program does not start if one doesn't.
+- Every route names the role it needs, or that it is public: only signing in, the style and script, and `/healthz` are. The program does not start if one doesn't.
 
 **Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved. The command needs a settings file without mistakes.
 
@@ -1167,7 +1257,7 @@ dashboard:
 
 | Page | What it shows | Who can change something |
 | --- | --- | --- |
-| Home | The last import, the last run, the plans that wait for approval or can be applied, and warnings | Operators import the export and make a plan |
+| Home | The last import, the last run, the plans that wait for approval or can be applied, and warnings, such as alerts that don’t arrive | Operators import the export and make a plan |
 | Plans | Every plan, newest first. A plan has the limits it is over at the top, then a summary, then its changes, with filters for school, change and target | Operators approve, reject or apply |
 | Runs | Every run of the service, newest first: who or what started it, its progress, its result, and the changes it did not make | Operators stop a run or go on with its plan |
 | Pending disables | The students whose accounts will be turned off later, from the last preview or run | |
@@ -1236,7 +1326,7 @@ Microsoft also offers an [API for provisioning from outside systems](https://lea
 - `--db PATH` names the database. The default is `enrollwright.db` in the current folder. It must be on a local disk.
 - `enrollwright import` refuses a database that does not exist, because a mistyped path would look like a district with no students. Add `--create-db` for the first import.
 - A command that writes to the database locks it until the command finishes. A second one stops with an “already running” error. The background service takes the lock for each run, not for as long as it is up, so that people can still approve plans from the command line.
-- Reading and backing up need no lock. Neither does signing in to the dashboard, which writes only audit events and emergency links, so people can sign in during a long run. A run lets a waiting sign-in write first, but waits no longer than a second for it before each of its own writes.
+- Reading and backing up need no lock. Neither do signing in to the dashboard and sending alerts, which write only audit events, emergency links and what was sent, so people can sign in during a long run. A run lets a waiting sign-in write first, but waits no longer than a second for it before each of its own writes.
 - `enrollwright db backup PATH` makes a consistent copy while Enrollwright is running. It never overwrites a file.
 - Backups leave out [first passwords](#first-passwords) and those of unfinished [resets](#password-resets), which must not outlive their 14 days. After a restore, reset any password that was not handed out yet, and those that `passwords status` lists.
 - To restore, stop Enrollwright, move `enrollwright.db` and any `enrollwright.db-wal` and `enrollwright.db-shm` away, and put the backup in place under the name `enrollwright.db`.

@@ -56,6 +56,9 @@ internal/apply/          carry out plans
 internal/rehearse/       compare a plan with what staff did by hand
 internal/adopt/          link accounts that exist already
 internal/audit/          append-only log
+internal/alert/          which problems to tell people about, and the messages; no students in them
+internal/alert/mail/     send alerts over SMTP
+internal/alert/webhook/  send alerts as signed webhooks
 internal/passwords/      first passwords, their word lists and the printed sheet
 internal/reset/          one student's new password in every target, and its retry
 internal/helpdesk/       find students and reset passwords, by school
@@ -67,7 +70,7 @@ internal/devdata/        made-up students, exports and school years
 packaging/               systemd unit
 ```
 
-`rules`, `lifecycle`, `plan`, `guard` and `schedule` are pure: no network, no database, no clock. Pass the time in.
+`rules`, `lifecycle`, `plan`, `guard`, `schedule` and `alert` itself are pure: no network, no database, no clock. Pass the time in.
 
 ## Core types
 

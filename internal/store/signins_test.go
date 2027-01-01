@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -169,5 +170,59 @@ func TestRunGoesOnWithoutATurn(t *testing.T) {
 	}
 	if took := write(); took >= maxYield {
 		t.Errorf("the write took %s with no sign-in waiting", took)
+	}
+}
+
+// Alerts are saved while a run has the database.
+func TestAlertsSent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	run, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Close() }()
+	s, err := OpenSignIns(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	view, err := OpenReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = view.Close() }()
+
+	at := time.Date(2027, 7, 1, 4, 0, 0, 0, time.UTC)
+	email := []AlertSent{{"expires", "a", at, true}, {"expires", "b", at, false}}
+	webhook := []AlertSent{{"run_failed", "", at, true}}
+	for channel, sent := range map[string][]AlertSent{"email": {{"run_failed", "", at, true}}, "webhook": webhook} {
+		if err := s.SaveAlertsSent(t.Context(), channel, sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveAlertsSent(t.Context(), "email", email); err != nil {
+		t.Fatal(err)
+	}
+	got, err := view.AlertsSent(t.Context())
+	if err != nil || len(got) != 2 || !slices.Equal(got["email"], email) || !slices.Equal(got["webhook"], webhook) {
+		t.Errorf("got %v, %v", got, err)
+	}
+	if err := s.SaveAlertsSent(t.Context(), "email", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := view.AlertsSent(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("after email was turned off: %v, %v", got, err)
+	}
+
+	if _, found, err := view.LastExport(t.Context()); found || err != nil {
+		t.Errorf("an export before any: %v, %v", found, err)
+	}
+	for _, want := range []ExportSeen{{"", at}, {"abc", at.Add(time.Hour)}} {
+		if err := s.SaveLastExport(t.Context(), want); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := view.LastExport(t.Context()); !found || err != nil || got != want {
+			t.Errorf("got %v, %v, %v", got, found, err)
+		}
 	}
 }

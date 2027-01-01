@@ -33,6 +33,8 @@ Commands:
   config check --config PATH   Check a settings file and print every problem
   db backup BACKUP             Copy the database, even while it is in use
   devdata --out DIR            Write made-up student exports for development and tests
+  doctor --config PATH         Check settings, credentials, folders, directories and
+                               the mail server, and say how to fix each problem
   hold add STUDENT_NUMBER --until DATE --reason TEXT --config PATH
                                Keep a student's accounts from being disabled
   hold list --config PATH      List the holds
@@ -129,6 +131,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "devdata" {
 		return runDevdata(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "doctor" {
+		return runDoctor(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "hold" {
 		return runHold(args[1:], stdout, stderr)

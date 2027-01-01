@@ -219,22 +219,28 @@ func targetCheck(ctx context.Context, settings *config.Settings, folder string, 
 		_, err := fmt.Fprintf(stdout, "%s is a CSV file, so there are no permissions to check.\n", target)
 		return true, err
 	}
-	conn, closer, err := openConnector(settings, folder, target)
+	name, checks, err := checksOf(ctx, settings, folder, target)
 	if err != nil {
 		return false, err
+	}
+	return printChecks(name, checks, stdout)
+}
+
+// checksOf tests the access to a real directory, and returns its name.
+func checksOf(ctx context.Context, settings *config.Settings, folder string, target config.Target) (name string, checks []connector.Check, err error) {
+	conn, closer, err := openConnector(settings, folder, target)
+	if err != nil {
+		return "", nil, err
 	}
 	if closer != nil {
 		defer func() { err = errors.Join(err, closer.Close()) }()
 	}
 	checker, can := conn.(connector.Checker)
 	if !can {
-		return false, fmt.Errorf("%s has no check", conn.Name())
+		return "", nil, fmt.Errorf("%s has no check", conn.Name())
 	}
-	checks, err := checker.Check(ctx)
-	if err != nil {
-		return false, err
-	}
-	return printChecks(conn.Name(), checks, stdout)
+	checks, err = checker.Check(ctx)
+	return conn.Name(), checks, err
 }
 
 func printChecks(name string, checks []connector.Check, stdout io.Writer) (ok bool, err error) {

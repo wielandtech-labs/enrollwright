@@ -102,6 +102,61 @@ This account only runs the service. Enrollwright still signs in to AD [with the 
 
 `journalctl -u enrollwright` shows its messages, and `sudo systemctl stop enrollwright` stops it after the current change.
 
+## Alerts
+
+Add an `alerts` section, so that you hear about failed runs, plans that wait for you, missing exports and credentials that expire. [The spec](SPEC.md#alerts) lists every problem and setting. Messages never have student data in them.
+
+```yaml
+alerts:
+  email:
+    server: smtp-relay.gmail.com:587
+    from: enrollwright@example.org
+    to: [it@example.org]
+  export_days: [mon, tue, wed, thu, fri]   # if the SIS makes no export on weekends
+  expires:
+    dashboard-client-secret: 2028-06-30    # the date that Microsoft or Google showed
+```
+
+Then run `enrollwright doctor` with `--send-test`, and check that the message arrives.
+
+### Google Workspace
+
+1. In the Admin console, open **Apps > Google Workspace > Gmail > Routing** and add an [SMTP relay service](https://knowledge.workspace.google.com/admin/gmail/send-email-from-a-printer-scanner-or-app?hl=en).
+2. Allow only addresses in your domains, accept mail only from this server's public IP address, and require TLS.
+3. Use `smtp-relay.gmail.com:587` without a `username`.
+
+### Microsoft 365
+
+Microsoft is [turning off passwords for sending mail](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078) through `smtp.office365.com`, starting in early 2027. Use [one of its two ways without a password](https://learn.microsoft.com/en-us/exchange/mail-flow-best-practices/how-to-set-up-a-multifunction-device-or-application-to-send-email-using-microsoft-365-or-office-365) instead. Both use port 25, which your network must allow out:
+
+- **Direct Send** reaches only people in your own tenant. Set `server` to the MX host of your domain with the port, such as `example-org.mail.protection.outlook.com:25`. Add this server's public IP address to the domain's SPF record, or the alerts may end up in the junk folder.
+- **SMTP relay** also reaches people elsewhere. It uses the same server, and needs a connector in the Exchange admin center for this server's public IP address.
+
+### Another mail server
+
+If it asks for a password, set `email.username` and store the password with `enrollwright secrets set smtp-password`. The server must offer TLS with a certificate that this computer trusts.
+
+### Webhook
+
+1. Make a key, such as with `openssl rand -base64 32`, and store it with `enrollwright secrets set alert-webhook-secret`.
+2. Give the same key to the program that receives the alerts. It should check the signature as [Standard Webhooks](https://www.standardwebhooks.com) describes.
+3. Set `alerts.webhook` to its `https://` address.
+
+Slack and Microsoft Teams expect messages in a form of their own, so their webhook addresses don't work here directly.
+
+## Check the setup
+
+`enrollwright doctor` looks for problems and says how to fix each one. It changes nothing. On Linux, run it as the service's user:
+
+```sh
+cd /var/lib/enrollwright
+sudo -u enrollwright enrollwright doctor --config /etc/enrollwright/enrollwright.yaml
+```
+
+On Windows, run it as an administrator. The service runs as another account, so `doctor` can't see if that account lacks access to a folder. The messages of the service show that.
+
+The service can't send an alert while it is down. If you have a monitoring tool, let it ask for `/healthz` on the dashboard, such as `https://enrollwright.example.org/healthz`. Status 200 means that the service works. 503 or no answer means that someone should look.
+
 ## Messages
 
 | Message | What to do |
@@ -116,6 +171,7 @@ This account only runs the service. Enrollwright still signs in to AD [with the 
 | `interrupted` | The service was stopped during a run. It goes on when it starts again, unless a person started the run or approved the plan. Then go on with the plan on the dashboard |
 | `stopped` | Someone stopped the run on the dashboard. The plan can go on |
 | `needs school year` | The SIS has not clearly moved up. Check it, then confirm the school year on the dashboard's rollover page |
+| `An alert could not be sent` | The message says why. Runs go on as usual. Test it with `enrollwright doctor --send-test` |
 | `a rollover is waiting to be applied` | Apply the rollover, or reject its plan. The run starts after that |
 | `another Enrollwright command is using the database` | Nothing. The run starts when that command has finished |
 

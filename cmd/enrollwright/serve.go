@@ -180,8 +180,15 @@ func serve(ctx context.Context, files serviceFiles, settings *config.Settings, s
 	if settings.Schedule != nil {
 		_, _ = fmt.Fprintln(stdout, describeSchedule(settings))
 	}
+	// Next to the runs, so that an alert can never hold one up.
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		runs.watch.run(ctx)
+	}()
 	ready()
 	runs.run(ctx)
+	<-watched
 	return <-failed
 }
 
@@ -219,6 +226,7 @@ func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.
 		if encryption, err = loadCertificate(settings.Certificate, keys); err != nil {
 			return nil, err
 		}
+		runs.watch.serving = encryption.Certificates[0].Leaf.NotAfter
 	}
 	options := dashboardOptions(files, settings, runs, logger)
 	options.ClientSecret, options.Version, options.SourceURL = clientSecret, build.version, sourceURL
@@ -256,7 +264,12 @@ func (d *dashboardServer) serve(ctx context.Context, listener net.Listener) erro
 
 // dashboardOptions connects the dashboard to the settings, database and audit log.
 func dashboardOptions(files serviceFiles, settings *config.Dashboard, runs *scheduler, logger *log.Logger) web.Options {
+	var healthy func() bool
+	if runs != nil {
+		healthy = runs.watch.healthy
+	}
 	return web.Options{
+		Healthy:  healthy,
 		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger}, Sheets: deskWork{files, logger}, Office: officeWork{files, runs},
 		Access: func() (config.Access, error) {
 			return currentAccess(files.settings, settings.DashboardServer)

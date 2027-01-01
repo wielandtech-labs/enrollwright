@@ -50,7 +50,7 @@ lint:
 # for a rollover of a whole district, a school year and a large plan, so those run
 # without it.
 test:
-	CGO_ENABLED=1 go test -race -skip '^TestSchoolYear$$' ./...
+	CGO_ENABLED=1 go test -race -timeout 20m -skip '^TestSchoolYear$$' ./...
 	go test -run '^TestSchoolYear$$' ./cmd/enrollwright
 	ENROLLWRIGHT_TEST_STUDENTS=10000 go test -run '^TestRolloverResumes$$' ./internal/apply
 	ENROLLWRIGHT_TEST_STUDENTS=11000 go test -run '^TestLargePlanOpensQuickly$$' ./cmd/enrollwright

@@ -52,14 +52,21 @@ type scheduler struct {
 	requests chan *runRequest // from the dashboard
 	ended    chan struct{}    // closed when run returns
 	now      currentRun
+
+	blocked bool // this check could not start a run
+	beats   heartbeat
+	watch   *monitor
 }
 
 func newScheduler(files serviceFiles, settings *config.Settings, account string, info, problems *log.Logger) *scheduler {
-	return &scheduler{
+	s := &scheduler{
 		files: files, settings: settings, person: "enrollwright service (" + account + ")",
 		info: info, problems: problems, complained: map[string]string{},
 		requests: make(chan *runRequest), ended: make(chan struct{}),
 	}
+	s.beats.at = time.Now()
+	s.watch = newMonitor(files, settings, s, info, problems)
+	return s
 }
 
 // run returns when the context ends, after the change that is being made.
@@ -100,14 +107,21 @@ func (s *scheduler) complain(about, text string) {
 	s.complained[about] = text
 }
 
-// check starts the run that is due, if there is one.
+// check starts the run that is due, if there is one, and tells the monitor about it.
 func (s *scheduler) check(ctx context.Context) {
+	s.blocked = false
+	s.startDue(ctx)
+	s.beats.beat(s.blocked || s.mistake != nil)
+}
+
+func (s *scheduler) startDue(ctx context.Context) {
 	s.load()
 	if s.settings.Schedule == nil {
 		s.planned, s.zone = config.Schedule{}, s.settings.District.Timezone.String()
 		return
 	}
 	if err := s.follow(ctx, time.Now()); err != nil {
+		s.blocked = true
 		s.complain("database", fmt.Sprintf("The schedule can't be used now: %v", err))
 		return
 	}
@@ -128,6 +142,7 @@ func (s *scheduler) check(ctx context.Context) {
 	} else {
 		s.complain("export", "")
 	}
+	s.watch.saw(export)
 	settled := export != "" && export == s.seen // an export takes a while to copy
 	s.seen = export
 
@@ -150,6 +165,7 @@ func (s *scheduler) waiting() string {
 	if err != nil {
 		return ""
 	}
+	s.watch.saw(export)
 	return export
 }
 
@@ -245,6 +261,7 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 		return false
 	}
 	db, err := store.OpenExisting(ctx, s.files.database)
+	s.blocked = err != nil
 	if errors.Is(err, store.ErrAlreadyRunning) {
 		s.complain("lock", "A run is due, but another Enrollwright command is using the database. The run starts when that has finished.")
 		return false
@@ -268,6 +285,7 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 		// A second copy of the service may have done it.
 		saved, err := db.HandledSlot(ctx)
 		if err != nil {
+			s.blocked = true
 			s.complain("lock", err.Error())
 			return false
 		}
@@ -276,6 +294,7 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 		}
 	}
 	if err := s.carryOut(ctx, db, r, do, func(int64) {}); err != nil {
+		s.blocked = true
 		s.complain("lock", err.Error())
 		return false
 	}
@@ -293,6 +312,7 @@ func (s *scheduler) carryOut(ctx context.Context, db *store.Store, r store.Servi
 	defer cancel()
 	s.now.begin(r.ID, cancel)
 	defer s.now.end()
+	s.beats.beat(s.mistake != nil)
 	began(r.ID)
 	name := map[store.RunReason]string{
 		store.RunSchedule: "Run for " + r.Slot, store.RunNewExport: "Run for a new export", store.RunResume: "Going on after a stop",
