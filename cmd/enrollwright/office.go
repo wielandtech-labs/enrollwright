@@ -31,7 +31,10 @@ const eventsPerPage = 100
 
 // officeWork does the work of the dashboard's other pages. Like deskWork, it opens
 // everything anew each time.
-type officeWork struct{ files serviceFiles }
+type officeWork struct {
+	files serviceFiles
+	runs  *scheduler // carries out the runs that people ask for
+}
 
 var _ web.Office = officeWork{}
 
@@ -58,7 +61,7 @@ func (o officeWork) read(ctx context.Context, command string, use func(officeIn)
 // that shows the whole error.
 func officeError(command string, err error) error {
 	err = single(err)
-	if err == nil || errors.Is(err, web.ErrBusy) || errors.Is(err, store.ErrNoPlan) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, web.ErrBusy) || errors.Is(err, store.ErrNoPlan) || errors.Is(err, web.ErrNoRun) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	if refusal, ok := errors.AsType[web.Refusal](err); ok {
@@ -99,16 +102,17 @@ func (o officeWork) Home(ctx context.Context) (home *web.HomeData, err error) {
 			return err
 		}
 		if len(runs) > 0 {
-			runs[0].StartedAt = in.local(runs[0].StartedAt)
-			home.Run = &runs[0]
+			run := o.row(in, runs[0])
+			home.Run = &run
 		}
+		home.Now = o.runsNow(runs)
 		home.Warnings, err = officeWarnings(ctx, in, home.Run)
 		return err
 	})
 	return home, err
 }
 
-func officeWarnings(ctx context.Context, in officeIn, run *store.ServiceRun) ([]web.Warning, error) {
+func officeWarnings(ctx context.Context, in officeIn, run *web.RunRow) ([]web.Warning, error) {
 	var warnings []web.Warning
 	add := func(text, link, label string) {
 		warnings = append(warnings, web.Warning{Text: text, Link: link, LinkText: label})
@@ -116,13 +120,13 @@ func officeWarnings(ctx context.Context, in officeIn, run *store.ServiceRun) ([]
 	if run != nil {
 		switch run.Outcome {
 		case store.RunFailed:
-			add("The last scheduled run failed. The reason is below.", "", "")
+			add("The last run failed. The reason is below.", "", "")
 		case store.RunRejected:
-			add("The last scheduled run rejected the export. The reason is below.", "", "")
+			add("The last run rejected the export. The reason is below.", "", "")
 		case store.RunPartial:
-			add("The last scheduled run did not make all of its changes.", "", "")
+			add("The last run did not make all of its changes.", "", "")
 		case store.RunInterrupted:
-			add("The last scheduled run was stopped before its end.", "", "")
+			add("The last run was stopped before its end.", "", "")
 		}
 	}
 	status, err := rollover.Load(ctx, in.view, in.settings, time.Now())
@@ -137,7 +141,7 @@ func officeWarnings(ctx context.Context, in officeIn, run *store.ServiceRun) ([]
 		return nil, err
 	}
 	if len(enabled) == 0 {
-		add("No target is turned on, so no account is changed.", "/targets", "Look at the targets")
+		add("No target is turned on, so no account is changed. New usernames in a saved plan are permanent all the same.", "/targets", "Look at the targets")
 	}
 	resets, err := in.view.PasswordResets(ctx)
 	if err != nil {
@@ -195,7 +199,11 @@ func (o officeWork) Plan(ctx context.Context, id int64) (data *web.PlanData, err
 			return err
 		}
 		report.Import.At = in.local(report.Import.At)
-		data = &web.PlanData{Plan: in.localPlan(p.Plan), Report: report}
+		runs, err := in.view.ServiceRuns(ctx, 1)
+		if err != nil {
+			return err
+		}
+		data = &web.PlanData{Plan: in.localPlan(p.Plan), Report: report, Now: o.runsNow(runs)}
 		made, err := in.plans.Progress(ctx, p)
 		if errors.Is(err, planstore.ErrEdited) {
 			return refusePlan(id, err)
@@ -219,7 +227,7 @@ func refusePlan(id int64, err error) web.Refusal {
 	if errors.Is(err, planstore.ErrOtherKey) {
 		known = planstore.ErrOtherKey
 	}
-	return web.Refusal(fmt.Sprintf("Plan %d can't be shown or used: %v. Make a new plan with \"enrollwright plan create\".", id, known))
+	return web.Refusal(fmt.Sprintf("Plan %d can't be shown or used: %v. Make a new plan on the home page.", id, known))
 }
 
 func (o officeWork) Decide(ctx context.Context, d web.Decision) error {
@@ -281,11 +289,16 @@ func refuseDecision(ctx context.Context, plans *planstore.Store, id int64, word 
 	if p.State != planstore.StateExpired {
 		return web.Refusal(fmt.Sprintf("Plan %d was not %s, because its state has changed. It is shown below.", id, word))
 	}
-	command := "plan create"
+	return refuseExpired(p.Plan, word)
+}
+
+// refuseExpired says why an expired plan was not approved, rejected or applied.
+func refuseExpired(p planstore.Plan, word string) web.Refusal {
+	where := "home page"
 	if p.RolloverYear != 0 {
-		command = "rollover preview"
+		where = "rollover page"
 	}
-	return web.Refusal(fmt.Sprintf("Plan %d was not %s, because it has expired: %s. No account was changed. For a new plan, run \"enrollwright %s\" on the server.", id, word, p.ClosedReason, command))
+	return web.Refusal(fmt.Sprintf("Plan %d was not %s, because it has expired: %s. No account was changed. Make a new plan on the %s.", p.ID, word, p.ClosedReason, where))
 }
 
 // lines looks up the names and schools of students, for a list with one line for each.
@@ -432,8 +445,23 @@ func (o officeWork) Rollover(ctx context.Context) (data *web.RolloverData, err e
 		if err != nil {
 			return err
 		}
-		data = &web.RolloverData{Year: status.Year, NeedsHelp: status.NeedsPerson()}
-		for line := range strings.Lines(status.Text()) {
+		runs, err := in.view.ServiceRuns(ctx, 1)
+		if err != nil {
+			return err
+		}
+		data = &web.RolloverData{
+			Year: status.Year, NeedsHelp: status.NeedsPerson(), Now: o.runsNow(runs), CanPreview: status.Problem() == "",
+			CanFinish: status.State == lifecycle.RolloverApplying, ResetGrades: status.Plans.ResetGrades, WantsPasswords: in.settings.Rollover.ResetPasswords,
+		}
+		// Ask only after a preview has shown that it is needed.
+		if last, found, err := in.view.LastRunOf(ctx, store.JobRolloverPlan); err != nil {
+			return err
+		} else if found && last.Outcome == store.RunNeedsYear {
+			if moved, ok := errors.AsType[*rollover.NotMovedError](status.CheckSchoolYear(0)); ok {
+				data.NotMoved, data.SchoolYear = moved.Why, moved.SchoolYear
+			}
+		}
+		for line := range strings.Lines(status.Explain("preview the rollover below", func(plan int64) string { return fmt.Sprintf("open plan %d", plan) })) {
 			if line = strings.TrimSpace(line); line != "" {
 				data.Text = append(data.Text, line)
 			}
@@ -563,4 +591,127 @@ func (o officeWork) SwitchTarget(ctx context.Context, person string, target conf
 		return web.Refusal("The settings name another directory now than the one that the page showed. Nothing was changed. Look at the target again.")
 	}
 	return officeError("target list", err)
+}
+
+func (o officeWork) runsNow(newest []store.ServiceRun) web.RunsNow {
+	var now web.RunsNow
+	if len(newest) > 0 {
+		now.Newest = newest[0].ID
+	}
+	if o.runs != nil {
+		now.Going = o.runs.now.ID()
+	}
+	return now
+}
+
+func (o officeWork) row(in officeIn, r store.ServiceRun) web.RunRow {
+	r.StartedAt = in.local(r.StartedAt)
+	if !r.FinishedAt.IsZero() {
+		r.FinishedAt = in.local(r.FinishedAt)
+	}
+	return web.RunRow{ServiceRun: r, Going: r.Outcome == "" && o.runs != nil && o.runs.now.ID() == r.ID}
+}
+
+func (o officeWork) Runs(ctx context.Context) (rows []web.RunRow, err error) {
+	err = o.read(ctx, "plan list", func(in officeIn) error {
+		runs, err := in.view.ServiceRuns(ctx, -1)
+		for _, r := range runs {
+			rows = append(rows, o.row(in, r))
+		}
+		return err
+	})
+	return rows, err
+}
+
+func (o officeWork) Run(ctx context.Context, id int64) (data *web.RunData, err error) {
+	err = o.read(ctx, "plan list", func(in officeIn) error {
+		// Before the run is read: if it ends in between, the page shows its end.
+		going := o.runs != nil && o.runs.now.ID() == id
+		r, found, err := in.view.ServiceRun(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return web.ErrNoRun
+		}
+		data = &web.RunData{RunRow: o.row(in, r)}
+		data.Going = going && r.Outcome == ""
+		newest, err := in.view.ServiceRuns(ctx, 1)
+		if err != nil {
+			return err
+		}
+		data.Now = o.runsNow(newest)
+		if r.PlanID == 0 {
+			return nil
+		}
+		if data.Made, data.Total, err = in.view.PlanCounts(ctx, r.PlanID); err != nil || data.Going {
+			return err
+		}
+		// Reading all of a large plan takes a while, so not while the page updates itself.
+		p, err := in.plans.Get(ctx, r.PlanID)
+		switch {
+		case errors.Is(err, planstore.ErrEdited), errors.Is(err, planstore.ErrOtherKey):
+			return nil // the plan's own page says so
+		case err != nil:
+			return err
+		}
+		data.PlanState = p.State
+		skips, err := in.view.RunSkips(ctx, id)
+		if err != nil || len(skips) == 0 {
+			return err
+		}
+		items := make([]rules.ReviewItem, len(skips))
+		for i, skip := range skips {
+			items[i].StudentNumber = skip.StudentNumber
+		}
+		report, err := in.lines(ctx, preview.Contents{Review: items})
+		if err != nil {
+			return err
+		}
+		for i, skip := range skips {
+			data.Skips = append(data.Skips, web.SkipRow{Student: report.Review[i].Student, RunSkip: skip})
+		}
+		return nil
+	})
+	return data, err
+}
+
+func (o officeWork) StartRun(ctx context.Context, form web.RunForm) (web.StartedRun, error) {
+	if o.runs == nil {
+		return web.StartedRun{}, errStopping
+	}
+	started, err := o.runs.ask(ctx, form)
+	return started, officeError("plan list", err)
+}
+
+func (o officeWork) StopRun(_ context.Context, person string, id int64) error {
+	if o.runs == nil || !o.runs.now.stop(id, person) {
+		return web.Refusal("This run has ended already.")
+	}
+	return nil
+}
+
+func (o officeWork) FinishRollover(ctx context.Context, person, reason string) error {
+	return officeError("rollover status", o.finishRollover(ctx, person, reason))
+}
+
+func (o officeWork) finishRollover(ctx context.Context, person, reason string) (err error) {
+	settings, err := config.Load(o.files.settings)
+	if err != nil {
+		return err
+	}
+	keys, err := secrets.Open(o.files.secrets)
+	if err != nil {
+		return err
+	}
+	db, err := openWhenFree(ctx, o.files.database)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	_, err = finishIn(ctx, db, keys, settings, person, reason)
+	if errors.Is(err, errCannotFinish) {
+		return web.Refusal("Only a rollover that has started and is not finished can be ended. Nothing was changed.")
+	}
+	return err
 }

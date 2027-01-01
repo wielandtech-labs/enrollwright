@@ -1,0 +1,14 @@
+{{ template "top" . }}
+{{ with .Data }}
+{{ if .Runs }}{{ template "count" .Pager }}
+<div class="scroll" role="region" aria-label="Runs" tabindex="0">
+<table>
+<thead><tr><th scope="col">Run</th><th scope="col">Started</th><th scope="col">Why</th><th scope="col">By</th><th scope="col">Result</th><th scope="col">Plan</th></tr></thead>
+<tbody>
+{{ range .Runs }}<tr><th scope="row"><a href="/runs/{{ .ID }}">Run {{ .ID }}</a></th><td>{{ when .StartedAt }}</td><td>{{ if .Person }}{{ job .Job }}{{ else }}{{ plain (reason .Reason) }}{{ end }}</td><td>{{ if .Person }}{{ .Person }}{{ else }}The service{{ end }}</td><td>{{ template "ended" . }}</td><td>{{ if .PlanID }}<a href="/plans/{{ .PlanID }}">Plan {{ .PlanID }}</a>{{ end }}</td></tr>
+{{ end }}</tbody>
+</table>
+</div>
+{{ template "pages" .Pager }}{{ else }}<p>There was no run yet. Runs that someone starts on the command line are not listed here.</p>{{ end }}
+{{ end }}
+{{ template "bottom" . }}

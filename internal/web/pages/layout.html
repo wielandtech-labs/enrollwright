@@ -69,3 +69,7 @@
 </div>{{ end }}
 {{ template "pages" .Pager }}
 </div>{{ end }}
+
+{{ define "ended" }}{{ if .Outcome }}{{ outcome .Outcome }}{{ else if .Going }}Still going{{ else }}Cut off{{ end }}{{ end }}
+
+{{ define "going" }}<p><a href="/runs/{{ .Going }}">Run {{ .Going }}</a> is going. Nothing else can start until it has ended.</p>{{ end }}

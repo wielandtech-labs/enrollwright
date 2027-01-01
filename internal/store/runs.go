@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// RunReason is why the background service started a run.
+// RunReason is why a run started.
 type RunReason string
 
 // The known reasons.
@@ -18,6 +18,17 @@ const (
 	RunSchedule  RunReason = "schedule"
 	RunNewExport RunReason = "new_export"
 	RunResume    RunReason = "resume" // it goes on with a plan that was cut off
+	RunPerson    RunReason = "person" // someone asked for it on the dashboard
+)
+
+// RunJob is what a person asked a run to do.
+type RunJob string
+
+// The known jobs.
+const (
+	JobPlan         RunJob = "plan"
+	JobRolloverPlan RunJob = "rollover_plan"
+	JobApply        RunJob = "apply" // also for the rollover
 )
 
 // RunOutcome is how a run of the background service ended.
@@ -34,6 +45,10 @@ const (
 	RunRejected      RunOutcome = "rejected" // the export was
 	RunFailed        RunOutcome = "failed"
 	RunInterrupted   RunOutcome = "interrupted" // the service was stopped
+	RunStopped       RunOutcome = "stopped"     // a person stopped the run
+	// RunNeedsYear means that the SIS has not clearly moved, so a person has to say
+	// that it did.
+	RunNeedsYear RunOutcome = "needs_school_year"
 )
 
 // ServiceRun is one run of the background service.
@@ -43,24 +58,71 @@ type ServiceRun struct {
 	Slot       string // see schedule.Slot; empty unless the reason is RunSchedule
 	StartedAt  time.Time
 	FinishedAt time.Time  // zero while it runs, or if the program was killed
-	Outcome    RunOutcome // empty in the same cases
+	Outcome    RunOutcome // empty while it runs, or if the program was killed and has not started again
 	Detail     string     // must not say anything about a student
 	PlanID     int64      // the plan it made or went on with, or zero
+	Person     string     // who asked for it; empty unless the reason is RunPerson
+	Job        RunJob     // empty in the same cases
 }
 
-// ServiceRuns returns the newest runs first, at most limit.
+// RunSkip is an account or OU that a run did not do everything for.
+type RunSkip struct {
+	StudentNumber string // empty for an OU
+	Target        string // the connector's name
+	Kind          string // the first change that was not made
+	Reason        string // must not have a directory's own message in it
+	Changes       int    // how many changes were not made
+}
+
+// ServiceRun returns one run.
+func (v *View) ServiceRun(ctx context.Context, id int64) (r ServiceRun, found bool, err error) {
+	runs, err := v.serviceRuns(ctx, "WHERE id = ?", id)
+	if err != nil || len(runs) == 0 {
+		return ServiceRun{}, false, wrapped("read a run of the service", err)
+	}
+	return runs[0], true, nil
+}
+
+// LastRunOf returns the newest run that a person started for a job.
+func (v *View) LastRunOf(ctx context.Context, job RunJob) (r ServiceRun, found bool, err error) {
+	runs, err := v.serviceRuns(ctx, "WHERE job = ? ORDER BY id DESC LIMIT 1", job)
+	if err != nil || len(runs) == 0 {
+		return ServiceRun{}, false, wrapped("read the last run of the service", err)
+	}
+	return runs[0], true, nil
+}
+
+// RunSkips returns what a run did not do.
+func (v *View) RunSkips(ctx context.Context, id int64) ([]RunSkip, error) {
+	skips, err := queryAll(ctx, v.db, "SELECT student_number, target, kind, reason, changes FROM service_run_skips WHERE run_id = ? ORDER BY position", []any{id},
+		func(scan func(...any) error) (s RunSkip, err error) {
+			return s, scan(&s.StudentNumber, &s.Target, &s.Kind, &s.Reason, &s.Changes)
+		})
+	return skips, wrapped("read what a run did not do", err)
+}
+
+// PlanCounts returns how many changes a plan has and how many are made. It is fast,
+// but doesn't notice a plan that was edited.
+func (v *View) PlanCounts(ctx context.Context, planID int64) (made, total int, err error) {
+	err = v.db.QueryRowContext(ctx, `
+		SELECT (SELECT count(*) FROM plan_progress WHERE plan_id = ?1), (SELECT count(*) FROM plan_changes WHERE plan_id = ?1)`, planID).Scan(&made, &total)
+	return made, total, wrapped("count the changes of a plan", err)
+}
+
+// ServiceRuns returns the newest runs first, at most limit. Without a limit, it is
+// negative.
 func (v *View) ServiceRuns(ctx context.Context, limit int) ([]ServiceRun, error) {
-	runs, err := v.serviceRuns(ctx, limit)
+	runs, err := v.serviceRuns(ctx, "ORDER BY id DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of the service: %w", err)
 	}
 	return runs, nil
 }
 
-func (v *View) serviceRuns(ctx context.Context, limit int) (runs []ServiceRun, err error) {
+func (v *View) serviceRuns(ctx context.Context, which string, args ...any) (runs []ServiceRun, err error) {
 	rows, err := v.db.QueryContext(ctx, `
-		SELECT id, reason, slot, started_at, finished_at, outcome, detail, coalesce(plan_id, 0)
-		FROM service_runs ORDER BY id DESC LIMIT ?`, limit)
+		SELECT id, reason, slot, started_at, finished_at, outcome, detail, coalesce(plan_id, 0), person, job
+		FROM service_runs `+which, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +130,7 @@ func (v *View) serviceRuns(ctx context.Context, limit int) (runs []ServiceRun, e
 	for rows.Next() {
 		var r ServiceRun
 		var started, finished string
-		if err := rows.Scan(&r.ID, &r.Reason, &r.Slot, &started, &finished, &r.Outcome, &r.Detail, &r.PlanID); err != nil {
+		if err := rows.Scan(&r.ID, &r.Reason, &r.Slot, &started, &finished, &r.Outcome, &r.Detail, &r.PlanID, &r.Person, &r.Job); err != nil {
 			return nil, err
 		}
 		if r.StartedAt, err = time.Parse(timeFormat, started); err != nil {
@@ -85,17 +147,51 @@ func (v *View) serviceRuns(ctx context.Context, limit int) (runs []ServiceRun, e
 }
 
 // StartServiceRun saves that a run began, and returns its ID. It uses the reason,
-// the slot, the start and the plan.
+// the slot, the start, the plan, the person and the job. A run before it that has no
+// end was cut off, because the lock allows only one at a time.
 func (s *Store) StartServiceRun(ctx context.Context, r ServiceRun) (id int64, err error) {
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := closeCutOffRuns(ctx, tx); err != nil {
+			return err
+		}
 		return tx.QueryRowContext(ctx, `
-			INSERT INTO service_runs (reason, slot, started_at, plan_id) VALUES (?, ?, ?, nullif(?, 0)) RETURNING id`,
-			r.Reason, r.Slot, formatTime(r.StartedAt), r.PlanID).Scan(&id)
+			INSERT INTO service_runs (reason, slot, started_at, plan_id, person, job) VALUES (?, ?, ?, nullif(?, 0), ?, ?) RETURNING id`,
+			r.Reason, r.Slot, formatTime(r.StartedAt), r.PlanID, r.Person, r.Job).Scan(&id)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("save the start of the run: %w", err)
 	}
 	return id, nil
+}
+
+// CloseCutOffRuns marks the runs that a crash ended as interrupted. They keep an
+// empty end, because nobody knows it.
+func (s *Store) CloseCutOffRuns(ctx context.Context) error {
+	return wrapped("mark the runs that were cut off", s.inTx(ctx, func(tx *sql.Tx) error { return closeCutOffRuns(ctx, tx) }))
+}
+
+func closeCutOffRuns(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "UPDATE service_runs SET outcome = ?, detail = ? WHERE outcome = ''",
+		RunInterrupted, "The service stopped suddenly during this run.")
+	return err
+}
+
+// SaveRunSkips saves what a run did not do.
+func (s *Store) SaveRunSkips(ctx context.Context, id int64, skips []RunSkip) error {
+	return wrapped("save what the run did not do", s.inTx(ctx, func(tx *sql.Tx) error {
+		insert, err := tx.PrepareContext(ctx, `
+			INSERT INTO service_run_skips (run_id, position, student_number, target, kind, reason, changes) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = insert.Close() }() // the transaction reports any failure
+		for i, skip := range skips {
+			if _, err := insert.ExecContext(ctx, id, i+1, skip.StudentNumber, skip.Target, skip.Kind, skip.Reason, skip.Changes); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
 
 // SetServiceRunPlan saves which plan a run is about to apply. After a crash, the

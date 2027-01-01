@@ -24,6 +24,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 )
 
 // browser is a real Chrome that shows the dashboard to an admin.
@@ -226,6 +227,48 @@ func TestFiltersInTheBrowser(t *testing.T) {
 	b.waitFor(`document.title.startsWith('Sign in')`)
 }
 
+// A person starts, follows, stops and goes on with a run, with the Tab key only.
+func TestRunsInTheBrowser(t *testing.T) {
+	b := newBrowser(t)
+	b.office.state = planstore.StateApproved
+	heading := `document.querySelector('#run dd').innerText`
+	b.press(`form[action="/plans/new"] button`, kb.Enter)
+	b.waitFor(`document.title.startsWith('Run 3') && document.querySelector('[role=status]') && ` + heading + ` === 'Still going'`)
+	// The page loads its state again and keeps the focus.
+	b.press("#again", "")
+	read[bool](b, "window.same = document.getElementById('run').marked = true")
+	b.waitFor("window.same && !document.getElementById('run').marked")
+	if !read[bool](b, "document.activeElement.id === 'again'") {
+		t.Error("the focus is lost when the state is loaded again")
+	}
+	b.office.going = 0
+	b.waitFor(heading + ` === 'Partly applied'`)
+	if text := read[string](b, "document.body.innerText"); strings.Contains(text, "It goes on if you close this page") || !strings.Contains(text, "Not made") {
+		t.Errorf("after the run, its page says:\n%s", text)
+	}
+	b.press(`form[action="/plans/7/apply"] button`, kb.Enter)
+	b.waitFor(heading + ` === 'Still going'`)
+	b.press(`form[action="/runs/3/stop"] button`, kb.Enter)
+	b.waitFor(`location.search === '?done=stopping' && document.querySelector('[role=status]') !== null`)
+	b.office.going = 0
+	b.waitFor(heading + ` === 'Partly applied'`)
+
+	b.press(`nav a[href="/rollover"]`, kb.Enter)
+	b.waitFor(`document.title.startsWith('Rollover')`)
+	b.press("#school-year", " ")
+	b.press("#grade-11", " ")
+	b.press(`form[action="/rollover/preview"] button`, kb.Enter)
+	b.waitFor(`document.title.startsWith('Run 3')`)
+
+	who := "emergency link from root (uid 0)"
+	if len(b.office.asked) != 4 || !strings.HasPrefix(b.office.asked[2], "stop 3 by "+who) || !strings.HasSuffix(b.office.asked[3], "grades [9 10 11], year 2028") {
+		t.Errorf("asked for %q", b.office.asked)
+	}
+	if len(b.problems) > 0 {
+		t.Errorf("the browser complains: %q", b.problems)
+	}
+}
+
 func TestAccessibility(t *testing.T) {
 	b := newBrowser(t)
 	axe, err := os.ReadFile("testdata/axe-core/axe.min.js")
@@ -264,6 +307,12 @@ func TestAccessibility(t *testing.T) {
 				b.open(path)
 				check(fmt.Sprintf("%s, %s, %d pixels", path, scheme, width))
 			}
+			b.office.going = 3
+			for _, path := range []string{"/", "/rollover", "/runs/3?done=started"} {
+				b.open(path)
+				check(fmt.Sprintf("%s during a run, %s, %d pixels", path, scheme, width))
+			}
+			b.office.going = 0
 		}
 	}
 	call(b, network.ClearBrowserCookies, cdp.Empty{})

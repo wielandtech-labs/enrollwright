@@ -37,6 +37,16 @@ type Office interface {
 	EndHold(context.Context, HoldForm) error
 	Review(context.Context) (*ReviewData, error)
 	Rollover(context.Context) (*RolloverData, error)
+	// FinishRollover ends one that can't be done in full.
+	FinishRollover(ctx context.Context, person, reason string) error
+	// Runs returns every run, newest first.
+	Runs(context.Context) ([]RunRow, error)
+	// Run fails with ErrNoRun if there is none.
+	Run(ctx context.Context, id int64) (*RunData, error)
+	// StartRun returns once the run is saved. The run goes on after that.
+	StartRun(context.Context, RunForm) (StartedRun, error)
+	// StopRun lets the run finish its current change.
+	StopRun(ctx context.Context, person string, id int64) error
 	Audit(context.Context, AuditForm) (*AuditData, error)
 	Targets(context.Context) (*TargetsData, error)
 	SwitchTarget(ctx context.Context, person string, target config.Target, name string, on bool) error
@@ -49,10 +59,11 @@ func (r Refusal) Error() string { return string(r) }
 
 // HomeData is what the home page shows.
 type HomeData struct {
-	Import   *store.Import     // the last one, or nil
-	Run      *store.ServiceRun // the last one of the background service, or nil
-	Waiting  []planstore.Plan  // need approval
-	Open     []planstore.Plan  // can be applied, or were started and are not finished
+	Import   *store.Import // the last one, or nil
+	Run      *RunRow       // the last one of the background service, or nil
+	Now      RunsNow
+	Waiting  []planstore.Plan // need approval
+	Open     []planstore.Plan // can be applied, or were started and are not finished
 	Warnings []Warning
 }
 
@@ -63,7 +74,8 @@ type Warning struct{ Text, Link, LinkText string }
 type PlanData struct {
 	planstore.Plan
 	Report preview.Report // with names
-	Made   []bool         // whether each change was made; nil if the plan never started
+	Now    RunsNow
+	Made   []bool // whether each change was made; nil if the plan never started
 }
 
 // Disables is how many accounts the plan turns off.
@@ -121,6 +133,16 @@ type RolloverData struct {
 	NeedsHelp  bool     // a person has to do something
 	Plan       *planstore.Plan
 	Exceptions []preview.ReviewReport // of that plan
+
+	Now            RunsNow
+	CanPreview     bool   // there can be a plan for the rollover now
+	CanFinish      bool   // it has started and is not finished
+	ResetGrades    string // that an earlier plan of this rollover gives new passwords, such as "9,10"
+	WantsPasswords bool   // the settings say that grades should be chosen
+	// If a preview stopped because the SIS has not clearly moved, why that is, and the
+	// year in which the new school year ends.
+	NotMoved   string
+	SchoolYear int
 }
 
 // AuditForm is a search in the audit log. Days are such as 2027-07-01, and the empty
@@ -292,6 +314,10 @@ func extend(w http.ResponseWriter, length time.Duration) {
 var done = map[string]string{
 	"approved": "The plan is approved.",
 	"rejected": "The plan is rejected.",
+	"started":  "The run has started. It goes on if you close this page.",
+	"other":    "Another run had started already, so nothing new was started. This is that run.",
+	"stopping": "The run stops after the change that it is making.",
+	"finished": "The rollover is finished. Later runs make the changes that are left, except new passwords.",
 	"held":     "The hold is added.",
 	"ended":    "The hold has ended. If a disable is due, the next plan has it.",
 	"on":       "The target is turned on.",

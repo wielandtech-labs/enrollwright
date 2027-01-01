@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -28,8 +29,6 @@ type planPage struct {
 
 	// What the person typed, if the form has to be shown again.
 	Reason, Accounts string
-	// Command goes on with the plan on the command line.
-	Command string
 }
 
 type planRow struct {
@@ -40,6 +39,9 @@ type planRow struct {
 
 // CanApprove reports whether the plan waits for approval.
 func (p planPage) CanApprove() bool { return p.State == planstore.StateNeedsApproval }
+
+// CanApply reports whether the plan can be applied, or go on.
+func (p planPage) CanApply() bool { return canApply(p.State) }
 
 // CanReject reports whether the plan has not started.
 func (p planPage) CanReject() bool {
@@ -126,15 +128,6 @@ func (s *Server) showPlan(w http.ResponseWriter, r *http.Request, v visitor, sta
 	filter("change", "Change", func(c planRow) string { return string(c.Kind) }, plain)
 	filter("target", "Target", func(c planRow) string { return c.Target }, same)
 	p.Rows, p.Pager = paginate(rows, &address)
-
-	command := "apply"
-	if data.RolloverYear != 0 {
-		command = "rollover apply"
-	}
-	switch data.State {
-	case planstore.StateReady, planstore.StateApproved, planstore.StateApplying, planstore.StatePartial:
-		p.Command = fmt.Sprintf("enrollwright %s %d", command, data.ID)
-	}
 	s.render(w, status, "plan.html", page{Title: fmt.Sprintf("Plan %d", data.ID), Visitor: v, At: "/plans", Note: note, Data: p})
 }
 
@@ -189,18 +182,18 @@ type reviewPage struct {
 	Pager   pager
 }
 
-func newReviewPage(items []preview.ReviewReport, r *http.Request) reviewPage {
+func newReviewPage(items []preview.ReviewReport, address *url.URL) reviewPage {
 	var p reviewPage
-	p.Filters.Path = r.URL.Path
+	p.Filters.Path = address.Path
 	rows := items
 	filter := func(name, label string, value func(preview.ReviewReport) string, show func(string) string) {
-		_, c := newChoice(items, r.URL, name, label, value, show)
-		rows, _ = newChoice(rows, r.URL, name, label, value, show)
+		_, c := newChoice(items, address, name, label, value, show)
+		rows, _ = newChoice(rows, address, name, label, value, show)
 		p.Filters.List = append(p.Filters.List, c)
 	}
 	filter("kind", "Kind", func(i preview.ReviewReport) string { return string(i.Kind) }, plain)
 	filter("school", "School", func(i preview.ReviewReport) string { return i.School }, same)
-	p.Rows, p.Pager = paginate(rows, r.URL)
+	p.Rows, p.Pager = paginate(rows, address)
 	return p
 }
 
@@ -209,7 +202,7 @@ func (s *Server) planReviewPage(w http.ResponseWriter, r *http.Request, v visito
 	if data == nil {
 		return
 	}
-	p := newReviewPage(data.Report.Review, r)
+	p := newReviewPage(data.Report.Review, r.URL)
 	p.Plan, p.At = data.ID, data.CreatedAt
 	s.render(w, http.StatusOK, "review.html", page{Title: fmt.Sprintf("Review items of plan %d", data.ID), Visitor: v, At: "/plans", Data: p})
 }
@@ -220,7 +213,7 @@ func (s *Server) reviewPage(w http.ResponseWriter, r *http.Request, v visitor) {
 		s.cantRead(w, r, v, "Review items", err)
 		return
 	}
-	p := newReviewPage(data.Items, r)
+	p := newReviewPage(data.Items, r.URL)
 	p.ReviewData = *data
 	s.render(w, http.StatusOK, "review.html", page{Title: "Review items", Visitor: v, At: "/review", Data: p})
 }

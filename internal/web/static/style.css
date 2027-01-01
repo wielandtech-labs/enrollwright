@@ -43,3 +43,7 @@ select { font: inherit; padding: .5rem; border: 1px solid var(--line); border-ra
 .time { white-space: nowrap; }
 .pages { display: flex; gap: 1rem; margin: 1rem 0; }
 @media (max-width: 40rem) { dl { grid-template-columns: minmax(0, 1fr); gap: 0; } dd { margin-bottom: .5rem; } }
+.lines { white-space: pre-line; }
+fieldset { border: 1px solid var(--line); border-radius: .25rem; margin: 0 0 1rem; }
+legend { font-weight: 600; }
+.boxes { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }

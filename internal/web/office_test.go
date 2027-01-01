@@ -35,6 +35,7 @@ type fakeOffice struct {
 	audits  []AuditForm
 	on      bool
 	ended   bool
+	going   int64 // the run that is going, or zero
 }
 
 var (
@@ -53,9 +54,10 @@ func (o *fakeOffice) plan() planstore.Plan {
 func (o *fakeOffice) Home(context.Context) (*HomeData, error) {
 	return &HomeData{
 		Import:  &store.Import{ID: 1, Source: "students" + script, ImportedAt: testDay, StudentCount: 12, ActiveCount: 11},
-		Run:     &store.ServiceRun{ID: 1, Reason: store.RunSchedule, StartedAt: testDay, Outcome: store.RunRejected, Detail: "line 3" + script, PlanID: 7},
+		Run:     &RunRow{ServiceRun: store.ServiceRun{ID: 1, Reason: store.RunSchedule, StartedAt: testDay, Outcome: store.RunRejected, Detail: "line 3" + script, PlanID: 7}},
+		Now:     o.now(),
 		Waiting: []planstore.Plan{o.plan()}, Open: []planstore.Plan{{ID: 6, State: planstore.StateReady, CreatedAt: testDay, Changes: 1}},
-		Warnings: []Warning{{"The last scheduled run rejected the export.", "/review", "Look"}},
+		Warnings: []Warning{{"The last run rejected the export.", "/review", "Look"}},
 	}, o.readErr
 }
 
@@ -72,7 +74,7 @@ func (o *fakeOffice) Plan(_ context.Context, id int64) (*PlanData, error) {
 	case id != 7:
 		return nil, store.ErrNoPlan
 	}
-	data := &PlanData{Plan: o.plan(), Report: preview.Report{
+	data := &PlanData{Plan: o.plan(), Now: o.now(), Report: preview.Report{
 		Import:  preview.ImportReport{Source: "students" + script, At: testDay},
 		Limits:  []preview.LimitReport{{Target: "google", Kind: core.ChangeDisable, Accounts: 2, ActiveAccounts: 10, Detail: "2 of 10 accounts would be turned off"}},
 		Summary: []preview.Count{{Target: "google", School: testStudent.School, Kind: core.ChangeDisable, Count: 1}},
@@ -143,7 +145,54 @@ func (o *fakeOffice) Review(context.Context) (*ReviewData, error) {
 
 func (o *fakeOffice) Rollover(context.Context) (*RolloverData, error) {
 	p := o.plan()
-	return &RolloverData{Year: 2027, Text: []string{"The window is open."}, NeedsHelp: true, Plan: &p, Exceptions: o.review("rollover_retained")}, o.readErr
+	return &RolloverData{Year: 2027, Text: []string{"The window is open."}, NeedsHelp: true, Plan: &p, Exceptions: o.review("rollover_retained"),
+		Now: o.now(), CanPreview: true, CanFinish: true, ResetGrades: "9,10", WantsPasswords: true, NotMoved: "the SIS has not moved" + script, SchoolYear: 2028}, o.readErr
+}
+
+func (o *fakeOffice) FinishRollover(_ context.Context, person, reason string) error {
+	return o.do("finish by %s: %s", person, reason)
+}
+
+func (o *fakeOffice) now() RunsNow { return RunsNow{Newest: 3, Going: o.going} }
+
+func (o *fakeOffice) run() RunRow {
+	r := RunRow{store.ServiceRun{ID: 3, Reason: store.RunPerson, Person: "op" + script, Job: store.JobApply, StartedAt: testDay, PlanID: 7}, o.going == 3}
+	if !r.Going {
+		r.Outcome, r.Detail, r.FinishedAt = store.RunPartial, "Plan 7: 1 of 2"+script+"\nSecond line", testDay
+	}
+	return r
+}
+
+func (o *fakeOffice) Runs(context.Context) ([]RunRow, error) {
+	return []RunRow{o.run(), {ServiceRun: store.ServiceRun{ID: 2, Reason: store.RunSchedule, StartedAt: testDay}}}, o.readErr
+}
+
+func (o *fakeOffice) Run(_ context.Context, id int64) (*RunData, error) {
+	switch {
+	case o.readErr != nil:
+		return nil, o.readErr
+	case id != 3:
+		return nil, ErrNoRun
+	}
+	data := &RunData{RunRow: o.run(), Now: o.now(), Made: 1, Total: 2}
+	if !data.Going {
+		data.PlanState = planstore.StatePartial
+		data.Skips = []SkipRow{{testStudent, store.RunSkip{StudentNumber: testStudent.Number, Target: "google", Kind: "disable", Reason: "the directory reported an error" + script, Changes: 3}}}
+	}
+	return data, nil
+}
+
+func (o *fakeOffice) StartRun(_ context.Context, f RunForm) (StartedRun, error) {
+	if err := o.do("%s %d by %s after %d, grades %v, year %d", f.Job, f.Plan, f.Person, f.Newest, f.ResetGrades, f.SchoolYear); err != nil {
+		return StartedRun{}, err
+	}
+	started := StartedRun{ID: 3, New: o.going == 0}
+	o.going = 3
+	return started, nil
+}
+
+func (o *fakeOffice) StopRun(_ context.Context, person string, id int64) error {
+	return o.do("stop %d by %s", id, person)
 }
 
 func (o *fakeOffice) Audit(_ context.Context, form AuditForm) (*AuditData, error) {
@@ -174,7 +223,7 @@ func newOfficeSite(t *testing.T, role config.Role) *site {
 	return b
 }
 
-var officePages = []string{"/", "/plans", "/plans/7", "/plans/7/review", "/pending", "/holds", "/holds/end?student=000123", "/review", "/rollover", "/audit", "/targets"}
+var officePages = []string{"/", "/plans", "/plans/7", "/plans/7/review", "/pending", "/holds", "/holds/end?student=000123", "/review", "/rollover", "/audit", "/targets", "/runs", "/runs/3", "/runs/3/now"}
 
 func TestTextIsEscaped(t *testing.T) {
 	b := newOfficeSite(t, config.RoleAdmin)
@@ -216,8 +265,8 @@ func forms(text string) string {
 func TestPagesOfficeForEachRole(t *testing.T) {
 	for role, want := range map[config.Role]map[string]string{
 		config.RoleViewer:   {},
-		config.RoleOperator: {"/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end"},
-		config.RoleAdmin: {"/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end",
+		config.RoleOperator: {"/": "/plans/new", "/rollover": "/rollover/preview /rollover/finish", "/runs/3": "/plans/7/apply", "/runs/3/now": "/plans/7/apply", "/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end"},
+		config.RoleAdmin: {"/": "/plans/new", "/rollover": "/rollover/preview /rollover/finish", "/runs/3": "/plans/7/apply", "/runs/3/now": "/plans/7/apply", "/plans/7": "/plans/7/approve /plans/7/reject", "/holds": "/holds/add", "/holds/end?student=000123": "/holds/end",
 			"/targets": "/targets/switch /targets/switch"},
 	} {
 		b := newOfficeSite(t, role)
@@ -280,11 +329,11 @@ func TestDecide(t *testing.T) {
 	}
 
 	text := body(t, b.get("/plans/7?done=approved"))
-	if !strings.Contains(text, "The plan is approved.") || !strings.Contains(text, "enrollwright apply 7") || strings.Contains(text, "/plans/7/approve") {
+	if !strings.Contains(text, "The plan is approved.") || !strings.Contains(text, "Apply this plan") || strings.Contains(text, "/plans/7/approve") {
 		t.Errorf("the approved plan:\n%s", text)
 	}
 	b.office.state = planstore.StatePartial
-	if text := body(t, b.get("/plans/7")); forms(text) != "" || !strings.Contains(text, "1 of them made") || strings.Count(text, "<td>Yes</td>") != 1 {
+	if text := body(t, b.get("/plans/7")); forms(text) != "/plans/7/apply" || !strings.Contains(text, "Go on with this plan") || !strings.Contains(text, "1 of them made") || strings.Count(text, "<td>Yes</td>") != 1 {
 		t.Errorf("the plan that started:\n%s", text)
 	}
 	b.wantText(b.get("/plans/9"), http.StatusNotFound, "There is no such plan")

@@ -73,7 +73,7 @@ func TestResetOnTheDashboard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		options := dashboardOptions(work.files, settings.Dashboard, work.log)
+		options := dashboardOptions(work.files, settings.Dashboard, nil, work.log)
 		options.SourceURL = "https://example.org/source"
 		dashboard, err := web.New(options)
 		if err != nil {

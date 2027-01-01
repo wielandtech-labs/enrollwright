@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/wielandtech-labs/enrollwright/internal/apply"
+	"github.com/wielandtech-labs/enrollwright/internal/audit"
 	"github.com/wielandtech-labs/enrollwright/internal/config"
+	"github.com/wielandtech-labs/enrollwright/internal/core"
 	"github.com/wielandtech-labs/enrollwright/internal/importer"
 	"github.com/wielandtech-labs/enrollwright/internal/planstore"
 	"github.com/wielandtech-labs/enrollwright/internal/preview"
@@ -28,7 +30,8 @@ import (
 // checkEvery is how often the scheduler looks at the clock and the export folder.
 const checkEvery = time.Minute
 
-// scheduler starts runs by time or when an export arrives, one after the other.
+// scheduler starts runs by time, when an export arrives or when a person asks for one
+// on the dashboard, one after the other.
 // Its messages never say anything about a student.
 type scheduler struct {
 	files          serviceFiles
@@ -45,26 +48,45 @@ type scheduler struct {
 
 	seen, tried string // what importer.Waiting said at the last look and run
 	complained  map[string]string
+
+	requests chan *runRequest // from the dashboard
+	ended    chan struct{}    // closed when run returns
+	now      currentRun
 }
 
 func newScheduler(files serviceFiles, settings *config.Settings, account string, info, problems *log.Logger) *scheduler {
 	return &scheduler{
 		files: files, settings: settings, person: "enrollwright service (" + account + ")",
 		info: info, problems: problems, complained: map[string]string{},
+		requests: make(chan *runRequest), ended: make(chan struct{}),
 	}
 }
 
 // run returns when the context ends, after the change that is being made.
 func (s *scheduler) run(ctx context.Context) {
+	defer close(s.ended)
 	for {
 		s.check(ctx)
-		now := time.Now()
-		timer := time.NewTimer(now.Truncate(checkEvery).Add(checkEvery).Sub(now))
+		if !s.untilNextCheck(ctx) {
+			return
+		}
+	}
+}
+
+// untilNextCheck does what people ask for meanwhile. It returns false if the context
+// ended.
+func (s *scheduler) untilNextCheck(ctx context.Context) bool {
+	now := time.Now()
+	timer := time.NewTimer(now.Truncate(checkEvery).Add(checkEvery).Sub(now))
+	defer timer.Stop()
+	for {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return
+			return false
 		case <-timer.C:
+			return true
+		case request := <-s.requests:
+			s.answer(ctx, request)
 		}
 	}
 }
@@ -80,13 +102,7 @@ func (s *scheduler) complain(about, text string) {
 
 // check starts the run that is due, if there is one.
 func (s *scheduler) check(ctx context.Context) {
-	loaded, err := config.Load(s.files.settings)
-	if s.mistake = err; err == nil {
-		s.settings = loaded
-		s.complain("settings", "")
-	} else {
-		s.complain("settings", fmt.Sprintf("The settings can't be used, so runs will fail: %v", err))
-	}
+	s.load()
 	if s.settings.Schedule == nil {
 		s.planned, s.zone = config.Schedule{}, s.settings.District.Timezone.String()
 		return
@@ -125,6 +141,26 @@ func (s *scheduler) check(ctx context.Context) {
 		if s.start(ctx, store.ServiceRun{Reason: store.RunNewExport}, s.makePlan) {
 			s.tried = export
 		}
+	}
+}
+
+// waiting returns what importer.Waiting says, or nothing if it fails.
+func (s *scheduler) waiting() string {
+	export, err := importer.Waiting(s.settings.Source)
+	if err != nil {
+		return ""
+	}
+	return export
+}
+
+// load reads the settings again.
+func (s *scheduler) load() {
+	loaded, err := config.Load(s.files.settings)
+	if s.mistake = err; err == nil {
+		s.settings = loaded
+		s.complain("settings", "")
+	} else {
+		s.complain("settings", fmt.Sprintf("The settings can't be used, so runs will fail: %v", err))
 	}
 }
 
@@ -199,8 +235,8 @@ func (s *scheduler) savedSlot(ctx context.Context) (slot string, err error) {
 // work does what a run is for. It fills in the outcome, the detail and the plan.
 type work func(context.Context, *store.Store, *store.ServiceRun) error
 
-// start does one run, from taking the database's lock to giving it back. Every run
-// of the service goes through here. It returns false if the run could not begin, so
+// start does one run by itself, from taking the database's lock to giving it back. It
+// returns false if the run could not begin, so
 // that it is tried again.
 func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool {
 	// Look without the lock first, so that this doesn't get in the way of the
@@ -239,35 +275,67 @@ func (s *scheduler) start(ctx context.Context, r store.ServiceRun, do work) bool
 			return true
 		}
 	}
-	r.StartedAt = time.Now()
-	if r.ID, err = db.StartServiceRun(ctx, r); err != nil {
+	if err := s.carryOut(ctx, db, r, do, func(int64) {}); err != nil {
 		s.complain("lock", err.Error())
 		return false
 	}
+	return true
+}
+
+// carryOut does one run in an open database. Every run goes through here. It calls
+// began with the run's ID once that is saved. If there is an error, nothing was done.
+func (s *scheduler) carryOut(ctx context.Context, db *store.Store, r store.ServiceRun, do work, began func(id int64)) (err error) {
+	r.StartedAt = time.Now()
+	if r.ID, err = db.StartServiceRun(ctx, r); err != nil {
+		return err
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.now.begin(r.ID, cancel)
+	defer s.now.end()
+	began(r.ID)
 	name := map[store.RunReason]string{
 		store.RunSchedule: "Run for " + r.Slot, store.RunNewExport: "Run for a new export", store.RunResume: "Going on after a stop",
+		store.RunPerson: "Run started on the dashboard",
 	}[r.Reason]
 	s.info.Printf("%s: started.", name)
 
-	err = do(ctx, db, &r)
+	err = do(run, db, &r)
+	stopper := s.now.stoppedBy()
 	switch {
-	case err != nil && ctx.Err() != nil:
-		r.Outcome, r.Detail = store.RunInterrupted, "The service was stopped."
+	case err != nil && run.Err() != nil:
+		r.Outcome, r.Detail = store.RunInterrupted, ""
 	case err != nil:
 		r.Outcome, r.Detail = failure(err)
+	}
+	if r.Outcome == store.RunInterrupted {
+		why := "The service was stopped."
+		switch {
+		case stopper != "":
+			r.Outcome, why = store.RunStopped, "Someone stopped the run."
+		case r.Reason != store.RunPerson && r.PlanID != 0:
+			why += " It goes on with the rest when it starts again."
+		}
+		r.Detail = strings.TrimSpace(r.Detail + " " + why)
 	}
 	r.FinishedAt = time.Now()
 	logger := s.problems
 	switch r.Outcome {
-	case store.RunPreviewed, store.RunNothing, store.RunPlanReady, store.RunApplied, store.RunInterrupted:
+	case store.RunPreviewed, store.RunNothing, store.RunPlanReady, store.RunApplied, store.RunInterrupted, store.RunStopped:
 		logger = s.info
 	}
 	logger.Printf("%s: %s. %s", name, strings.ReplaceAll(string(r.Outcome), "_", " "), r.Detail)
 	// Stopping the service must not lose how the run ended.
-	if err := db.FinishServiceRun(context.WithoutCancel(ctx), r); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	if stopper != "" {
+		if err := s.record(ctx, db, audit.Event{Kind: kindStopRun, PlanID: r.PlanID, Person: stopper, Reason: fmt.Sprintf("Run %d of the service.", r.ID)}); err != nil {
+			s.problems.Print(reasonOf(err))
+		}
+	}
+	if err := db.FinishServiceRun(ctx, r); err != nil {
 		s.problems.Print(err)
 	}
-	return true
+	return nil
 }
 
 // rolloverOpen reports whether a run has to wait, because an import, a plan or a
@@ -305,7 +373,7 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 	}
 	opts := previewOptions{secrets: s.files.secrets}
 	var notes bytes.Buffer
-	defer s.pass(&notes)
+	defer func() { s.pass(&notes) }()
 	if !on {
 		// Saving a plan would make usernames permanent, while the templates may
 		// still be tried out.
@@ -373,7 +441,7 @@ func (s *scheduler) retryResets(ctx context.Context, db *store.Store, keys *secr
 		return // don't read the directories for nothing
 	}
 	var notes bytes.Buffer
-	defer s.pass(&notes)
+	defer func() { s.pass(&notes) }()
 	var list []reset.Retried
 	err = resetIn(ctx, db, keys, s.settings, s.files.secrets, s.person, &notes, func(in reset.Input) (err error) {
 		list, err = reset.Retry(ctx, in)
@@ -396,7 +464,8 @@ func (s *scheduler) retryResets(ctx context.Context, db *store.Store, keys *secr
 	}
 }
 
-// apply carries out the run's plan, which must be one that needs no approval.
+// apply carries out the run's plan, which must be one that needs no approval, or that
+// a person asked for.
 func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.ServiceRun) error {
 	keys, err := secrets.Open(s.files.secrets)
 	if err != nil {
@@ -406,7 +475,26 @@ func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.Service
 	if err := db.SetServiceRunPlan(ctx, r.ID, r.PlanID); err != nil {
 		return err
 	}
-	report, _, err := applyIn(ctx, db, keys, s.settings, s.person, applyOptions{secrets: s.files.secrets, id: r.PlanID})
+	person, opts := s.person, applyOptions{settings: s.files.settings, database: s.files.database, secrets: s.files.secrets, id: r.PlanID}
+	byPerson := r.Reason == store.RunPerson
+	if byPerson {
+		person = r.Person
+		p, err := db.Plan(ctx, r.PlanID)
+		if err != nil {
+			return err
+		}
+		opts.rollover = p.RolloverYear != 0
+	}
+	report, schools, err := applyIn(ctx, db, keys, s.settings, person, opts)
+	if report != nil {
+		// Even if the run was cut short.
+		skips := make([]store.RunSkip, len(report.Skipped))
+		for i, skip := range report.Skipped {
+			skips[i] = store.RunSkip{StudentNumber: skip.StudentNumber, Target: report.Plan.TargetNames[skip.Target],
+				Kind: string(skip.Kind), Reason: skip.Why, Changes: skip.Changes}
+		}
+		err = errors.Join(err, db.SaveRunSkips(context.WithoutCancel(ctx), r.ID, skips))
+	}
 	switch {
 	case errors.Is(err, apply.ErrTargetsOff):
 		r.Outcome = store.RunPlanReady
@@ -415,6 +503,9 @@ func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.Service
 	case errors.Is(err, apply.ErrNeedsApproval):
 		r.Outcome = store.RunNeedsApproval
 		r.Detail = fmt.Sprintf("Plan %d is now over a limit, because the directory changed. Nothing was changed. Run \"enrollwright plan create\", then approve that plan.", r.PlanID)
+		if byPerson {
+			r.Detail = fmt.Sprintf("Plan %d is now over a limit, because the directory changed. Nothing was changed. Make a new plan, then approve that one.", r.PlanID)
+		}
 		return nil
 	case err != nil:
 		return err
@@ -425,7 +516,6 @@ func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.Service
 		r.Outcome = store.RunApplied
 	case ctx.Err() != nil:
 		r.Outcome = store.RunInterrupted
-		r.Detail += " The service was stopped. It goes on with the rest when it starts again."
 	default:
 		r.Outcome = store.RunPartial
 		if report.Stopped != "" {
@@ -434,7 +524,15 @@ func (s *scheduler) apply(ctx context.Context, db *store.Store, r *store.Service
 		if len(report.Off) > 0 {
 			r.Detail += " Some targets are turned off."
 		}
-		r.Detail += fmt.Sprintf(" To see why the rest was not made, run \"enrollwright apply %d\".", r.PlanID)
+		if !byPerson {
+			r.Detail += fmt.Sprintf(" To try the rest again, run \"enrollwright apply %d\".", r.PlanID)
+		}
+	}
+	if year := report.Plan.RolloverYear; year != 0 && report.Done() {
+		r.Detail += fmt.Sprintf(" The rollover of %d is finished. Later runs handle grade changes as usual.", year)
+	}
+	if len(schools) > 0 {
+		r.Detail += "\nSome students have new passwords. To print them for each school, run these on the server:\n" + strings.Join(exportCommands(opts, schools), "\n")
 	}
 	return nil
 }
@@ -464,7 +562,7 @@ func (s *scheduler) cutOff(ctx context.Context) (id int64, err error) {
 	}
 	defer func() { err = errors.Join(err, view.Close()) }()
 	last, err := view.ServiceRuns(ctx, 1)
-	if err != nil || len(last) == 0 || last[0].PlanID == 0 ||
+	if err != nil || len(last) == 0 || last[0].PlanID == 0 || last[0].Reason == store.RunPerson ||
 		last[0].Outcome != "" && last[0].Outcome != store.RunInterrupted {
 		return 0, err
 	}
@@ -507,9 +605,9 @@ func (s *scheduler) anyTargetOn(ctx context.Context, db *store.Store) (on bool, 
 	return on, nil
 }
 
-// pass logs the warnings of a run. They name files, rows and settings, but no
-// student.
-func (s *scheduler) pass(notes *bytes.Buffer) {
+// pass logs the warnings of a run, and returns them. They name files, rows and
+// settings, but no student.
+func (s *scheduler) pass(notes *bytes.Buffer) []string {
 	var kept []string
 	for line := range strings.Lines(notes.String()) {
 		line = strings.TrimRight(line, "\n")
@@ -520,6 +618,7 @@ func (s *scheduler) pass(notes *bytes.Buffer) {
 	if len(kept) > 0 {
 		s.problems.Print(strings.Join(kept, "\n"))
 	}
+	return kept
 }
 
 func failure(err error) (store.RunOutcome, string) {
@@ -540,6 +639,7 @@ func reasonOf(err error) string {
 	}
 	for _, known := range []error{
 		preview.ErrNoStudents, planstore.ErrExpired, planstore.ErrEdited, planstore.ErrOtherKey, planstore.ErrWrongState,
+		audit.ErrNotSent, audit.ErrResultNotSaved, core.ErrNewPlan,
 	} {
 		if errors.Is(err, known) {
 			return known.Error() + "."

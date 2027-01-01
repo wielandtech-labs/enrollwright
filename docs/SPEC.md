@@ -214,7 +214,7 @@ There is no automatic rollback. The audit log holds the old OU, status and group
 
 ### Background service
 
-`enrollwright serve --config PATH [--db PATH] [--secrets PATH]` runs until it is stopped. It starts runs on a schedule, serves the [dashboard](#dashboard-sign-in), or both, depending on which of the two sections the settings have. With neither, it refuses to start. [The setup guide](background-service.md) covers Windows and Linux.
+`enrollwright serve --config PATH [--db PATH] [--secrets PATH]` runs until it is stopped. It starts runs on a schedule, serves the [dashboard](#dashboard-sign-in) and the runs that people start there, or both, depending on which of the two sections the settings have. With neither, it refuses to start. [The setup guide](background-service.md) covers Windows and Linux.
 
 ```yaml
 schedule:
@@ -226,7 +226,7 @@ schedule:
 A run imports the export and makes a plan, with the same code and limits as `import` and `plan create`.
 
 - **Before any target is turned on,** a run only imports and previews. It saves no plan, because a saved plan makes its usernames permanent, and the templates may still change.
-- **Applying:** with `auto_apply: true`, a run applies its plan if the plan is `ready`. A plan that needs approval is never applied by the service, not even after a person approved it. That person applies it with `enrollwright apply`. The limits are checked again when the plan is applied, as always.
+- **Applying:** with `auto_apply: true`, a run applies its plan if the plan is `ready`. A plan that needs approval is never applied by the service by itself, not even after a person approved it. A person applies it on the [dashboard](#starting-runs-on-the-dashboard) or with `enrollwright apply`. The limits are checked again when the plan is applied, as always.
 - **Password resets** that didn’t reach every account are [tried again](#password-resets) at the start of each run, whatever `auto_apply` says, because a person asked for them. Nothing is tried until a target is turned on. The messages only count them.
 - **One run at a time:** a run takes the [database lock](#database-file). If another command has it, the run waits and tries again each minute.
 - **During a rollover:** while [a rollover plan](#year-rollover) is approved or started, a run that is due waits and says so. It starts once the rollover is done or its plan has expired.
@@ -236,10 +236,11 @@ A run imports the export and makes a plan, with the same code and limits as `imp
 - **Failed runs** are not repeated until the next time or the next export.
 - **Settings** are read again before each run. If they have a mistake, runs fail with a message until it is corrected. Only changes to the `dashboard` section other than its roles need a restart. Changing the schedule doesn’t make saved plans unusable.
 - **Stopping** lets the current change finish, for up to five minutes. The plan stays `applying` or `partial`, so it can go on.
-- **After a stop or a crash during a run,** the service goes on with the plan that it was applying when it starts again. It does so only if `auto_apply` is still on, the plan is still usable and it never needed approval. Any other plan waits for a person.
+- **After a stop or a crash during a run,** the service goes on with the plan that it was applying when it starts again. It does so only if `auto_apply` is still on, the plan is still usable and it never needed approval. Any other plan waits for a person, and so does a run that a person started or stopped.
+- **A run that a crash cut off** is marked as `interrupted` when the service starts again. Its end is unknown.
 - **Credentials** that others can read stop the service when it starts, and make a run fail later.
 
-The service writes its messages to the Windows event log, or to the journal on Linux. They have numbers of changes, reasons and commands to run next, but never a student’s name or number. The database keeps the time, reason and outcome of each run. The audit log and the plans name `enrollwright service (ACCOUNT)` as the person.
+The service writes its messages to the Windows event log, or to the journal on Linux. They have numbers of changes, reasons and commands to run next, but never a student’s name or number. The database keeps the time, reason and outcome of each run, and the changes it did not make. The audit log and the plans name `enrollwright service (ACCOUNT)` as the person, or the person who started the run on the dashboard.
 
 `enrollwright service install --config PATH [--db PATH] [--secrets PATH] [--account NAME]` makes it a Windows service that starts with Windows, and `service start`, `service stop` and `service remove` control it. They need an administrator.
 
@@ -1078,7 +1079,7 @@ The log answers who changed an account, when and why.
 - An event holds the time in UTC, run, plan, target, student number, type of change, field names, reason, the person who started the run, the approver and the result. The approver is empty if the plan needed no approval. Each start of `apply` is a new run, so a resumed plan has several.
 - Old and new values are kept only for OU, status and groups. Passwords never are. An event that contains the change’s password is refused, unless the district uses the student number as the password.
 - The result is one of a few fixed words, such as `ok`, `refused` or `failed`. A directory’s own error message can contain a name, and the log can’t be cleaned up later.
-- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a rollover that a person [ended](#running-the-rollover), a [graduation year](#graduation-year) that a person set, a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, [accepted exports](#accepting-an-export-over-a-limit), and requests on the [help desk page](#help-desk-page).
+- The log also takes events that change no account, such as [sign-ins](#dashboard-sign-in), printed password sheets, a missed [rollover window](#year-rollover), a rollover that a person [ended](#running-the-rollover), a [graduation year](#graduation-year) that a person set, a new account [allowed](#deleted-accounts) in place of a deleted one, a [scan](#adopting-existing-accounts) for existing accounts and each `no`, [accepted exports](#accepting-an-export-over-a-limit), requests on the [help desk page](#help-desk-page), and runs that a person [started or stopped](#starting-runs-on-the-dashboard) on the dashboard (`start_run` and `stop_run`).
 - `enrollwright audit search --student-number N --since DATE --format csv` shows events. Dates are in UTC, and each option can be left out.
 
 Each event carries a code (HMAC-SHA256) made with the audit key from its contents and the code of the event before it. `enrollwright audit verify` checks them all and names the first bad event. It can’t notice:
@@ -1127,7 +1128,7 @@ dashboard:
 **Who gets in**
 
 - The ID token must be signed by Microsoft or Google, be for this app and this sign-in, and come from the district's tenant or domain.
-- A viewer can read, an operator can also approve plans and add or end holds, and an admin can also turn targets on or off and [reset passwords](#help-desk-page). The settings file can't be edited in the dashboard. Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
+- A viewer can read, an operator can also approve plans, [start and stop runs](#starting-runs-on-the-dashboard) and add or end holds, and an admin can also turn targets on or off and [reset passwords](#help-desk-page). The settings file can't be edited in the dashboard. Someone with several of these roles gets the highest one. The help desk role is separate from them: it only allows resets, in the schools listed with it. Someone in several help desk groups gets the schools of all of them.
 - Microsoft roles never go by email address, because Microsoft says [not to use one to decide access](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). Google's ID tokens don't list groups. If an address in `roles` is given to another person later, that person gets the role, so remove staff who leave.
 - Roles are read from the settings on every request. A change to any other dashboard setting needs a restart. Until then, or while the settings file has a mistake, nobody can use the dashboard, except someone who already used an emergency link.
 - Every 10 minutes the browser is sent to Microsoft or Google to confirm the sign-in, without asking the person. A lost group or a closed account therefore takes effect within 15 minutes, once the provider itself knows about it.
@@ -1154,25 +1155,47 @@ dashboard:
 
 | Page | What it shows | Who can change something |
 | --- | --- | --- |
-| Home | The last import, the last scheduled run, the plans that wait for approval or can be applied, and warnings | |
-| Plans | Every plan, newest first. A plan has the limits it is over at the top, then a summary, then its changes, with filters for school, change and target | Operators approve or reject |
+| Home | The last import, the last run, the plans that wait for approval or can be applied, and warnings | Operators import the export and make a plan |
+| Plans | Every plan, newest first. A plan has the limits it is over at the top, then a summary, then its changes, with filters for school, change and target | Operators approve, reject or apply |
+| Runs | Every run of the service, newest first: who or what started it, its progress, its result, and the changes it did not make | Operators stop a run or go on with its plan |
 | Pending disables | The students whose accounts will be turned off later, from the last preview or run | |
 | Holds | The current [holds](#account-lifecycle) | Operators add and end them |
 | Review items | What the last preview or run could not decide | |
-| Rollover | The [status](#year-rollover), the newest rollover plan and the students who [did not simply move up](#exceptions) | Operators approve the plan |
+| Rollover | The [status](#year-rollover), the newest rollover plan and the students who [did not simply move up](#exceptions) | Operators preview and finish the rollover |
 | Audit log | The [events](#audit-log), newest first, by student number and day | |
 | Targets | Which targets are on, and who turned them on | Admins |
 
 - **Who sees what:** viewers, operators and admins see every page, with the names, usernames and email addresses of students. The help desk role sees only [its own page](#help-desk-page).
 - **Approving** needs a reason. If the plan turns accounts off, the person also types how many. It is the number of accounts, so a student with accounts in two directories counts as two. With a wrong number, nothing is approved. A reason to reject is optional.
 - **A plan that has changed:** all rules for [saved plans](#saved-plans) are checked again when the form is sent. If the plan expired while the page was open, the page says why and how to make a new one.
-- **During a run** a form waits up to 30 seconds for the database. Then it changes nothing and says that a run is in progress.
+- **During a run** any other form waits up to 30 seconds for the database. Then it changes nothing and says that a run is in progress.
 - **Turning a target on** needs a tick that a preview or a plan was looked at. It is refused if the settings name another directory by then than the page showed.
-- **Starting something:** the dashboard doesn't make or apply plans yet. Each plan shows the command that goes on with it.
 - **Errors** from a directory or the database are not repeated on a page or in the output of `serve`, because they can hold a name. The output names a command that shows them.
 - **Without scripts** every page works. With them, a filter changes the list without loading the page again.
 - **Accessibility:** every page works with the keyboard alone. `make test-browser` opens the pages in Chrome, light and dark and in a wide and a narrow window, and checks them against the rules of WCAG 2.1 AA that [axe-core](https://github.com/dequelabs/axe-core) can test. A program can't find every problem.
 - **Speed:** lists have 100 rows on a page. A plan with 10,000 changes opens in less than two seconds.
+
+### Starting runs on the dashboard
+
+An operator can do everything from a new export to a finished rollover in the browser. Accepting a rejected export, linking existing accounts, allowing a new account in place of a deleted one and [printing password sheets](https://github.com/wielandtech-labs/enrollwright/issues/108) still need the command line.
+
+| Button | Page | Same as |
+| --- | --- | --- |
+| Import and make a plan | Home | `plan create` |
+| Apply this plan, Go on with this plan | A plan, or a run that applied one | `apply`, or `rollover apply` for a rollover plan |
+| Preview the rollover | Rollover | `rollover preview`. The person ticks the grades that get new passwords and, if the SIS has not clearly moved, the school year |
+| Finish the rollover | Rollover | `rollover finish` |
+| Stop this run | A run | Stopping the service, for this run only |
+
+- **The same rules hold** as for the command line: [limits and refusals](#limits-on-every-run), approval, the 24 hours of a plan, and the check for edits. They are checked before the run starts and again during it. The dashboard has no way around them.
+- **Carried out by the service.** The run goes on if the person closes the page or signs out. A `dashboard` section is enough, and no `schedule` is needed.
+- **One press, one run.** Each form has the number of the newest run when the page was made. If another one has started since, nothing starts, and the person sees that run. So pressing twice, or in two browsers, starts one run. If a command line has the database, the form waits up to 30 seconds and then starts nothing.
+- **A plan before any target is on** is saved too, with a warning that its usernames become permanent. A scheduled run saves none then.
+- **The page of a run** loads its state every 5 seconds. That doesn't count as use of the dashboard, so the [30 minutes](#dashboard-sign-in) without use still end the session.
+- **Stop** finishes the change that is being made. The plan can go on later.
+- **If the service stops or crashes,** the page of the run says so. It doesn't go on with a run that a person started, so an operator presses "Go on with this plan".
+- **Changes that were not made** are listed with the reason in Enrollwright's words, never with the directory's own error.
+- **Names:** the plan, the changes and the audit log have the sign-in name of the person who started the run. The audit log also has `start_run` and `stop_run`.
 
 ### Hosting student data
 
@@ -1276,7 +1299,7 @@ The dates are a proposal worked back from July 1 and depend on how many hours th
 | M5 Dashboard and installs | Web dashboard, reset page, Windows installer, alerts, guides | A technician who has not seen Enrollwright installs it from the guide |
 | Later | Infinite Campus and Skyward presets, hosted dashboard, direct SIS APIs, staff accounts | Decided after pilots |
 
-The dashboard shows and approves plans. Making and applying one, and the steps of the rollover, still need the command line until [issue #100](https://github.com/wielandtech-labs/enrollwright/issues/100) is done.
+The dashboard shows, makes, approves and applies plans, also for the rollover. Printing password sheets there is planned in [issue #108](https://github.com/wielandtech-labs/enrollwright/issues/108).
 
 ## Open questions
 

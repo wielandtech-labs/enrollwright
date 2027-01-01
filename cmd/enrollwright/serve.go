@@ -144,9 +144,12 @@ func serve(ctx context.Context, files serviceFiles, settings *config.Settings, s
 	if err != nil {
 		return err
 	}
+	// Without a schedule it only waits, for a schedule that is added later and for the
+	// runs that people ask for on the dashboard.
+	runs := newScheduler(files, settings, account, logs.info, logs.problems)
 	var dashboard *dashboardServer
 	if settings.Dashboard != nil {
-		if dashboard, err = newDashboard(files, settings.Dashboard, keys, logs.problems); err != nil {
+		if dashboard, err = newDashboard(files, settings.Dashboard, keys, runs, logs.problems); err != nil {
 			return err
 		}
 	}
@@ -178,8 +181,7 @@ func serve(ctx context.Context, files serviceFiles, settings *config.Settings, s
 		_, _ = fmt.Fprintln(stdout, describeSchedule(settings))
 	}
 	ready()
-	// Without a schedule this only waits, so that one can be added later.
-	newScheduler(files, settings, account, logs.info, logs.problems).run(ctx)
+	runs.run(ctx)
 	return <-failed
 }
 
@@ -201,7 +203,7 @@ func describeSchedule(settings *config.Settings) string {
 // dashboardServer is the dashboard, ready to listen.
 type dashboardServer struct{ http.Server }
 
-func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.Store, logger *log.Logger) (*dashboardServer, error) {
+func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.Store, runs *scheduler, logger *log.Logger) (*dashboardServer, error) {
 	build := currentBuild()
 	info, _ := debug.ReadBuildInfo()
 	sourceURL, err := build.sourceURL(source, info)
@@ -218,7 +220,7 @@ func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.
 			return nil, err
 		}
 	}
-	options := dashboardOptions(files, settings, logger)
+	options := dashboardOptions(files, settings, runs, logger)
 	options.ClientSecret, options.Version, options.SourceURL = clientSecret, build.version, sourceURL
 	pages, err := web.New(options)
 	if err != nil {
@@ -253,9 +255,9 @@ func (d *dashboardServer) serve(ctx context.Context, listener net.Listener) erro
 }
 
 // dashboardOptions connects the dashboard to the settings, database and audit log.
-func dashboardOptions(files serviceFiles, settings *config.Dashboard, logger *log.Logger) web.Options {
+func dashboardOptions(files serviceFiles, settings *config.Dashboard, runs *scheduler, logger *log.Logger) web.Options {
 	return web.Options{
-		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger}, Office: officeWork{files},
+		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger}, Office: officeWork{files, runs},
 		Access: func() (config.Access, error) {
 			return currentAccess(files.settings, settings.DashboardServer)
 		},
@@ -299,7 +301,8 @@ func loadCertificate(path string, keys *secrets.Store) (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil
 }
 
-// updateDatabase brings the database's tables up to date. If a command is
+// updateDatabase brings the database's tables up to date, and marks runs that a crash
+// ended. If a command is
 // running, that command has done it.
 func updateDatabase(ctx context.Context, path string) error {
 	db, err := store.OpenExisting(ctx, path)
@@ -309,7 +312,8 @@ func updateDatabase(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	return db.Close()
+	// Nothing else can be running now.
+	return errors.Join(db.CloseCutOffRuns(ctx), db.Close())
 }
 
 // withSignIns opens the database and the audit log for one short use. Reading

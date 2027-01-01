@@ -246,25 +246,34 @@ func printRolledOver(r *apply.Report, opts applyOptions, schools []string, stdou
 	}
 	if len(schools) > 0 {
 		b.WriteString("\nSome students have new passwords. To print them for each school:\n")
-		others := ""
-		if opts.database != defaultDatabase {
-			others += fmt.Sprintf(" --db %q", opts.database)
-		}
-		if opts.secrets != defaultSecrets {
-			others += fmt.Sprintf(" --secrets %q", opts.secrets)
-		}
-		for _, school := range schools {
-			name := strings.Map(func(r rune) rune {
-				if unicode.IsLetter(r) || unicode.IsDigit(r) {
-					return r
-				}
-				return '-'
-			}, school)
-			_, _ = fmt.Fprintf(&b, "  enrollwright passwords export --school %q --out %q --config %q%s\n", school, "passwords-"+name+".html", opts.settings, others)
+		for _, command := range exportCommands(opts, schools) {
+			b.WriteString("  " + command + "\n")
 		}
 	}
 	_, err := io.WriteString(stdout, b.String())
 	return err
+}
+
+// exportCommands returns the command that prints the new passwords of each school.
+func exportCommands(opts applyOptions, schools []string) []string {
+	others := ""
+	if opts.database != defaultDatabase {
+		others += fmt.Sprintf(" --db %q", opts.database)
+	}
+	if opts.secrets != defaultSecrets {
+		others += fmt.Sprintf(" --secrets %q", opts.secrets)
+	}
+	commands := make([]string, len(schools))
+	for i, school := range schools {
+		name := strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return r
+			}
+			return '-'
+		}, school)
+		commands[i] = fmt.Sprintf("enrollwright passwords export --school %q --out %q --config %q%s", school, "passwords-"+name+".html", opts.settings, others)
+	}
+	return commands
 }
 
 // openConnectors opens the targets that are turned on, for writing. If pin is not

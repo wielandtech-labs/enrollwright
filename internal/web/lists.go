@@ -127,20 +127,27 @@ func (s *Server) endHold(w http.ResponseWriter, r *http.Request, v visitor) {
 
 type rolloverPage struct {
 	*RolloverData
+	Grades  []gradeChoice
 	Filters filters
 	Rows    []preview.ReviewReport
 	Pager   pager
 }
 
 func (s *Server) rolloverPage(w http.ResponseWriter, r *http.Request, v visitor) {
+	s.showRollover(w, r, v, http.StatusOK, doneNote(r))
+}
+
+func (s *Server) showRollover(w http.ResponseWriter, r *http.Request, v visitor, status int, note string) {
 	data, err := s.Office.Rollover(r.Context())
 	if err != nil {
 		s.cantRead(w, r, v, "Rollover", err)
 		return
 	}
-	list := newReviewPage(data.Exceptions, r)
-	s.render(w, http.StatusOK, "rollover.html", page{Title: fmt.Sprintf("Rollover of %d", data.Year), Visitor: v, At: "/rollover",
-		Data: rolloverPage{data, list.Filters, list.Rows, list.Pager}})
+	address := *r.URL
+	address.Path = "/rollover" // not that of a form
+	list := newReviewPage(data.Exceptions, &address)
+	s.render(w, status, "rollover.html", page{Title: fmt.Sprintf("Rollover of %d", data.Year), Visitor: v, At: "/rollover", Note: note,
+		Data: rolloverPage{data, gradeChoices(data.ResetGrades), list.Filters, list.Rows, list.Pager}})
 }
 
 type auditPage struct {

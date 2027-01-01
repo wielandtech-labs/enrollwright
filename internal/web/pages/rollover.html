@@ -1,4 +1,5 @@
 {{ template "top" . }}
+{{ $operator := .Visitor.May "operator" }}
 {{ with .Data }}
 {{ if .NeedsHelp }}<p class="warning"><strong>A person has to do something.</strong></p>{{ end }}
 {{ range .Text }}<p>{{ . }}</p>
@@ -7,6 +8,29 @@
 <p><a href="/plans/{{ .Plan.ID }}">Plan {{ .Plan.ID }}</a>: {{ state .Plan.State }}, {{ .Plan.Changes }} change{{ if ne .Plan.Changes 1 }}s{{ end }}, made on {{ when .Plan.CreatedAt }}</p>
 <h2>Students who did not simply move up</h2>
 {{ if .Exceptions }}{{ template "reviewlist" . }}{{ else }}<p>The plan lists none. Without an import from before the summer, it can't compare the grades.</p>{{ end }}
+{{ end }}
+{{ if and .CanPreview $operator }}<h2>Preview the rollover</h2>
+{{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/rollover/preview">
+<p>This imports the SIS export and saves a plan for the rollover. It changes no account. A person then approves the plan and applies it, on the plan's own page.{{ if .Plan }} If the new plan is different, the one above expires.{{ end }}</p>
+{{ if .NotMoved }}<p class="warning">In the last preview, {{ .NotMoved }}.</p>
+<div class="check"><input id="school-year" name="school-year" type="checkbox" value="{{ .SchoolYear }}"><label for="school-year">I checked the SIS. It shows the school year that ends in {{ .SchoolYear }}</label></div>{{ end }}
+<fieldset>
+<legend>New passwords for the students in these grades</legend>
+<p>These are the grades of the new school year. Choose none if nobody needs a new password.{{ if .WantsPasswords }} The settings say that some should get one.{{ end }}{{ if .ResetGrades }} An earlier plan has started to give them to grades {{ .ResetGrades }}, so the rest of these grades get them too.{{ end }}</p>
+<div class="boxes">{{ range .Grades }}<div class="check"><input id="grade-{{ .Grade }}" name="grade" type="checkbox" value="{{ .Grade }}"{{ if .Already }} checked{{ end }}><label for="grade-{{ .Grade }}">{{ .Grade }}</label></div>
+{{ end }}</div>
+</fieldset>
+<input type="hidden" name="newest" value="{{ .Now.Newest }}">
+<button>Preview the rollover</button>
+</form>{{ end }}
+{{ end }}
+{{ if and .CanFinish $operator }}<h2>Finish the rollover</h2>
+<form class="stack" method="post" action="/rollover/finish">
+<p id="finish-help">Only if some changes can't be made. Later runs try them again, but give nobody a new password for the rollover. Your name and the reason go in the audit log for good, so don't name a student.</p>
+<label for="finish-reason">Reason to finish</label>
+<input id="finish-reason" name="reason" maxlength="500" autocomplete="off" required aria-describedby="finish-help">
+<button>Finish the rollover</button>
+</form>
 {{ end }}
 {{ end }}
 {{ template "bottom" . }}

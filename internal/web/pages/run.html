@@ -1,0 +1,42 @@
+{{ template "top" . }}
+{{ $v := .Visitor }}
+{{ with .Data }}
+{{/* While it is going, the page loads this part again. Without scripts, the link does it. */}}
+<div id="run"{{ if .Going }} hx-get="/runs/{{ .ID }}/now" hx-trigger="every 5s" hx-select="#run" hx-swap="outerHTML"{{ end }}>
+<dl>
+<dt>State</dt><dd>{{ template "ended" . }}</dd>
+<dt>What it does</dt><dd>{{ job .Job }}</dd>
+<dt>Started</dt><dd>{{ when .StartedAt }} {{ if .Person }}by {{ .Person }}{{ else }}({{ reason .Reason }}){{ end }}</dd>
+{{ if not .FinishedAt.IsZero }}<dt>Ended</dt><dd>{{ when .FinishedAt }}</dd>{{ end }}
+{{ if .PlanID }}<dt>Plan</dt><dd><a href="/plans/{{ .PlanID }}">Plan {{ .PlanID }}</a></dd>
+{{ if or .IsApply .Made }}<dt>Progress</dt><dd>{{ .Made }} of {{ .Total }} changes of the plan are made</dd>{{ end }}{{ end }}
+</dl>
+{{ if .Going }}<p>{{ if and .IsApply (not .Made) }}It reads the directories and checks the limits first. This can take some minutes. {{ end }}<a id="again" href="/runs/{{ .ID }}">Look again</a></p>{{ end }}
+</div>
+{{ if .Going }}{{ if $v.May "operator" }}<form class="stack" method="post" action="/runs/{{ .ID }}/stop">
+<p id="stop-help">The change that is being made is finished first. The plan can go on later.</p>
+<button aria-describedby="stop-help">Stop this run</button>
+</form>{{ end }}
+{{ else }}
+{{ if .Detail }}{{ range .Lines }}<p>{{ . }}</p>
+{{ end }}{{ end }}
+{{ if and .GoOn ($v.May "operator") }}{{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/plans/{{ .PlanID }}/apply">
+<p id="go-on-help">This tries the changes that are left. One that is refused, or whose account changed, needs a new plan.</p>
+<input type="hidden" name="newest" value="{{ .Now.Newest }}">
+<button aria-describedby="go-on-help">Go on with this plan</button>
+</form>{{ end }}{{ end }}
+{{ if .Rows }}<h2>Not made</h2>
+<p>If one change for an account fails, the later ones for it are left out.</p>
+{{ template "count" .Pager }}
+<div class="scroll" role="region" aria-label="Not made" tabindex="0">
+<table>
+<thead><tr><th scope="col">Student</th><th scope="col">Number</th><th scope="col">School</th><th scope="col">Target</th><th scope="col">Change</th><th scope="col">Changes left out</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+{{ range .Rows }}<tr><th scope="row">{{ template "who" . }}</th><td>{{ .Number }}</td><td>{{ .School }}</td><td>{{ .Target }}</td><td>{{ plain .Kind }}</td><td class="number">{{ .Changes }}</td><td>{{ .Reason }}</td></tr>
+{{ end }}</tbody>
+</table>
+</div>
+{{ template "pages" .Pager }}{{ end }}
+{{ end }}
+{{ end }}
+{{ template "bottom" . }}
