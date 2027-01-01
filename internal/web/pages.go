@@ -34,6 +34,7 @@ type page struct {
 	Start    string
 	Token    string // on the emergency page
 	Limits   []helpdesk.Limit
+	Sheets   sheetNotices // on the home page
 	Desk     deskPage
 	Data     any // for the pages that only one template shows
 
@@ -96,6 +97,12 @@ func (s *Server) showHome(w http.ResponseWriter, r *http.Request, v visitor, sta
 			s.Log.Print("can't look for people who reached the limit of password resets: ", err)
 			p.Note += " Enrollwright can't tell whether someone reached the limit of password resets. Its output on the server has the reason."
 		}
+		opened, err := s.Sheets.SheetsOpened(r.Context(), s.Now().Add(-sheetNotice))
+		if err != nil {
+			s.Log.Print("can't look for people who opened password sheets: ", err)
+			p.Note += " Enrollwright can't tell who opened password sheets. Its output on the server has the reason."
+		}
+		p.Sheets = sheetNotices{opened[:min(len(opened), maxSheetNotices)], max(0, len(opened)-maxSheetNotices)}
 	}
 	data, err := s.Office.Home(r.Context())
 	if err != nil {

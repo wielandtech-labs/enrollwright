@@ -20,6 +20,7 @@
 {{ else }}
 {{ if .Detail }}{{ range .Lines }}<p>{{ . }}</p>
 {{ end }}{{ end }}
+{{ if and .NewPasswords ($v.May "reset") }}<p>You can also print the new passwords here: <a href="/sheets">Password sheets</a></p>{{ end }}
 {{ if and .GoOn ($v.May "operator") }}{{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/plans/{{ .PlanID }}/apply">
 <p id="go-on-help">This tries the changes that are left. One that is refused, or whose account changed, needs a new plan.</p>
 <input type="hidden" name="newest" value="{{ .Now.Newest }}">

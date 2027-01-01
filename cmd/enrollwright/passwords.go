@@ -43,8 +43,6 @@ Exit codes: 0 the page was written, 2 the settings or arguments were rejected,
 
 const passwordsReminder = "Privacy reminder: anyone who has this file can sign in as these students. Print it, then delete it. Never email it or post it."
 
-const kindPrintPasswords audit.Kind = "print_passwords"
-
 type passwordsOptions struct {
 	settings, database, secrets, school, out string
 }
@@ -119,53 +117,29 @@ func exportPasswords(ctx context.Context, opts passwordsOptions, stdout, stderr 
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	sheet, err := passwords.ReadSheet(ctx, &db.View, keys, opts.school, time.Now())
-	if err != nil {
-		return err
-	}
-	for _, left := range []struct {
-		numbers []string
-		why     string
-	}{
-		{sheet.Unclear, "the result of the change is not known. Go on with the plan to finish it"},
-		{sheet.Unreadable, "the data key was lost or changed, so the password can't be read. Reset it in the directory"},
-	} {
-		if len(left.numbers) > 0 {
-			_, _ = fmt.Fprintf(stderr, "Left out student %s: %s.\n", strings.Join(left.numbers, ", "), left.why)
+	sheet, err := passwords.OpenSheet(ctx, db, keys, passwords.Opening{Person: person, School: opts.school}, time.Now)
+	if sheet != nil {
+		for _, left := range sheet.LeftOut() {
+			_, _ = fmt.Fprintf(stderr, "Left out student %s: %s.\n", strings.Join(left.Numbers, ", "), left.Why)
 		}
 	}
-	count := sheet.Count()
-	if count == 0 {
+	if errors.Is(err, passwords.ErrNothing) {
 		return fmt.Errorf("school %s has no first passwords to print, so no file was written. They are erased 14 days after they were made", opts.school)
 	}
-	page, err := sheet.HTML()
 	if err != nil {
 		return err
 	}
-
 	log, err := audit.Open(ctx, db, keys, time.Now)
 	if err != nil {
 		return err
 	}
-	event := audit.Event{
-		Kind: kindPrintPasswords, Person: person, Result: audit.ResultStarted,
-		Reason: fmt.Sprintf("First passwords of school %s, %d in all.", opts.school, count),
-	}
-	// First the log: nobody gets passwords without a record of it.
-	if err := log.Record(ctx, event); err != nil {
-		return fmt.Errorf("no file was written, because the audit log could not be: %w", err)
-	}
-	writeErr := writeNew(opts.out, page)
-	event.Result = audit.ResultOK
-	if writeErr != nil {
-		event.Result = audit.ResultFailed
-	}
-	if err := errors.Join(writeErr, log.Record(context.WithoutCancel(ctx), event)); err != nil {
+	writeErr := writeNew(opts.out, sheet.Page)
+	if err := errors.Join(writeErr, log.Record(context.WithoutCancel(ctx), sheet.Result(writeErr == nil))); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(stderr, passwordsReminder)
 	_, err = fmt.Fprintf(stdout, "Wrote %s with the first passwords of %d students. The first of them is erased on %s.\n",
-		opts.out, count, localTime(sheet.Expires, settings))
+		opts.out, sheet.Count(), localTime(sheet.Expires, settings))
 	return err
 }
 

@@ -1,0 +1,22 @@
+{{ template "top" . }}
+<p>A sheet has the first passwords of a school’s new accounts, and the new ones from the rollover, with one slip to cut out for each student. It opens in a new tab. Print it from the browser, then close the tab.</p>
+<p>Anyone who sees a sheet can sign in as these students. The audit log records each time that someone opens one. Passwords are erased 14 days after they were made.</p>
+{{ if .Data }}<div class="scroll" role="region" aria-label="Schools with passwords to print" tabindex="0">
+<table>
+<thead><tr><th scope="col">School</th><th scope="col">Students</th><th scope="col">First one is erased</th><th scope="col">Left out</th><th scope="col">Sheet</th></tr></thead>
+<tbody>
+{{ range .Data }}<tr>
+<th scope="row">{{ .School }}</th><td class="number">{{ .Students }}</td><td>{{ if .Students }}{{ when .Expires }}{{ else }}-{{ end }}</td>
+<td>{{ range $i, $number := .Unclear }}{{ if $i }}, {{ end }}{{ $number }}{{ else }}-{{ end }}</td>
+<td>{{ if .Students }}<form method="post" action="/sheets/open" target="_blank">
+<input type="hidden" name="school" value="{{ .School }}">
+<button aria-label="Open the sheet of school {{ .School }} in a new tab">Open</button>
+</form>{{ else }}-{{ end }}</td>
+</tr>
+{{ end }}</tbody>
+</table>
+</div>
+{{ $unclear := false }}{{ range .Data }}{{ if .Unclear }}{{ $unclear = true }}{{ end }}{{ end }}
+{{ if $unclear }}<p>For the students who are left out, the result of the change is not known. An operator has to go on with the plan to finish it.</p>{{ end }}
+{{ else }}<p>There is nothing to print{{ if not .Visitor.Desk.All }} in your schools{{ end }}.</p>{{ end }}
+{{ template "bottom" . }}

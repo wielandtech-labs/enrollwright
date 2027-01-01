@@ -3,6 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>First passwords, school {{ .School }}</title>
 <style>
@@ -25,7 +26,16 @@ dd { margin: 0 0 .25rem; }
 </head>
 <body>
 <h1>First passwords, school {{ .School }}</h1>
+{{- if .InBrowser }}
+<div class="note">
+<p>Anyone who sees this page can sign in as these students. Print it from the browser and close this tab. Don’t save the page. Then cut out one slip for each student. This note is not printed.</p>
+{{- range .LeftOut }}
+<p>Left out: student {{ range $i, $number := .Numbers }}{{ if $i }}, {{ end }}{{ $number }}{{ end }}, because {{ .Why }}.</p>
+{{- end }}
+</div>
+{{- else }}
 <p class="note">Anyone who has this file can sign in as these students. Print it, delete the file, then cut out one slip for each student. This note is not printed.</p>
+{{- end }}
 {{- range .Groups }}
 <section>
 <h2>{{ .Title }}</h2>

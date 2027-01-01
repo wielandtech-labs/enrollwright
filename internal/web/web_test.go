@@ -129,6 +129,7 @@ type site struct {
 	helpDesk []config.HelpDesk
 	desk     fakeDesk
 	office   fakeOffice
+	sheets   fakeSheets
 	rolesOK  error
 	events   []audit.Event
 	saveErr  error
@@ -165,7 +166,7 @@ func newSiteAt(t *testing.T, kind config.SignInProvider, address string) *site {
 		Access: func() (config.Access, error) {
 			return config.Access{Roles: b.roles, HelpDesk: b.helpDesk}, b.rolesOK
 		},
-		HelpDesk: &b.desk, Office: &b.office,
+		HelpDesk: &b.desk, Office: &b.office, Sheets: &b.sheets,
 		Record: func(_ context.Context, e audit.Event) error {
 			if b.saveErr == nil {
 				b.events = append(b.events, e)

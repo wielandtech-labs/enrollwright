@@ -17,6 +17,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
+	"github.com/wielandtech-labs/enrollwright/internal/passwords"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
@@ -37,7 +38,7 @@ func (d *district) printed() map[string]int {
 	defer func() { _ = view.Close() }()
 	found := map[string]int{}
 	if err := view.EachAuditEvent(d.t.Context(), "", time.Time{}, func(e store.AuditEvent) error {
-		if e.Kind == string(kindPrintPasswords) {
+		if e.Kind == string(passwords.KindPrint) {
 			found[e.Result+": "+e.Reason]++
 		}
 		return nil
