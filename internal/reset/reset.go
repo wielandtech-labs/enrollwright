@@ -93,6 +93,12 @@ func Reset(ctx context.Context, in Input, studentNumber string) (*Result, error)
 	if err != nil {
 		return nil, fmt.Errorf("reset the password: %w", err)
 	}
+	if _, err := d.student(studentNumber); err != nil {
+		return nil, err
+	}
+	if err := d.find(ctx, studentNumber, nil); err != nil {
+		return nil, fmt.Errorf("reset the password: %w", err)
+	}
 	steps, missing, err := d.steps(studentNumber)
 	if err != nil {
 		return nil, err
@@ -144,16 +150,19 @@ func Reset(ctx context.Context, in Input, studentNumber string) (*Result, error)
 	return r, nil
 }
 
-// directory is the students, and the accounts of every target, as they are now.
+// directory is the students, and the accounts of one of them as they are now.
 type directory struct {
 	Input
 	students map[string]core.Student
 	numbers  []string
+	known    []store.KnownAccount
 	existing map[config.Target]plan.Existing
+	// listed holds every account of the targets that had to be listed.
+	listed map[config.Target][]core.Account
 }
 
 func read(ctx context.Context, in Input) (*directory, error) {
-	d := &directory{Input: in, students: map[string]core.Student{}, existing: map[config.Target]plan.Existing{}}
+	d := &directory{Input: in, students: map[string]core.Student{}, listed: map[config.Target][]core.Account{}}
 	students, err := in.DB.Students(ctx)
 	if err != nil {
 		return nil, err
@@ -162,35 +171,108 @@ func read(ctx context.Context, in Input) (*directory, error) {
 		d.students[s.StudentNumber] = s.Student
 		d.numbers = append(d.numbers, s.StudentNumber)
 	}
-	for _, target := range in.Settings.Targets {
+	d.known, err = in.DB.KnownAccounts(ctx)
+	return d, err
+}
+
+// find reads the student's accounts in every target. Saved holds those of an
+// earlier reset.
+func (d *directory) find(ctx context.Context, number string, saved []store.ResetAccount) error {
+	d.existing = map[config.Target]plan.Existing{}
+	for _, target := range d.Settings.Targets {
 		// The connector remembers which server it read from, and writes there.
-		reader := in.Readers[target]
-		if conn := in.Connectors[target]; conn != nil {
+		reader := d.Readers[target]
+		if conn := d.Connectors[target]; conn != nil {
 			reader = conn
 		}
-		var accounts []core.Account
-		err := apply.RetryReading(ctx, func(ctx context.Context) (err error) {
-			accounts, err = reader.List(ctx)
-			return err
-		})
+		var ids []string
+		for _, a := range saved {
+			if a.Target == string(target) && a.Connector == reader.Name() {
+				ids = append(ids, a.TargetID)
+			}
+		}
+		for _, a := range d.known {
+			if a.StudentNumber == number && a.Connector == reader.Name() {
+				ids = append(ids, a.TargetID)
+			}
+		}
+		accounts, err := d.accounts(ctx, target, reader, number, ids)
 		if err != nil {
-			return nil, fmt.Errorf("list the accounts in %s: %w", reader.Name(), err)
+			return err
 		}
 		d.existing[target] = plan.Existing{Accounts: accounts, Capabilities: reader.Capabilities()}
 	}
-	return d, nil
+	return nil
+}
+
+// accounts returns the student's accounts in one target, or every account there if
+// it had to be listed. A search can miss an account that was linked a short time
+// ago. So it also reads those with these IDs, which the student had before, and
+// lists the target rather than say that the student has none.
+func (d *directory) accounts(ctx context.Context, target config.Target, reader core.Reader, number string, ids []string) ([]core.Account, error) {
+	if all, ok := d.listed[target]; ok {
+		return all, nil
+	}
+	if finder, ok := reader.(core.StudentFinder); ok {
+		var accounts []core.Account
+		err := apply.Retry(ctx, func(ctx context.Context) (err error) {
+			accounts, err = finder.FindStudent(ctx, number)
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("find the student's accounts in %s: %w", reader.Name(), err)
+		}
+		for _, id := range ids {
+			if slices.ContainsFunc(accounts, func(a core.Account) bool { return a.TargetID == id }) {
+				continue
+			}
+			var a core.Account
+			err := apply.Retry(ctx, func(ctx context.Context) (err error) {
+				a, err = reader.Get(ctx, id)
+				return err
+			})
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				return nil, fmt.Errorf("read the student's account in %s: %w", reader.Name(), err)
+			}
+			if err == nil && a.StudentNumber == number {
+				accounts = append(accounts, a)
+			}
+		}
+		if len(accounts) > 0 {
+			return accounts, nil
+		}
+	}
+	var all []core.Account
+	err := apply.RetryReading(ctx, func(ctx context.Context) (err error) {
+		all, err = reader.List(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the accounts in %s: %w", reader.Name(), err)
+	}
+	d.listed[target] = all
+	return all, nil
+}
+
+// student returns a Refusal if the student must not get a password.
+func (d *directory) student(number string) (core.Student, error) {
+	student, ok := d.students[number]
+	switch {
+	case !ok:
+		return student, Refusal("no student with this number was ever imported")
+	case student.Status != core.StatusActive:
+		return student, Refusal("the student is not active in the latest import")
+	}
+	return student, nil
 }
 
 // steps returns the change to each of the student's accounts, in order, and the
 // targets without one. If any account must not be changed, it returns a Refusal,
 // because the passwords would differ.
 func (d *directory) steps(number string) (steps []plan.Step, missing []config.Target, err error) {
-	student, ok := d.students[number]
-	switch {
-	case !ok:
-		return nil, nil, Refusal("no student with this number was ever imported")
-	case student.Status != core.StatusActive:
-		return nil, nil, Refusal("the student is not active in the latest import")
+	student, err := d.student(number)
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, target := range order {
 		existing, ok := d.existing[target]

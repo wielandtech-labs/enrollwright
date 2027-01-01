@@ -45,6 +45,15 @@ type GroupLister interface {
 	ListGroups(ctx context.Context) ([]string, error)
 }
 
+// StudentFinder is implemented by a Reader that can look up one student's accounts
+// without listing all of them.
+type StudentFinder interface {
+	// FindStudent returns every account with exactly this student number, as Get
+	// returns it. If there are none, the list is empty. A directory's search can lag
+	// behind, so an account that was linked a short time ago can be missing.
+	FindStudent(ctx context.Context, studentNumber string) ([]Account, error)
+}
+
 // Connector reads and changes a target directory.
 type Connector interface {
 	Reader

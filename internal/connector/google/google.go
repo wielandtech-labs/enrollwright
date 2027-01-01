@@ -92,10 +92,11 @@ type Directory struct {
 }
 
 var (
-	_ core.Reader      = (*Reader)(nil)
-	_ core.OULister    = (*Reader)(nil)
-	_ core.GroupLister = (*Reader)(nil)
-	_ core.Connector   = (*Directory)(nil)
+	_ core.Reader        = (*Reader)(nil)
+	_ core.OULister      = (*Reader)(nil)
+	_ core.GroupLister   = (*Reader)(nil)
+	_ core.StudentFinder = (*Reader)(nil)
+	_ core.Connector     = (*Directory)(nil)
 )
 
 // OpenReader prepares to read. It sends nothing until it is used.
@@ -235,6 +236,60 @@ func (r *Reader) OtherNumbers() map[string]string {
 func (r *Reader) Get(ctx context.Context, targetID string) (core.Account, error) {
 	_, acct, err := r.find(ctx, targetID)
 	return acct, err
+}
+
+// FindStudent returns the accounts that have the student number. The search of Google
+// can take hours to show a new one, so each account that it finds is read again.
+func (r *Reader) FindStudent(ctx context.Context, studentNumber string) ([]core.Account, error) {
+	users, err := r.search(ctx, studentNumber, "id,externalIds")
+	if err != nil {
+		return nil, err
+	}
+	accounts := []core.Account{}
+	seen := map[string]bool{}
+	for _, u := range users {
+		if seen[u.Id] {
+			continue
+		}
+		seen[u.Id] = true
+		ids, err := entries(u.ExternalIds)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(ids, func(id entry) bool {
+			return isExternalID(id, typeStudentNumber) && text(id, "value") == studentNumber
+		}) {
+			continue // such as a teacher whose Employee ID is the same number
+		}
+		_, acct, err := r.find(ctx, u.Id)
+		if errors.Is(err, core.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if acct.StudentNumber == studentNumber {
+			accounts = append(accounts, acct)
+		}
+	}
+	return accounts, nil
+}
+
+// search returns these fields of the users that have a value as an external ID. It
+// can be of another kind, such as the Employee ID.
+func (r *Reader) search(ctx context.Context, value string, fields googleapi.Field) ([]*admin.User, error) {
+	var users []*admin.User
+	query := "externalId='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
+	err := pages(ctx, r, func(token string) (string, error) {
+		page, err := r.service.Users.List().Customer(r.options.CustomerID).ViewType("admin_view").Projection("full").
+			Query(query).MaxResults(usersPerPage).PageToken(token).Fields("nextPageToken", "users("+fields+")").Context(ctx).Do()
+		if err != nil {
+			return "", err
+		}
+		users = append(users, page.Users...)
+		return page.NextPageToken, nil
+	})
+	return users, err
 }
 
 // find gets a user by ID or by any of its addresses.

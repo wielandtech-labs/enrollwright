@@ -146,6 +146,7 @@ func TestContract(t *testing.T) {
 					return f.Password(id) == p.Reveal(), nil
 				},
 				CheckMustChange: func(_ context.Context, id string) (bool, error) { return f.User(id)["forceChange"] == true, nil },
+				SearchMisses:    lag,
 				Protected:       []string{synced, direct, eligible, through},
 			}
 		}
@@ -881,5 +882,52 @@ func TestExtensionAttribute(t *testing.T) {
 	}
 	if got := d.OtherNumbers(); len(got) != 1 || got[one] != "0012" {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestFindStudentReadsNobodyElse(t *testing.T) {
+	f := newFixture(t)
+	one := f.student("1001", f.middle, f.chess)
+	two, outside := f.student("1002"), f.AddUser(false, map[string]any{"employeeId": "1002", "mailNickname": "x", "userPrincipalName": "x@example.org"})
+	lower, upper := f.student("a1"), f.student("A1")
+	for i := range 20 { // several pages
+		f.student(fmt.Sprint(2000 + i))
+	}
+	d := f.open(t)
+	for number, want := range map[string][]string{"1001": {one}, "1002": {two, outside}, "a1": {lower}, "A1": {upper}, "77": {}} {
+		found, err := d.FindStudent(t.Context(), number)
+		if err != nil || found == nil || len(found) != len(want) {
+			t.Fatalf("student %s: %d accounts, %v", number, len(found), err)
+		}
+		for i, a := range found {
+			if a.TargetID != want[i] || fmt.Sprint(a) != fmt.Sprint(get(t, d, want[i])) {
+				t.Errorf("student %s: got %+v", number, a)
+			}
+		}
+	}
+
+	d, f.Reads = f.open(t), nil // it has read nothing yet, as in a reset
+	found, err := d.FindStudent(t.Context(), "1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found[0].Placement != middle || !slices.Equal(found[0].Groups, []string{"Chess"}) {
+		t.Errorf("got %+v", found[0])
+	}
+	if _, err := d.Apply(t.Context(), edit(found[0], core.ChangeSetPassword)); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range f.Reads {
+		path, query, _ := strings.Cut(r, "?")
+		switch {
+		case strings.HasPrefix(path, "/users/"+one), path == "/groups", strings.HasSuffix(path, "/members/microsoft.graph.group"):
+		case path == "/users" && strings.Contains(query, "employeeId+eq+%271001%27"):
+		case strings.HasPrefix(path, "/roleManagement/") && strings.Contains(query, one):
+		default:
+			t.Errorf("read %s", r)
+		}
+	}
+	if f.Password(one) != testPassword {
+		t.Error("the password was not set")
 	}
 }

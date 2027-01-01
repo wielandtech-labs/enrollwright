@@ -91,6 +91,9 @@ func Retry(ctx context.Context, in Input) ([]Retried, error) {
 		if ctx.Err() != nil {
 			return list, ctx.Err()
 		}
+		if err := d.find(ctx, r.StudentNumber, r.Accounts); err != nil {
+			return list, fmt.Errorf("try the password resets again: %w", err)
+		}
 		done, err := s.retry(ctx, d, r)
 		list = append(list, done)
 		if err != nil {

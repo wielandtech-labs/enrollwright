@@ -95,6 +95,7 @@ var _ interface {
 	core.Reader
 	core.OULister
 	core.GroupLister
+	core.StudentFinder
 } = (*Reader)(nil)
 
 // Name returns the target's name with the domain, so that turning on a test domain

@@ -40,6 +40,9 @@ type district struct {
 	// fail can make a change fail. Made says that it was made all the same.
 	fail func(config.Target) (err error, made bool)
 	sent []config.Target // every change that was tried
+	// unseen holds the IDs of accounts that the search doesn't show yet.
+	unseen []string
+	listed []config.Target // every target that was listed
 }
 
 func newDistrict(t *testing.T, targets ...config.Target) *district {
@@ -127,6 +130,37 @@ func (c connector) Apply(ctx context.Context, change core.Change) (core.Result, 
 	return c.Connector.Apply(ctx, change)
 }
 
+// search says whether the targets have a search by student number. TestWithTheSearch
+// turns it on, and the other tests list every account.
+var search bool
+
+// lister is a Reader without a search.
+type lister struct {
+	core.Reader
+	target config.Target
+	d      *district
+}
+
+func (l lister) List(ctx context.Context) ([]core.Account, error) {
+	l.d.listed = append(l.d.listed, l.target)
+	return l.Reader.List(ctx)
+}
+
+// finder is the search, which can miss accounts.
+type finder struct {
+	core.StudentFinder
+	d *district
+}
+
+func (f finder) FindStudent(ctx context.Context, number string) ([]core.Account, error) {
+	accounts, err := f.StudentFinder.FindStudent(ctx, number)
+	return slices.DeleteFunc(accounts, func(a core.Account) bool { return slices.Contains(f.d.unseen, a.TargetID) }), err
+}
+
+func (c connector) List(ctx context.Context) ([]core.Account, error) {
+	return lister{c.Connector, c.target, c.d}.List(ctx)
+}
+
 // with opens everything anew, as each command does.
 func (d *district) with(use func(Input)) {
 	d.t.Helper()
@@ -163,8 +197,15 @@ password: {initial: 'Welcome-{{ .StudentNumber }}'}
 	in := Input{Settings: settings, DB: db, Keys: keys, Log: log, Person: "tester", Now: time.Now,
 		Readers: map[config.Target]core.Reader{}, Connectors: map[config.Target]core.Connector{}}
 	for _, target := range d.targets {
-		in.Readers[target], err = file.OpenReader(string(target), d.path(target))
+		reader, err := file.OpenReader(string(target), d.path(target))
 		d.must(err)
+		in.Readers[target] = lister{reader, target, d}
+		if search {
+			in.Readers[target] = struct {
+				lister
+				finder
+			}{lister{reader, target, d}, finder{reader, d}}
+		}
 		if slices.Contains(d.off, target) {
 			continue
 		}
@@ -172,6 +213,12 @@ password: {initial: 'Welcome-{{ .StudentNumber }}'}
 		d.must(err)
 		defer func() { d.must(dir.Close()) }()
 		in.Connectors[target] = connector{dir, target, d}
+		if search {
+			in.Connectors[target] = struct {
+				connector
+				finder
+			}{connector{dir, target, d}, finder{dir, d}}
+		}
 	}
 	use(in)
 }
@@ -654,6 +701,153 @@ func TestInterrupted(t *testing.T) {
 		})
 		if got := d.status(); got != "1+" {
 			t.Errorf("out of step: %q", got)
+		}
+	})
+}
+
+// Every other test again, with the search.
+func TestWithTheSearch(t *testing.T) {
+	search = true
+	defer func() { search = false }()
+	for name, test := range map[string]func(*testing.T){
+		"TestOnePasswordEverywhere":              TestOnePasswordEverywhere,
+		"TestMustChange":                         TestMustChange,
+		"TestRetryClearsTheWarning":              TestRetryClearsTheWarning,
+		"TestNewerResetCancelsTheRetry":          TestNewerResetCancelsTheRetry,
+		"TestRetryNeverOverwritesANewerPassword": TestRetryNeverOverwritesANewerPassword,
+		"TestUnclearFirstWrite":                  TestUnclearFirstWrite,
+		"TestKilledDuringAReset":                 TestKilledDuringAReset,
+		"TestRefusals":                           TestRefusals,
+		"TestNoAccountInOneTarget":               TestNoAccountInOneTarget,
+		"TestRetryChecksAgain":                   TestRetryChecksAgain,
+		"TestSavedPasswordExpires":               TestSavedPasswordExpires,
+		"TestLostDataKey":                        TestLostDataKey,
+		"TestMiddleTargetDown":                   TestMiddleTargetDown,
+		"TestInterrupted":                        TestInterrupted,
+	} {
+		t.Run(name, test)
+	}
+}
+
+// know saves which accounts the student had before, as a run does.
+func (d *district) know(number string, ids map[config.Target]string) {
+	d.t.Helper()
+	d.with(func(in Input) {
+		var seen []store.SeenAccount
+		for target, id := range ids {
+			seen = append(seen, store.SeenAccount{Enabled: true, KnownAccount: store.KnownAccount{
+				Connector: in.Readers[target].Name(), Target: string(target), StudentNumber: number, TargetID: id,
+			}})
+		}
+		d.must(in.DB.SaveSeen(d.t.Context(), seen, time.Now()))
+	})
+}
+
+func TestSearch(t *testing.T) {
+	search = true
+	defer func() { search = false }()
+	for _, c := range []struct {
+		name    string
+		change  func(*district)
+		refused string          // part of the refusal, or empty
+		listed  []config.Target // what had to be listed
+	}{
+		{"finds both", func(*district) {}, "", nil},
+		{"knows the account before", func(d *district) { d.know("1", map[config.Target]string{google: "google-1"}) }, "", nil},
+		{"misses a known account", func(d *district) {
+			d.unseen = []string{"google-1"}
+			d.know("1", map[config.Target]string{google: "google-1"})
+		}, "", nil},
+		{"misses an unknown account", func(d *district) { d.unseen = []string{"google-1"} }, "", []config.Target{google}},
+		{"misses it, and the known one is gone", func(d *district) {
+			d.unseen = []string{"google-1"}
+			d.know("1", map[config.Target]string{google: "google-77"})
+		}, "", []config.Target{google}},
+		{"the known one is another student's now", func(d *district) { d.know("1", map[config.Target]string{google: "google-2"}) }, "", nil},
+		{"misses a second account that is known", func(d *district) {
+			d.edit(google, "google-2,2,", "google-2,1,")
+			d.unseen = []string{"google-2"}
+			d.know("1", map[config.Target]string{google: "google-2"})
+		}, "duplicate_accounts", nil},
+		{"misses both accounts", func(d *district) {
+			d.edit(google, "google-2,2,", "google-2,1,")
+			d.unseen = []string{"google-1", "google-2"}
+		}, "duplicate_accounts", []config.Target{google}},
+		{"misses an account that is turned off", func(d *district) {
+			d.edit(google, "s1@example.org,true", "s1@example.org,false")
+			d.unseen = []string{"google-1"}
+			d.know("1", map[config.Target]string{google: "google-1"})
+		}, "google is turned off", nil},
+		{"the target is off", func(d *district) { d.off = []config.Target{google} }, "target enable google", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newDistrict(t, ad, google)
+			c.change(d)
+			r, err := d.reset("1")
+			if !slices.Equal(d.listed, c.listed) {
+				t.Errorf("listed %v, want %v", d.listed, c.listed)
+			}
+			if c.refused != "" {
+				if _, ok := errors.AsType[Refusal](err); !ok || !strings.Contains(err.Error(), c.refused) || len(d.sent) != 0 {
+					t.Errorf("got %+v, %v", r, err)
+				}
+				return
+			}
+			d.must(err)
+			if !r.Done() || len(r.Missing) != 0 || !d.works(ad, "1", r.Password) || !d.works(google, "1", r.Password) {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+
+	// Nobody is looked for who can't have a password.
+	d := newDistrict(t, ad, google)
+	if _, err := d.reset("77"); err == nil || len(d.listed) != 0 {
+		t.Errorf("an unknown student: %v, listed %v", err, d.listed)
+	}
+}
+
+func TestRetryWithTheSearch(t *testing.T) {
+	search = true
+	defer func() { search = false }()
+	synctest.Test(t, func(t *testing.T) {
+		d := newDistrict(t, ad, google)
+		d.fail = down(google)
+		passwords := map[string]core.Secret{}
+		for _, number := range []string{"1", "2", "3"} {
+			r, err := d.reset(number)
+			d.must(err)
+			passwords[number] = r.Password
+		}
+		d.fail = nil
+		// The reset saved which accounts they have.
+		d.unseen = []string{"google-1", "ad-1", "google-2", "ad-2", "google-3", "ad-3"}
+		if list := d.retry(); len(list) != 3 || !list[0].Done() || !list[1].Done() || !list[2].Done() {
+			t.Fatalf("%+v", list)
+		}
+		if len(d.listed) != 0 {
+			t.Errorf("listed %v", d.listed)
+		}
+		for number, password := range passwords {
+			if !d.works(google, number, password) {
+				t.Errorf("student %s has another password", number)
+			}
+		}
+
+		// Two accounts are gone. One list is enough to see that.
+		d.fail, d.unseen = down(google), nil
+		for _, number := range []string{"1", "2", "3"} {
+			_, err := d.reset(number)
+			d.must(err)
+		}
+		d.fail, d.listed = nil, nil
+		d.edit(google, "google-1,1,", "google-1,,")
+		d.edit(google, "google-2,2,", "google-2,,")
+		if list := d.retry(); len(list) != 3 || !list[0].NewReset || !list[1].NewReset || !list[2].Done() {
+			t.Errorf("%+v", list)
+		}
+		if !slices.Equal(d.listed, []config.Target{google}) {
+			t.Errorf("listed %v, want one list of google", d.listed)
 		}
 	})
 }

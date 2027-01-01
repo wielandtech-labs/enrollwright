@@ -137,7 +137,6 @@ type catalog struct {
 	usable      map[string]bool   // by ID
 	problems    map[string]string // by folded name
 	placementOf map[string]string // the placement that a usable group stands for, by group ID
-	unitUsers   map[string]bool   // by ID
 	// missing holds groups that an account is in but that could not be found.
 	missing map[string]bool
 }
@@ -147,25 +146,18 @@ func (r *Reader) loadCatalog(ctx context.Context) (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	members, err := readAll[object](ctx, r.client, "/directory/administrativeUnits/"+r.options.Unit+"/members?$select=id&$top=999")
-	if hasStatus(err, http.StatusNotFound) {
-		return nil, errors.New("the administrative unit in entra.administrative_unit does not exist")
-	}
+	// Only its groups, because it can have thousands of accounts.
+	members, err := r.unitMembers(ctx, "/microsoft.graph.group")
 	if err != nil {
 		return nil, err
 	}
 	c := &catalog{
 		byID: map[string]group{}, byName: map[string]string{}, usable: map[string]bool{}, problems: map[string]string{},
-		placementOf: map[string]string{}, unitUsers: map[string]bool{}, missing: map[string]bool{},
+		placementOf: map[string]string{}, missing: map[string]bool{},
 	}
 	unitGroups := map[string]bool{}
 	for _, m := range members {
-		switch m.Type {
-		case typeUser:
-			c.unitUsers[m.ID] = true
-		case typeGroup:
-			unitGroups[m.ID] = true
-		}
+		unitGroups[m.ID] = true
 	}
 	count := map[string]int{}
 	for _, g := range groups {
@@ -192,6 +184,31 @@ func (r *Reader) loadCatalog(ctx context.Context) (*catalog, error) {
 		}
 	}
 	return c, nil
+}
+
+// unitMembers returns the members of the administrative unit. Kind is empty for all
+// of them, or such as "/microsoft.graph.group". Graph then leaves out their types.
+func (r *Reader) unitMembers(ctx context.Context, kind string) ([]object, error) {
+	members, err := readAll[object](ctx, r.client, "/directory/administrativeUnits/"+r.options.Unit+"/members"+kind+"?$select=id&$top=999")
+	if hasStatus(err, http.StatusNotFound) {
+		return nil, errors.New("the administrative unit in entra.administrative_unit does not exist")
+	}
+	return members, err
+}
+
+// unitUsers returns the IDs of the accounts in the administrative unit.
+func (r *Reader) unitUsers(ctx context.Context) (map[string]bool, error) {
+	members, err := r.unitMembers(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, m := range members {
+		if m.Type == typeUser {
+			ids[m.ID] = true
+		}
+	}
+	return ids, nil
 }
 
 // groups returns the catalog, and reads it the first time.
@@ -334,6 +351,10 @@ func (r *Reader) list(ctx context.Context) ([]core.Account, error) {
 	r.catalog = c
 	r.mu.Unlock()
 
+	unitUsers, err := r.unitUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
 	query := userQuery
 	if r.options.NumberFrom != "" {
 		query += ",onPremisesExtensionAttributes"
@@ -360,7 +381,7 @@ func (r *Reader) list(ctx context.Context) ([]core.Account, error) {
 		return twice
 	})
 	for _, u := range users {
-		if c.unitUsers[u.ID] {
+		if unitUsers[u.ID] {
 			inUnit = append(inUnit, u.ID)
 		}
 	}

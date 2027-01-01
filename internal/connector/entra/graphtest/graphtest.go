@@ -92,6 +92,7 @@ type Server struct {
 	UnitProperties map[string]any
 
 	Requests []string // each method and path, without those in a batch
+	Reads    []string // each path and query that was read, also in a batch
 }
 
 type oldCopy struct {
@@ -450,6 +451,7 @@ func (s *Server) graph(method, path string, query url.Values, data []byte) answe
 	}
 	lose := a.lose
 	if method == http.MethodGet {
+		s.Reads = append(s.Reads, path+"?"+query.Encode())
 		a = s.get(path, query)
 	} else {
 		a = s.change(method, path, data)
@@ -480,6 +482,12 @@ func (s *Server) get(path string, query url.Values) answer {
 		return answer{status: http.StatusOK, body: unit}
 	case path == units+Unit+"/members":
 		return s.page(s.objects(s.members[Unit]), query, path)
+	case path == units+Unit+"/members/microsoft.graph.group":
+		groups := slices.DeleteFunc(s.objects(s.members[Unit]), func(o map[string]any) bool { return find(s.groups, o["id"].(string)) == nil })
+		for _, g := range groups {
+			delete(g, "@odata.type") // the address says what they are
+		}
+		return s.page(groups, query, path)
 	case path == "/servicePrincipals(appId='"+ClientID+"')":
 		return answer{status: http.StatusOK, body: map[string]any{"id": appObject}}
 	case path == "/servicePrincipals(appId='00000003-0000-0000-c000-000000000000')":

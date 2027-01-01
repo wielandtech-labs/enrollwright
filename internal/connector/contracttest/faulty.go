@@ -69,7 +69,8 @@ type faulty struct {
 }
 
 // NewFaulty returns a connector whose first calls to Apply meet these faults,
-// one each. Later calls work normally. It lists OUs or groups only if conn does.
+// one each. Later calls work normally. It lists OUs or groups only if conn does,
+// and never has a search by student number.
 func NewFaulty(conn core.Connector, faults ...Fault) core.Connector {
 	f := &faulty{Connector: conn, faults: faults}
 	ous, hasOUs := conn.(core.OULister)

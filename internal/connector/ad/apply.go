@@ -194,16 +194,7 @@ func (c Connector) create(ctx context.Context, change core.Change) (core.Result,
 
 // linked finds the student's account.
 func (c Connector) linked(ctx context.Context, studentNumber string) (f found, exists bool, err error) {
-	var ids []string
-	err = c.search(ctx, "(&"+users+"("+attrStudentNumber+"="+ldap.EscapeFilter(studentNumber)+"))",
-		[]string{"objectGUID", attrStudentNumber}, func(e *ldap.Entry) error {
-			if e.GetAttributeValue(attrStudentNumber) != studentNumber {
-				return nil // AD ignores letter case
-			}
-			id, err := guidText(e.GetRawAttributeValue("objectGUID"))
-			ids = append(ids, id)
-			return err
-		})
+	ids, err := c.withNumber(ctx, studentNumber)
 	switch {
 	case err != nil || len(ids) == 0:
 		return found{}, false, err

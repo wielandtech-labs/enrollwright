@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -650,5 +651,92 @@ func TestEmployeeID(t *testing.T) {
 	}
 	if got := r.OtherNumbers(); len(got) != 1 || got[one] != "0012" {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestFindStudentReadsNobodyElse(t *testing.T) {
+	f := newFake(t)
+	one := f.addUser("one@students.example.org", object{"externalIds": studentID("1")})
+	f.members[f.addGroup("chess@students.example.org")] = []string{one}
+	var two []string
+	for i := range 2 * f.pageSize { // more than one page of accounts with the same number
+		two = append(two, f.addUser(fmt.Sprintf("two%d@students.example.org", i), object{"externalIds": studentID("2")}))
+	}
+	f.addUser("teacher@example.org", object{"externalIds": []any{object{"type": "organization", "value": "1"}}})
+	lower := f.addUser("lower@students.example.org", object{"externalIds": studentID("o'neil")})
+	upper := f.addUser("upper@students.example.org", object{"externalIds": studentID("O'NEIL")})
+	d := f.directory()
+	for number, want := range map[string][]string{"1": {one}, "2": two, "o'neil": {lower}, "O'NEIL": {upper}, "77": {}} {
+		found, err := d.FindStudent(t.Context(), number)
+		if err != nil || found == nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, a := range found {
+			ids = append(ids, a.TargetID)
+			if same := mustGet(t, d, a.TargetID); a.Version != same.Version || a.StudentNumber != number {
+				t.Errorf("student %s: got %+v", number, a)
+			}
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, slices.Sorted(slices.Values(want))) {
+			t.Errorf("student %s: got accounts %v, want %v", number, ids, want)
+		}
+	}
+
+	f.requests = nil
+	found, err := d.FindStudent(t.Context(), "1")
+	if err != nil || !slices.Equal(found[0].Groups, []string{"chess"}) {
+		t.Fatalf("%+v, %v", found, err)
+	}
+	reset := edited(core.ChangeSetPassword, found[0], "", "")
+	reset.Password = core.NewSecret("Quiet-Maple-Lantern-41")
+	if _, err := d.Apply(t.Context(), reset); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range f.requests {
+		if strings.Contains(r, "/members") || strings.Contains(r, "/users?") && !strings.Contains(r, "query=externalId") ||
+			strings.Contains(r, "/groups?") && !strings.Contains(r, "userKey="+one) {
+			t.Errorf("sent %s", r)
+		}
+	}
+	// The search, the account and its groups, both again before the change, and the
+	// change.
+	if len(f.requests) != 1+2+2+1 {
+		t.Errorf("%d requests: %q", len(f.requests), f.requests)
+	}
+}
+
+// What the search shows can be hours old, and what comes back must not be.
+func TestFindStudentReadsAgain(t *testing.T) {
+	f := newFake(t)
+	id := f.addUser("one@students.example.org", object{"externalIds": studentID("1")})
+	f.after = func(_ http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.RawQuery, "query=externalId") { // it changes right after the search
+			f.users[id]["suspended"] = true
+		}
+		return false
+	}
+	d := f.directory()
+	if found, err := d.FindStudent(t.Context(), "1"); err != nil || len(found) != 1 || found[0].Enabled {
+		t.Errorf("turned off: got %+v, %v", found, err)
+	}
+	f.after = func(_ http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.RawQuery, "query=externalId") {
+			f.users[id]["externalIds"] = studentID("2")
+		}
+		return false
+	}
+	if found, err := d.FindStudent(t.Context(), "1"); err != nil || len(found) != 0 {
+		t.Errorf("another student's: got %+v, %v", found, err)
+	}
+	f.after = func(_ http.ResponseWriter, req *http.Request) bool {
+		if strings.Contains(req.URL.RawQuery, "query=externalId") {
+			delete(f.users, id)
+		}
+		return false
+	}
+	if found, err := d.FindStudent(t.Context(), "2"); err != nil || len(found) != 0 {
+		t.Errorf("deleted: got %+v, %v", found, err)
 	}
 }

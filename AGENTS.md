@@ -158,6 +158,15 @@ type GroupLister interface {
 	ListGroups(ctx context.Context) ([]string, error)
 }
 
+// StudentFinder is implemented by a Reader that can look up one student's accounts
+// without listing all of them.
+type StudentFinder interface {
+	// FindStudent returns every account with exactly this student number, as Get
+	// returns it. If there are none, the list is empty. A directory's search can lag
+	// behind, so an account that was linked a short time ago can be missing.
+	FindStudent(ctx context.Context, studentNumber string) ([]Account, error)
+}
+
 type Connector interface {
 	Reader
 	// Apply must be safe to call twice with the same Change.
@@ -170,6 +179,8 @@ Connectors report problems with `ErrNotFound`, `ErrStaleVersion`, `ErrRefused`, 
 Preview and rehearsal code accepts `Reader`, so it cannot write. It may check whether the `Reader` is also an `OULister`, a `GroupLister` or a `preview.GroupChecker`, which only read.
 
 A connector that supports `create_ou` must implement `OULister`. One `create_ou` makes one OU, and fails if the parent OU is missing.
+
+Only a password reset uses `StudentFinder`. Runs, previews and plans list every account. A connector should implement it if its target can search by student number.
 
 Enrollwright never creates groups. A connector whose target can list them should implement `GroupLister`, so that a missing group is reported before a run. If the target has groups that must not be changed, such as dynamic ones, it should also implement `preview.GroupChecker`.
 

@@ -42,8 +42,9 @@ type Directory struct {
 }
 
 var (
-	_ core.Reader    = (*Reader)(nil)
-	_ core.Connector = (*Directory)(nil)
+	_ core.Reader        = (*Reader)(nil)
+	_ core.Connector     = (*Directory)(nil)
+	_ core.StudentFinder = (*Reader)(nil)
 )
 
 // OpenReader opens a file for reading only. The target is its name in the
@@ -119,6 +120,12 @@ func (r *Reader) List(ctx context.Context) ([]core.Account, error) {
 		accounts = append(accounts, t.account(rw))
 	}
 	return accounts, nil
+}
+
+// FindStudent returns the accounts that have the student number.
+func (r *Reader) FindStudent(ctx context.Context, studentNumber string) ([]core.Account, error) {
+	accounts, err := r.List(ctx)
+	return slices.DeleteFunc(accounts, func(a core.Account) bool { return a.StudentNumber != studentNumber }), err
 }
 
 // Get returns one account.

@@ -130,12 +130,12 @@ The third column is the least privileged application permission in Microsoft's d
 
 | Call | Used for | Least privileged permission | What the app uses |
 | --- | --- | --- | --- |
-| [List users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0) | Preview, plan, apply | `User.Read.All` | `Directory.Read.All` |
-| [Get a user](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0) | Apply | `User.Read.All` | `Directory.Read.All` |
+| [List users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0) | Preview, plan, apply, and finding one student for a password reset | `User.Read.All` | `Directory.Read.All` |
+| [Get a user](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0) | Apply and password resets | `User.Read.All` | `Directory.Read.All` |
 | [List what a user is a member of](https://learn.microsoft.com/en-us/graph/api/user-list-memberof?view=graph-rest-1.0) | Groups and admin roles | `Directory.Read.All` | The same |
 | [List groups](https://learn.microsoft.com/en-us/graph/api/group-list?view=graph-rest-1.0) | Which groups can be used | `Group-NestingSupport.ReadWrite.All`, which can write. `GroupMember.Read.All` and others only read | `Directory.Read.All` |
 | [Get an administrative unit](https://learn.microsoft.com/en-us/graph/api/administrativeunit-get?view=graph-rest-1.0) | `target check` | `AdministrativeUnit.Read.All` | `Directory.Read.All` |
-| [List the members of an administrative unit](https://learn.microsoft.com/en-us/graph/api/administrativeunit-list-members?view=graph-rest-1.0) | What may be changed | `AdministrativeUnit.Read.All` | `Directory.Read.All` |
+| [List the members of an administrative unit](https://learn.microsoft.com/en-us/graph/api/administrativeunit-list-members?view=graph-rest-1.0), or only its groups | What may be changed | `AdministrativeUnit.Read.All` | `Directory.Read.All` |
 | [List role assignments](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleassignments?view=graph-rest-1.0) | Admins, and the app's own role | `RoleManagement.Read.Directory` | `Directory.Read.All` |
 | [List eligible roles](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleeligibilityscheduleinstances?view=graph-rest-1.0) | Admins who switch a role on | `RoleEligibilitySchedule.Read.Directory` | The same |
 | [List the app's permissions](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-list-approleassignments?view=graph-rest-1.0) | `target check` | `Application.Read.All` | `Directory.Read.All` |

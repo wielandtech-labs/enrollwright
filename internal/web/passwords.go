@@ -38,8 +38,8 @@ const (
 
 	// ticketLife is how long someone can look at a student before the reset.
 	ticketLife = 15 * time.Minute
-	// resetTime is the longest that a reset may take. It reads every account of
-	// every directory first.
+	// resetTime is the longest that a reset may take. It lists a whole
+	// directory if the student seems to have no account there.
 	resetTime = 10 * time.Minute
 	// resultLife is how long a password that no browser got yet stays in memory.
 	resultLife = 5 * time.Minute

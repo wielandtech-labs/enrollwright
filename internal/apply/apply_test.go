@@ -414,6 +414,34 @@ file-5,5,s5,s5@example.org,true,/Students/300,students-300;all,false,HASH,Mei
 	})
 }
 
+// watched counts its lists. It has a search by student number, which a run must not
+// use.
+type watched struct {
+	core.Connector
+	t     *testing.T
+	lists *int
+}
+
+func (w watched) List(ctx context.Context) ([]core.Account, error) {
+	*w.lists++
+	return w.Connector.List(ctx)
+}
+
+func (w watched) FindStudent(context.Context, string) ([]core.Account, error) {
+	w.t.Error("only one student's accounts were read")
+	return nil, errors.New("not in a run")
+}
+
+func TestListsEveryAccount(t *testing.T) {
+	d := newDistrict(t)
+	id, lists := d.plan(ad, google), 0
+	d.wrap = func(_ config.Target, conn core.Connector) core.Connector { return watched{conn, t, &lists} }
+	d.wantDone(id)
+	if lists != 2 {
+		t.Errorf("%d lists, want one of each target", lists)
+	}
+}
+
 func TestLostResponseMakesNoSecondAccount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clean := newDistrict(t)

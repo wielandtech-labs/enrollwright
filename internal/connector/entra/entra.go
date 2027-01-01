@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -65,9 +66,10 @@ type Connector struct {
 }
 
 var (
-	_ core.Reader      = (*Reader)(nil)
-	_ core.GroupLister = (*Reader)(nil)
-	_ core.Connector   = (*Connector)(nil)
+	_ core.Reader        = (*Reader)(nil)
+	_ core.GroupLister   = (*Reader)(nil)
+	_ core.StudentFinder = (*Reader)(nil)
+	_ core.Connector     = (*Connector)(nil)
 )
 
 var guid = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
@@ -149,6 +151,37 @@ func (r *Reader) Get(ctx context.Context, targetID string) (core.Account, error)
 	return r.account(s), nil
 }
 
+// FindStudent returns the accounts that have the student number.
+func (r *Reader) FindStudent(ctx context.Context, studentNumber string) ([]core.Account, error) {
+	return r.findStudent(ctx, studentNumber, r.Get)
+}
+
+func (r *Reader) findStudent(ctx context.Context, studentNumber string, get func(context.Context, string) (core.Account, error)) ([]core.Account, error) {
+	users, err := readAll[user](ctx, r.client, "/users?"+equals("employeeId", studentNumber)+"&$select=id,employeeId")
+	if err != nil {
+		return nil, fmt.Errorf("search for a student's accounts in entra: %w", err)
+	}
+	accounts := []core.Account{}
+	seen := map[string]bool{}
+	for _, u := range users {
+		if seen[u.ID] {
+			continue
+		}
+		seen[u.ID] = true
+		a, err := get(ctx, u.ID)
+		if errors.Is(err, core.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if a.StudentNumber == studentNumber { // the search ignores letter case, and can be out of date
+			accounts = append(accounts, a)
+		}
+	}
+	return accounts, nil
+}
+
 // ListGroups returns the groups that Enrollwright may change, apart from the
 // placement groups.
 func (r *Reader) ListGroups(ctx context.Context) ([]string, error) {
@@ -208,6 +241,11 @@ func (d *Connector) Get(ctx context.Context, targetID string) (core.Account, err
 		return core.Account{}, fmt.Errorf("read an account in entra: %w", err)
 	}
 	return d.account(s), nil
+}
+
+// FindStudent returns the accounts that have the student number, as Get does.
+func (d *Connector) FindStudent(ctx context.Context, studentNumber string) ([]core.Account, error) {
+	return d.findStudent(ctx, studentNumber, d.Get)
 }
 
 func (r *Reader) account(s state) core.Account {
