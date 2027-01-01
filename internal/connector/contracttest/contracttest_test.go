@@ -260,7 +260,7 @@ func TestSuiteFailsBrokenConnectors(t *testing.T) {
 			return groups
 		}},
 	}
-	covered := map[string]bool{}
+	covered := map[string]bool{"find student": true} // see TestSuiteChecksTheSearch
 	expectCaught := func(t *testing.T, tg Target, caughtBy string) {
 		t.Helper()
 		i := slices.IndexFunc(cases, func(c testCase) bool { return c.name == caughtBy })
@@ -507,5 +507,57 @@ func TestFaulty(t *testing.T) {
 	}
 	if acct, err = conn.Get(ctx, res.TargetID); err != nil || acct.Email != "edited@example.org" || !acct.Enabled {
 		t.Errorf("ChangeFirst: got %+v, %v", acct, err)
+	}
+}
+
+// finding is a connector whose search by student number has a fault.
+type finding struct {
+	core.Connector
+	find func(ctx context.Context, conn core.Connector, number string) ([]core.Account, error)
+}
+
+func (f finding) FindStudent(ctx context.Context, number string) ([]core.Account, error) {
+	return f.find(ctx, f.Connector, number)
+}
+
+func TestSuiteChecksTheSearch(t *testing.T) {
+	search := func(matches func(a core.Account, number string) bool) func(context.Context, core.Connector, string) ([]core.Account, error) {
+		return func(ctx context.Context, conn core.Connector, number string) ([]core.Account, error) {
+			list, err := conn.List(ctx)
+			return slices.DeleteFunc(list, func(a core.Account) bool { return !matches(a, number) }), err
+		}
+	}
+	exact := search(func(a core.Account, number string) bool { return a.StudentNumber == number })
+	for name, find := range map[string]func(context.Context, core.Connector, string) ([]core.Account, error){
+		"":                      exact,
+		"ignores letter case":   search(func(a core.Account, number string) bool { return strings.EqualFold(a.StudentNumber, number) }),
+		"matches the beginning": search(func(a core.Account, number string) bool { return strings.HasPrefix(a.StudentNumber, number) }),
+		"finds nothing":         search(func(core.Account, string) bool { return false }),
+		"hides what is off":     search(func(a core.Account, number string) bool { return a.Enabled && a.StudentNumber == number }),
+		"leaves out the groups": func(ctx context.Context, conn core.Connector, number string) ([]core.Account, error) {
+			list, err := exact(ctx, conn, number)
+			for i := range list {
+				list[i].Groups = nil
+			}
+			return list, err
+		},
+		"returns nil for nobody": func(ctx context.Context, conn core.Connector, number string) ([]core.Account, error) {
+			list, err := exact(ctx, conn, number)
+			if len(list) == 0 {
+				list = nil
+			}
+			return list, err
+		},
+	} {
+		tg := openMemory(t)
+		tg.Connector = finding{tg.Connector, find}
+		if err := testFindStudent(t.Context(), tg); (err == nil) != (name == "") {
+			t.Errorf("%q: got error %v", name, err)
+		}
+	}
+	tg := openMemory(t)
+	tg.Connector = NewFaulty(tg.Connector)
+	if err := testFindStudent(t.Context(), tg); !errors.Is(err, errSkipped) {
+		t.Errorf("without a search: got %v, want a skip", err)
 	}
 }

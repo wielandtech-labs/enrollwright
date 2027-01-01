@@ -52,6 +52,11 @@ func (*directory) Get(context.Context, string) (core.Account, error) {
 	return core.Account{}, core.ErrNotFound
 }
 
+// FindStudent is never used here: a preview or plan has to see every account.
+func (*directory) FindStudent(context.Context, string) ([]core.Account, error) {
+	panic("only one student's accounts were read")
+}
+
 func (d *directory) ListOUs(context.Context) ([]string, error) { return d.ous, nil }
 
 func (d *directory) ListGroups(context.Context) ([]string, error) { return d.groups, nil }

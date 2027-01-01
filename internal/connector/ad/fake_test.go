@@ -34,7 +34,8 @@ type forest struct {
 	hosts   map[string]*controller
 	entries []*ldap.Entry // the groups, then the users
 	dialed  []string
-	broken  error // what every call but connecting fails with
+	filters []string // of every search below the domain
+	broken  error    // what every call but connecting fails with
 }
 
 type controller struct {
@@ -92,11 +93,16 @@ func (c *fakeConn) Search(r *ldap.SearchRequest) (*ldap.SearchResult, error) {
 		return nil, c.broken
 	}
 	var matches []*ldap.Entry
+	if r.BaseDN == testBase {
+		c.filters = append(c.filters, r.Filter)
+	}
+	number, byNumber := strings.CutPrefix(r.Filter, "(&"+users+"("+attrStudentNumber+"=")
 	for _, e := range c.entries {
 		isGroup := e.GetAttributeValue(attrControl) == ""
 		id, _ := guidText(e.GetRawAttributeValue("objectGUID"))
 		name, _ := guidName(id)
-		if r.BaseDN == e.DN || r.BaseDN == name || r.BaseDN == testBase && (r.Filter == groups && isGroup || r.Filter == users && !isGroup) {
+		if r.BaseDN == e.DN || r.BaseDN == name || r.BaseDN == testBase && (r.Filter == groups && isGroup || r.Filter == users && !isGroup ||
+			byNumber && !isGroup && strings.EqualFold(number, e.GetAttributeValue(attrStudentNumber)+"))")) {
 			matches = append(matches, limitValues(e, r.Attributes))
 		}
 	}
@@ -579,5 +585,50 @@ func TestOtherNumbers(t *testing.T) {
 	}
 	if after[0].Version != before[0].Version {
 		t.Error("reading it changes the version, so Get and List would disagree")
+	}
+}
+
+func TestFindStudentReadsNobodyElse(t *testing.T) {
+	f := newForest()
+	club := f.group(2001, "chess")
+	admins := f.group(512, "Domain Admins")
+	set := func(attribute, value string) {
+		e := f.entries[len(f.entries)-1]
+		e.Attributes = slices.DeleteFunc(e.Attributes, func(a *ldap.EntryAttribute) bool { return a.Name == attribute })
+		e.Attributes = append(e.Attributes, ldap.NewEntryAttribute(attribute, []string{value}))
+	}
+	one := f.user(1, club)
+	two, three := f.user(2), f.user(3, admins)
+	set(attrStudentNumber, "2") // a second account of student 2
+	lower := f.user(4)
+	set(attrStudentNumber, "a4")
+	upper := f.user(5)
+	set(attrStudentNumber, "A4")
+	for i := range 1200 {
+		f.user(100 + i)
+	}
+	c := f.open(t, "")
+	for number, want := range map[string][]string{"1": {one}, "2": {two, three}, "a4": {lower}, "A4": {upper}, "77": {}} {
+		found, err := c.FindStudent(t.Context(), number)
+		if err != nil || found == nil || len(found) != len(want) {
+			t.Fatalf("student %s: %d accounts, %v", number, len(found), err)
+		}
+		for i, a := range found {
+			same, err := c.Get(t.Context(), a.TargetID)
+			if err != nil || a.TargetID != want[i] || a.StudentNumber != number || a.Version != same.Version || a.Privileged != (a.TargetID == three) {
+				t.Errorf("student %s: got %+v, %v", number, a, err)
+			}
+		}
+	}
+	found, err := c.FindStudent(t.Context(), "1")
+	must(t, err)
+	_, err = c.Apply(t.Context(), core.Change{
+		ID: "1", Kind: core.ChangeSetPassword, StudentNumber: "1", TargetID: one, BaseVersion: found[0].Version, Password: core.NewSecret("Quiet-Maple-Lantern-41"),
+	})
+	must(t, err)
+	for _, filter := range f.filters {
+		if filter != groups && !strings.Contains(filter, attrStudentNumber+"=") {
+			t.Errorf("searched for %s", filter)
+		}
 	}
 }

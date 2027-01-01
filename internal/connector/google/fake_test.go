@@ -41,6 +41,7 @@ type fake struct {
 	groups    map[string]object
 	members   map[string][]string // user IDs by group ID
 	ous       []string
+	unseen    map[string]bool // the users that a search misses
 	nextID    int
 	pageSize  int
 	forbidden map[string]bool // "POST /users" and so on
@@ -325,7 +326,8 @@ func (f *fake) serveUsers(w http.ResponseWriter, req *http.Request, rest []strin
 		for _, u := range sorted(f.users) {
 			if want, ok := strings.CutPrefix(query.Get("query"), "externalId="); ok {
 				ids, _ := u["externalIds"].([]any)
-				if !slices.ContainsFunc(ids, func(id any) bool { return "'"+fmt.Sprint(id.(object)["value"])+"'" == want }) {
+				want = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(strings.TrimSuffix(strings.TrimPrefix(want, "'"), "'"))
+				if f.unseen[u["id"].(string)] || !slices.ContainsFunc(ids, func(id any) bool { return strings.EqualFold(fmt.Sprint(id.(object)["value"]), want) }) {
 					continue
 				}
 			}

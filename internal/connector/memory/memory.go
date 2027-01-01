@@ -39,9 +39,10 @@ type account struct {
 }
 
 var (
-	_ core.Connector   = (*Directory)(nil)
-	_ core.OULister    = (*Directory)(nil)
-	_ core.GroupLister = (*Directory)(nil)
+	_ core.Connector     = (*Directory)(nil)
+	_ core.OULister      = (*Directory)(nil)
+	_ core.GroupLister   = (*Directory)(nil)
+	_ core.StudentFinder = (*Directory)(nil)
 )
 
 // New returns a directory without accounts. The OUs are in the spelling of
@@ -98,6 +99,17 @@ func (d *Directory) List(context.Context) ([]core.Account, error) {
 	list := make([]core.Account, len(d.accounts))
 	for i, a := range d.accounts {
 		list[i] = clone(a.Account)
+	}
+	return list, nil
+}
+
+// FindStudent returns the accounts that have the student number.
+func (d *Directory) FindStudent(_ context.Context, studentNumber string) ([]core.Account, error) {
+	list := []core.Account{}
+	for _, a := range d.accounts {
+		if a.StudentNumber == studentNumber {
+			list = append(list, clone(a.Account))
+		}
 	}
 	return list, nil
 }

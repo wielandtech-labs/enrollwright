@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wielandtech-labs/enrollwright/internal/core"
@@ -73,6 +74,10 @@ type Target struct {
 	// CheckMustChange reports whether the student must choose a new password at
 	// the next sign-in. Without it, that test is skipped.
 	CheckMustChange func(ctx context.Context, targetID string) (bool, error)
+
+	// SearchMisses is how many searches by student number may miss an account that
+	// was just made.
+	SearchMisses int
 
 	// Protected lists accounts that already exist and must be refused, such as
 	// admins and accounts managed by another system. Without any, that test is
@@ -122,6 +127,7 @@ var cases = []testCase{
 	{"protected account", testProtected},
 	{"OUs", testOUs},
 	{"group list", testGroupList},
+	{"find student", testFindStudent},
 }
 
 // kinds are the changes that every connector must support. Only testOUs covers
@@ -560,6 +566,45 @@ func (tg Target) expectOUs(ctx context.Context, want map[string]int) error {
 	for _, path := range slices.Sorted(maps.Keys(want)) {
 		if got[path] != want[path] {
 			return fmt.Errorf("OU %q is listed %d times, want %d", path, got[path], want[path])
+		}
+	}
+	return nil
+}
+
+// testFindStudent checks the search by student number. Connectors without one skip it.
+func testFindStudent(ctx context.Context, tg Target) error {
+	finder, ok := tg.Connector.(core.StudentFinder)
+	if !ok {
+		return errSkipped
+	}
+	var made []core.Account
+	for _, kind := range []core.ChangeKind{core.ChangeRemoveGroup, core.ChangeEnable} { // one in a group, one turned off
+		acct, err := tg.start(ctx, kind)
+		if err != nil {
+			return err
+		}
+		made = append(made, acct)
+	}
+	for _, want := range made {
+		var found []core.Account
+		for try := 0; try <= tg.SearchMisses && len(found) == 0; try++ {
+			var err error
+			if found, err = finder.FindStudent(ctx, want.StudentNumber); err != nil {
+				return fmt.Errorf("find student %q: %w", want.StudentNumber, err)
+			}
+		}
+		if len(found) != 1 {
+			return fmt.Errorf("found %d accounts of student %q, want one", len(found), want.StudentNumber)
+		}
+		if err := tg.same(found[0], want); err != nil {
+			return fmt.Errorf("find student: %w", err)
+		}
+	}
+	number := made[0].StudentNumber
+	for _, other := range []string{strings.ToUpper(number), number[:len(number)-1], number + "0", number + "*", "*", "' or '1' eq '1", `a\'b`, ")(x=y"} {
+		found, err := finder.FindStudent(ctx, other)
+		if err != nil || found == nil || len(found) != 0 {
+			return fmt.Errorf("find student %q: got %d accounts (nil: %t) and error %v, want an empty list", other, len(found), found == nil, err)
 		}
 	}
 	return nil

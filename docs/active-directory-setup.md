@@ -89,6 +89,7 @@ The first command signs in and asks AD what the service account may do. It names
 - **One domain controller:** a plan is read from and applied on the same one. If it is gone for good, name another under `controller` and make a new plan.
 - **Sign-in name:** if a student’s email address changes, the sign-in name changes with it.
 - **Account name:** a new account’s name in its OU (CN) is the username, so that two students with the same name don’t clash.
+- **An index is optional:** a password reset searches by `employeeID`, which AD [doesn’t index by default](https://docs.azure.cn/en-us/entra/identity/app-provisioning/index-employeeid-attribute-entra-id-to-active-directory). Without an index the domain controller looks through all its users. If resets are slow in a very large domain, a schema administrator can add one. Enrollwright never changes the schema.
 - **Passwords must meet the domain’s policy.** If AD refuses one, the account stays off.
 - **Lockouts:** if the answer to a password change is lost, Enrollwright signs in once as the student to see whether the change was made. A wrong password counts as one failed sign-in.
 

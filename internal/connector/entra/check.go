@@ -111,7 +111,11 @@ func (r *Reader) Check(ctx context.Context) ([]connector.Check, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(checks, ok("Members of the unit", fmt.Sprintf("%d accounts, and %d groups that Enrollwright can use", len(c.unitUsers), len(c.usable)))), nil
+	accounts, err := r.unitUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append(checks, ok("Members of the unit", fmt.Sprintf("%d accounts, and %d groups that Enrollwright can use", len(accounts), len(c.usable)))), nil
 }
 
 func checkPermissions(granted map[string]bool) []connector.Check {

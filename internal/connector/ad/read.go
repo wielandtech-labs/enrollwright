@@ -124,6 +124,48 @@ func (r *Reader) Get(ctx context.Context, targetID string) (core.Account, error)
 	return f.Account, err
 }
 
+// FindStudent returns the accounts that have the student number.
+func (r *Reader) FindStudent(ctx context.Context, studentNumber string) ([]core.Account, error) {
+	var accounts []core.Account
+	err := r.call(ctx, func() error {
+		accounts = []core.Account{}
+		ids, err := r.withNumber(ctx, studentNumber)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			f, err := r.get(ctx, id)
+			if errors.Is(err, core.ErrNotFound) || err == nil && f.StudentNumber != studentNumber {
+				continue // it changed since the search
+			}
+			if err != nil {
+				return err
+			}
+			accounts = append(accounts, f.Account)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return accounts, nil
+}
+
+// withNumber returns the IDs of the accounts that have the student number.
+func (r *Reader) withNumber(ctx context.Context, studentNumber string) ([]string, error) {
+	var ids []string
+	err := r.search(ctx, "(&"+users+"("+attrStudentNumber+"="+ldap.EscapeFilter(studentNumber)+"))",
+		[]string{"objectGUID", attrStudentNumber}, func(e *ldap.Entry) error {
+			if e.GetAttributeValue(attrStudentNumber) != studentNumber {
+				return nil // AD ignores letter case
+			}
+			id, err := guidText(e.GetRawAttributeValue("objectGUID"))
+			ids = append(ids, id)
+			return err
+		})
+	return ids, err
+}
+
 // ListOUs returns the path of every OU of the domain.
 func (r *Reader) ListOUs(ctx context.Context) ([]string, error) {
 	list := []string{}

@@ -429,17 +429,7 @@ func (d *Directory) earlier(ctx context.Context, c core.Change) (acct core.Accou
 	}
 
 	// The student may have an account with another address.
-	var others []*admin.User
-	query := "externalId='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(c.StudentNumber) + "'"
-	err = pages(ctx, d.Reader, func(token string) (string, error) {
-		page, err := d.service.Users.List().Customer(d.options.CustomerID).ViewType("admin_view").Projection("full").
-			Query(query).MaxResults(usersPerPage).PageToken(token).Fields("nextPageToken", "users("+userFields+")").Context(ctx).Do()
-		if err != nil {
-			return "", err
-		}
-		others = append(others, page.Users...)
-		return page.NextPageToken, nil
-	})
+	others, err := d.search(ctx, c.StudentNumber, userFields)
 	if err != nil {
 		return core.Account{}, false, err
 	}
