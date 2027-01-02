@@ -931,3 +931,73 @@ func TestFindStudentReadsNobodyElse(t *testing.T) {
 		t.Error("the password was not set")
 	}
 }
+
+func TestAnswersAreCounted(t *testing.T) {
+	f := newFixture(t)
+	for i := range 3 {
+		f.student(fmt.Sprintf("100%d", i), f.middle)
+	}
+	counts := map[connector.Answer]int{}
+	o := f.options()
+	o.Count = func(a connector.Answer) { counts[a]++ }
+	d, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.client.wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	want := func(when string, a connector.Answer, n int) {
+		t.Helper()
+		if counts[a] != n {
+			t.Errorf("%s: %v, want %d %s", when, counts, n, a)
+		}
+	}
+	if _, err := d.List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want("a list", connector.AnswerThrottled, 0)
+	want("a list", connector.AnswerFailed, 0)
+	if counts[connector.AnswerOK] == 0 {
+		t.Error("a list counted nothing")
+	}
+
+	// Two of the requests in one batch are throttled. The batch itself has status 200.
+	clear(counts)
+	busy, paths := 2, []string{"/groups/" + f.middle, "/groups/" + f.high, "/groups/" + f.chess}
+	f.Fail = func(_, path string) graphtest.Fault {
+		if busy > 0 && strings.HasPrefix(path, "/groups/") {
+			busy--
+			return graphtest.Fault{Status: http.StatusTooManyRequests, RetryAfter: "1"}
+		}
+		return graphtest.Fault{}
+	}
+	if _, err := d.client.batch(t.Context(), paths...); err != nil {
+		t.Fatal(err)
+	}
+	want("a batch", connector.AnswerThrottled, 2)
+	want("a batch", connector.AnswerOK, 3)
+	want("a batch", connector.AnswerFailed, 0)
+
+	// The whole batch is throttled, then Graph has no answer, then it fails.
+	clear(counts)
+	faults := []graphtest.Fault{{Status: http.StatusTooManyRequests}, {LoseAnswer: true}, {Status: http.StatusBadGateway}}
+	f.Fail = func(_, path string) graphtest.Fault {
+		if path == batchPath && len(faults) > 0 {
+			fault := faults[0]
+			faults = faults[1:]
+			return fault
+		}
+		return graphtest.Fault{}
+	}
+	if _, err := d.client.batch(t.Context(), paths...); err != nil {
+		t.Fatal(err)
+	}
+	want("a refused batch", connector.AnswerThrottled, 1)
+	want("a refused batch", connector.AnswerFailed, 2)
+	want("a refused batch", connector.AnswerOK, 3)
+
+	clear(counts)
+	if _, err := d.Get(t.Context(), "00000000-0000-4000-8000-00000000dead"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatal(err)
+	}
+	want("a missing account", connector.AnswerFailed, 0)
+}

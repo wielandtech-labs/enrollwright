@@ -47,7 +47,8 @@ section, it serves the dashboard. Ctrl+C lets the current change finish first.
   --db PATH        The database (default "` + defaultDatabase + `" in the current folder)
   --secrets PATH   The folder of credentials (default "` + defaultSecrets + `" in the current folder).
                    The dashboard needs ` + clientSecretName + ` and, with a
-                   certificate, ` + tlsKeyName + `
+                   certificate, ` + tlsKeyName + `. Its metrics need
+                   ` + web.MetricsTokenName + `
 `
 
 const webUsage = `Usage: enrollwright web local-login --config PATH [--db PATH] [--secrets PATH]
@@ -230,6 +231,11 @@ func newDashboard(files serviceFiles, settings *config.Dashboard, keys *secrets.
 	}
 	options := dashboardOptions(files, settings, runs, logger)
 	options.ClientSecret, options.Version, options.SourceURL = clientSecret, build.version, sourceURL
+	if settings.Metrics {
+		if options.MetricsToken, err = metricsToken(keys); err != nil {
+			return nil, err
+		}
+	}
 	pages, err := web.New(options)
 	if err != nil {
 		return nil, err
@@ -268,7 +274,12 @@ func dashboardOptions(files serviceFiles, settings *config.Dashboard, runs *sche
 	if runs != nil {
 		healthy = runs.watch.healthy
 	}
+	var numbers func(context.Context) ([]byte, error)
+	if settings.Metrics && runs != nil {
+		numbers = func(ctx context.Context) ([]byte, error) { return readMetrics(ctx, files, runs) }
+	}
 	return web.Options{
+		Metrics:  numbers,
 		Healthy:  healthy,
 		Settings: settings.DashboardServer, Now: time.Now, Log: logger, HelpDesk: deskWork{files, logger}, Sheets: deskWork{files, logger}, Office: officeWork{files, runs},
 		Access: func() (config.Access, error) {

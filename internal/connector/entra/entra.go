@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
@@ -40,6 +41,10 @@ type Options struct {
 	NumberFrom string
 
 	HTTP *http.Client // nil for the usual one; tests use another
+
+	// Count is told about each answer, also about each one in a batch. It must be fast.
+	// Nil counts nothing.
+	Count func(connector.Answer)
 }
 
 // Reader reads the tenant. It has no way to change it.
@@ -83,6 +88,10 @@ func OpenReader(o Options) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open entra: %s in the secrets folder can't be used: %w", SecretName, err)
 	}
+	count := o.Count
+	if count == nil {
+		count = func(connector.Answer) {}
+	}
 	hc := http.Client{Timeout: 100 * time.Second}
 	if o.HTTP != nil {
 		hc = *o.HTTP
@@ -95,7 +104,7 @@ func OpenReader(o Options) (*Reader, error) {
 		http: &hc, now: time.Now, endpoint: loginHost + "/" + o.Tenant + "/oauth2/v2.0/token", clientID: o.ClientID,
 		key: key, expires: cert.NotAfter, thumb: base64.RawURLEncoding.EncodeToString(thumb[:]),
 	}
-	return &Reader{options: o, now: time.Now, client: &client{http: &hc, auth: auth, now: time.Now, wait: sleep}}, nil
+	return &Reader{options: o, now: time.Now, client: &client{http: &hc, auth: auth, now: time.Now, wait: sleep, count: count}}, nil
 }
 
 // Open prepares a connection for reading and writing.

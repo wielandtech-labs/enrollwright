@@ -26,6 +26,7 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/connector/file"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 	"github.com/wielandtech-labs/enrollwright/internal/store"
+	"github.com/wielandtech-labs/enrollwright/internal/web"
 )
 
 const doctorUsage = `Usage: enrollwright doctor --config PATH [--db PATH] [--secrets PATH] [--send-test]
@@ -177,7 +178,8 @@ func (d *doctor) credentials() *secrets.Store {
 	dates, failed := expiryDates(d.settings, d.files.secrets)
 	for _, name := range d.needed() {
 		credential := alert.Credential(name)
-		if _, err := keys.Get(name); err != nil {
+		value, err := keys.Get(name)
+		if err != nil {
 			d.problem(what, err.Error(), fmt.Sprintf("Store it with \"enrollwright secrets set %s\"", name))
 			continue
 		}
@@ -188,6 +190,12 @@ func (d *doctor) credentials() *secrets.Store {
 			}
 			d.problem(what, fmt.Sprintf("the certificate for %s can't be read: %v", name, err), fix)
 			continue
+		}
+		if name == web.MetricsTokenName {
+			if err := web.CheckMetricsToken(value); err != nil {
+				d.problem(what, err.Error(), fmt.Sprintf("Make a random one, such as with \"openssl rand -base64 32\", and store it with \"enrollwright secrets set %s\"", name))
+				continue
+			}
 		}
 		d.expiry(name, dates[credential])
 	}
@@ -215,6 +223,9 @@ func (d *doctor) needed() []string {
 		names = append(names, clientSecretName)
 		if dashboard.Certificate != "" {
 			names = append(names, tlsKeyName)
+		}
+		if dashboard.Metrics {
+			names = append(names, web.MetricsTokenName)
 		}
 	}
 	if alerts := d.settings.Alerts; alerts != nil {

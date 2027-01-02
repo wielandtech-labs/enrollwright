@@ -3,8 +3,11 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 )
@@ -113,5 +116,86 @@ func TestOldRunsAreKept(t *testing.T) {
 	}
 	if id, err := db.StartServiceRun(t.Context(), ServiceRun{Reason: RunNewExport, StartedAt: testTime}); err != nil || id != 8 {
 		t.Errorf("the next run is %d, %v, want 8", id, err)
+	}
+}
+
+func TestRunTotals(t *testing.T) {
+	db, _ := newStore(t)
+	totals := func() RunTotals {
+		t.Helper()
+		got, err := db.RunTotals(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := totals(); len(got.Ended) != 0 || !got.Last.FinishedAt.IsZero() || !got.LastGood.IsZero() {
+		t.Errorf("without runs: %+v", got)
+	}
+	at := testTime
+	run := func(outcome RunOutcome, notMade ...int) (finished time.Time) {
+		t.Helper()
+		at = at.Add(time.Hour)
+		r := ServiceRun{Reason: RunNewExport, StartedAt: at, Outcome: outcome, FinishedAt: at.Add(time.Minute)}
+		var err error
+		if r.ID, err = db.StartServiceRun(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+		var skips []RunSkip
+		for _, n := range notMade {
+			skips = append(skips, RunSkip{Target: "google", Kind: "create", Changes: n})
+		}
+		if err := db.SaveRunSkips(t.Context(), r.ID, skips); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishServiceRun(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+		return r.FinishedAt
+	}
+	good := map[RunOutcome]bool{RunPreviewed: true, RunNothing: true, RunPlanReady: true, RunNeedsApproval: true, RunApplied: true}
+	for _, outcome := range RunOutcomes {
+		ended := run(outcome)
+		if got := totals(); got.Ended[outcome] != 1 || got.Last.Outcome != outcome || got.LastGood.Equal(ended) != good[outcome] {
+			t.Errorf("after %s: %+v", outcome, got)
+		}
+	}
+	lastGood := run(RunApplied)
+	ended := run(RunPartial, 2, 3)
+	if got := totals(); got.LastNotMade != 5 || !got.Last.FinishedAt.Equal(ended) || !got.LastGood.Equal(lastGood) {
+		t.Errorf("after a partial run: %+v", got)
+	}
+
+	// A run that goes on doesn't count yet. Once it turns out that a crash cut it off,
+	// it counts, but nobody knows when it ended.
+	if _, err := db.StartServiceRun(t.Context(), ServiceRun{Reason: RunNewExport, StartedAt: at.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	before := totals()
+	if before.Ended[RunInterrupted] != 1 || before.Ended[""] != 0 || !before.Last.FinishedAt.Equal(ended) {
+		t.Errorf("during a run: %+v", before)
+	}
+	if err := db.CloseCutOffRuns(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := totals(); got.Ended[RunInterrupted] != 2 || !got.Last.FinishedAt.Equal(ended) {
+		t.Errorf("after a crash: %+v", got)
+	}
+}
+
+// A new outcome has to be in RunOutcomes, or the metrics would leave it out.
+func TestRunOutcomesIsComplete(t *testing.T) {
+	text, err := os.ReadFile("runs.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`\sRunOutcome += "(\w+)"`).FindAllStringSubmatch(string(text), -1)
+	for _, m := range found {
+		if !slices.Contains(RunOutcomes, RunOutcome(m[1])) {
+			t.Errorf("%s is missing", m[1])
+		}
+	}
+	if len(found) != len(RunOutcomes) {
+		t.Errorf("found %d outcomes, and the list has %d", len(found), len(RunOutcomes))
 	}
 }

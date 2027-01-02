@@ -44,6 +44,7 @@ type DashboardServer struct {
 	Tenant      string // the Entra tenant ID; only for SignInMicrosoft
 	Domain      string // the Google Workspace domain; only for SignInGoogle
 	ClientID    string
+	Metrics     bool // serve numbers for a monitoring tool
 }
 
 // SignInProvider is the service that staff sign in with.
@@ -87,7 +88,7 @@ func (c *checker) dashboard(root *section, out *Settings) {
 		return
 	}
 	var d Dashboard
-	s := root.section("dashboard", "url", "listen", "certificate", "sign_in", "tenant", "domain", "client_id", "roles", "resets_per_hour")
+	s := root.section("dashboard", "url", "listen", "certificate", "sign_in", "tenant", "domain", "client_id", "roles", "resets_per_hour", "metrics")
 	required(s, "url", "the address people type, such as https://enrollwright.example.org, without a path. "+
 		"http:// is only for localhost", &d.URL, parseDashboardURL)
 	required(s, "listen", "an IP address and port, such as '127.0.0.1:8080', or '0.0.0.0:443' for every network", &d.Listen, parseListen)
@@ -123,6 +124,7 @@ func (c *checker) dashboard(root *section, out *Settings) {
 	required(s, "client_id", "the ID the provider gave Enrollwright", &d.ClientID, func(s string) (string, bool) {
 		return s, clientIDPattern.MatchString(s)
 	})
+	optional(s, "metrics", "true or false", &d.Metrics, parseBool)
 	c.dashboardRoles(s, &d)
 	d.ResetsPerHour = defaultResetsPerHour
 	optional(s, "resets_per_hour", "a whole number from 1 to 200", &d.ResetsPerHour, func(s string) (int, bool) {

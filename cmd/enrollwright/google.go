@@ -7,6 +7,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/google"
+	"github.com/wielandtech-labs/enrollwright/internal/metrics"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 )
 
@@ -26,5 +27,6 @@ func googleOptions(settings *config.Settings, secretsFolder string) (google.Opti
 		CustomerID: settings.Google.CustomerID, GroupDomain: settings.Google.GroupDomain,
 		Key: key, ManagedOUs: settings.Placement.ManagedOUs,
 		EmployeeID: settings.NumberFields[config.TargetGoogle] == config.NumberInEmployeeID,
+		Count:      directoryRequests.Counter(metrics.Google),
 	}, nil
 }

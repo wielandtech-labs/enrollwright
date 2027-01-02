@@ -50,6 +50,11 @@ type Options struct {
 	Healthy func() bool
 	// Office does the work behind the other pages.
 	Office Office
+	// Metrics returns the numbers for a monitoring tool, as metrics.ContentType. Nil
+	// means that there is no such page.
+	Metrics func(context.Context) ([]byte, error)
+	// MetricsToken is what the tool has to send. Needed with Metrics.
+	MetricsToken core.Secret
 
 	Version   string // shown on every page
 	SourceURL string // the exact source of this build, which every page links to
@@ -76,6 +81,11 @@ func New(o Options) (*Server, error) {
 	source, err := url.Parse(o.SourceURL)
 	if err != nil || (source.Scheme != "https" && source.Scheme != "http") || source.Host == "" {
 		return nil, errors.New("the dashboard needs a link to its source code")
+	}
+	if o.Metrics != nil {
+		if err := CheckMetricsToken(o.MetricsToken); err != nil {
+			return nil, err
+		}
 	}
 	p, err := newProvider(o)
 	if err != nil {
@@ -105,6 +115,7 @@ const (
 	accessAdmin    = access(config.RoleAdmin)
 	accessAnyRole  = access("any role")
 	accessReset    = access("reset") // may reset and print passwords, in at least one school
+	accessToken    = access("token") // only a program that sends MetricsToken, and no person
 )
 
 // ranks orders the roles in which each one may do what those before it may. A
@@ -158,7 +169,7 @@ func visitorFor(who identity, a config.Access) (v visitor, ok bool) {
 
 // routes lists everything the dashboard serves. A GET must not change anything.
 func (s *Server) routes() []route {
-	return []route{
+	routes := []route{
 		{"GET", "/{$}", accessAnyRole, s.home},
 		{"GET", "/plans", accessViewer, s.plansPage},
 		{"GET", "/plans/{id}", accessViewer, s.planPage},
@@ -213,18 +224,30 @@ func (s *Server) routes() []route {
 		{"GET", "/static/htmx.min.js", public, s.script},
 		{"", "/", public, s.notFound},
 	}
+	if s.Metrics != nil {
+		routes = append(routes, route{"GET", metricsPath, accessToken, s.metrics})
+	}
+	return routes
 }
 
 // mux is the only place that registers handlers.
 func (s *Server) mux(routes []route) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	for _, r := range routes {
-		if r.access != public && r.access != accessAnyRole && r.access != accessReset && ranks[r.access] == 0 {
+		if r.access != public && r.access != accessAnyRole && r.access != accessReset && r.access != accessToken && ranks[r.access] == 0 {
 			return nil, fmt.Errorf("the page %s %s does not say who may use it", r.method, r.path)
 		}
 		mux.HandleFunc(strings.TrimSpace(r.method+" "+r.path), func(w http.ResponseWriter, req *http.Request) {
 			var v visitor
-			if r.access != public {
+			switch r.access {
+			case public:
+			case accessToken:
+				if !s.hasToken(req) {
+					w.Header().Set("WWW-Authenticate", "Bearer")
+					http.Error(w, "This page needs the token that is stored as "+MetricsTokenName+".", http.StatusUnauthorized)
+					return
+				}
+			default:
 				var ok bool
 				if v, ok = s.authorize(w, req, r.access); !ok {
 					return

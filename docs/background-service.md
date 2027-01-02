@@ -157,6 +157,39 @@ On Windows, run it as an administrator. The service runs as another account, so 
 
 The service can't send an alert while it is down. If you have a monitoring tool, let it ask for `/healthz` on the dashboard, such as `https://enrollwright.example.org/healthz`. Status 200 means that the service works. 503 or no answer means that someone should look.
 
+## Metrics
+
+If you have a monitoring tool that reads the Prometheus format, it can show how runs went over time. [The spec](SPEC.md#metrics) lists every number. None of them is about a student. This needs the dashboard.
+
+1. Make a long random token, such as with `openssl rand -base64 32`. Store it with `enrollwright secrets set metrics-token`, as in the other steps here.
+2. Add `metrics: true` to the `dashboard` section and restart the service.
+3. Give the same token to the tool. Keep it in a file that only the tool can read. For Prometheus:
+
+   ```yaml
+   scrape_configs:
+     - job_name: enrollwright
+       scheme: https
+       authorization:
+         credentials_file: /etc/prometheus/enrollwright-token
+       static_configs:
+         - targets: ['enrollwright.example.org']
+   ```
+
+Use the same host name as in `dashboard.url`, because the dashboard refuses others. If its certificate comes from your own certificate authority, Prometheus also needs that authority under `tls_config`.
+
+These two rules are a start. The first is for a service with a run each day:
+
+```yaml
+groups:
+  - name: enrollwright
+    rules:
+      - alert: EnrollwrightNoGoodRun
+        expr: time() - enrollwright_last_good_run_timestamp_seconds > 36 * 3600
+      - alert: EnrollwrightDown
+        expr: up{job="enrollwright"} == 0 or enrollwright_healthy == 0
+        for: 10m
+```
+
 ## Messages
 
 | Message | What to do |

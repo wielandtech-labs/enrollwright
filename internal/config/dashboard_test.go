@@ -61,6 +61,13 @@ func TestDashboardSettings(t *testing.T) {
 			},
 			Access: Access{Roles: map[Role][]string{RoleViewer: {"tech@example.org"}}, ResetsPerHour: 30},
 		},
+		google + "  metrics: true\n": {
+			DashboardServer: DashboardServer{
+				URL: "http://localhost:8080", Listen: netip.MustParseAddrPort("127.0.0.1:8080"),
+				SignIn: SignInGoogle, Domain: "example.org", ClientID: "app-1.apps.example.com", Metrics: true,
+			},
+			Access: Access{Roles: map[Role][]string{RoleViewer: {"tech@example.org"}}, ResetsPerHour: 30},
+		},
 		google + helpDesk + "  resets_per_hour: 5\n": {
 			DashboardServer: DashboardServer{
 				URL: "http://localhost:8080", Listen: netip.MustParseAddrPort("127.0.0.1:8080"),

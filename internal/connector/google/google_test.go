@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	admin "google.golang.org/api/admin/directory/v1"
 
 	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/contracttest"
@@ -738,5 +741,50 @@ func TestFindStudentReadsAgain(t *testing.T) {
 	}
 	if found, err := d.FindStudent(t.Context(), "2"); err != nil || len(found) != 0 {
 		t.Errorf("deleted: got %+v, %v", found, err)
+	}
+}
+
+func TestAnswersAreCounted(t *testing.T) {
+	f := newFake(t)
+	id := f.addUser("ana@students.example.org", nil)
+	d := f.directory()
+	counts := map[connector.Answer]int{}
+	d.options.Count = func(a connector.Answer) { counts[a]++ }
+	refusals := []func(http.ResponseWriter){
+		func(w http.ResponseWriter) { refuse(w, 429, "rateLimitExceeded", "") },
+		func(w http.ResponseWriter) { refuse(w, 403, "userRateLimitExceeded", "") },
+		func(w http.ResponseWriter) { refuse(w, 503, "backendError", "") },
+	}
+	f.before = func(w http.ResponseWriter, _ *http.Request) bool {
+		if len(refusals) == 0 {
+			return false
+		}
+		refusals[0](w)
+		refusals = refusals[1:]
+		return true
+	}
+	get := func() (*admin.User, error) {
+		return call(t.Context(), d.Reader, func() (*admin.User, error) { return d.service.Users.Get(id).Context(t.Context()).Do() })
+	}
+	for range 3 {
+		if _, err := get(); err == nil {
+			t.Error("a refused request worked")
+		}
+	}
+	if _, err := get(); err != nil {
+		t.Error(err)
+	}
+	refusals = []func(http.ResponseWriter){
+		func(w http.ResponseWriter) { refuse(w, 404, "notFound", "") },
+		func(w http.ResponseWriter) { refuse(w, 403, "forbidden", "") },
+	}
+	for range 2 {
+		if _, err := get(); err == nil {
+			t.Error("a refused request worked")
+		}
+	}
+	want := map[connector.Answer]int{connector.AnswerThrottled: 2, connector.AnswerFailed: 2, connector.AnswerOK: 2}
+	if !maps.Equal(counts, want) {
+		t.Errorf("counted %v, want %v", counts, want)
 	}
 }

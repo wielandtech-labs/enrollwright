@@ -59,6 +59,7 @@ internal/audit/          append-only log
 internal/alert/          which problems to tell people about, and the messages; no students in them
 internal/alert/mail/     send alerts over SMTP
 internal/alert/webhook/  send alerts as signed webhooks
+internal/metrics/        numbers for a monitoring tool; no students in them
 internal/passwords/      first passwords, their word lists and the printed sheet
 internal/reset/          one student's new password in every target, and its retry
 internal/helpdesk/       find students and reset passwords, by school

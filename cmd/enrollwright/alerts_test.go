@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -99,15 +100,11 @@ func (d *district) catchAlerts(more string) *outbox {
 	return o
 }
 
-// wantNoStudents looks for everything in the export and the directory that could
-// tell who a student is, and for the extra texts, in every message and in the log of
-// the service.
-func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
-	o.t.Helper()
+// privateTexts returns everything in the exports and the directory that could tell who
+// a student is.
+func privateTexts(t *testing.T, d *district) []string {
+	t.Helper()
 	private := map[string]bool{}
-	for _, text := range extra {
-		private[text] = true
-	}
 	columns := []string{"Student_Number", "First_Name", "Middle_Name", "Last_Name", "student_number", "username", "email", "password_hash"}
 	var tables []string // the exports are in the archive
 	err := filepath.WalkDir(d.folder, func(path string, _ fs.DirEntry, err error) error {
@@ -117,14 +114,14 @@ func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
 		return err
 	})
 	if err != nil {
-		o.t.Fatal(err)
+		t.Fatal(err)
 	}
 	for _, path := range tables {
-		table := csv.NewReader(strings.NewReader(readFile(o.t, path)))
+		table := csv.NewReader(strings.NewReader(readFile(t, path)))
 		table.FieldsPerRecord = -1
 		rows, err := table.ReadAll()
 		if err != nil {
-			o.t.Fatal(path, err)
+			t.Fatal(path, err)
 		}
 		if len(rows) == 0 {
 			continue
@@ -138,14 +135,23 @@ func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
 		}
 	}
 	if len(private) < 30 {
-		o.t.Fatalf("only %d texts to look for", len(private))
+		t.Fatalf("only %d texts to look for", len(private))
 	}
+	return slices.Sorted(maps.Keys(private))
+}
+
+// wantNoStudents looks for everything in the export and the directory that could
+// tell who a student is, and for the extra texts, in every message and in the log of
+// the service.
+func (o *outbox) wantNoStudents(d *district, log string, extra ...string) {
+	o.t.Helper()
+	private := append(privateTexts(o.t, d), extra...)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.tries) == 0 {
 		o.t.Fatal("no alert was sent")
 	}
-	for text := range private {
+	for _, text := range private {
 		word := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(text) + `($|[^\pL\pN])`)
 		for _, m := range o.tries {
 			if all := fmt.Sprintf("%+v\n%s", m, m.Text()); word.MatchString(all) {
