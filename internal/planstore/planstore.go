@@ -76,14 +76,21 @@ type NewPlan struct {
 // Created is what Create did.
 type Created struct {
 	ID       int64 // zero if there was nothing to change, so nothing was saved
+	State    State // of the new plan; empty if none was saved
 	Kept     bool  // the plan with this ID was there already, and is the same
 	Replaced []int64
+	// Aged is the replaced plan that had the same changes, but too little time left
+	// or none, or zero.
+	Aged int64
+	// Approved holds the replaced plans that a person had approved. Their approval
+	// does not count for the new plan.
+	Approved []int64
 }
 
 // Create saves a plan and reserves the usernames of its new accounts for good. It
 // replaces every open plan, because those are based on an older look at the
 // directory. A plan with the same changes that has not started is kept instead,
-// with any approval it has.
+// with any approval it has, unless little of its time is left.
 func (s *Store) Create(ctx context.Context, in NewPlan) (Created, error) {
 	out, err := s.create(ctx, in)
 	if err != nil {
@@ -140,16 +147,19 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		row.Servers = toJSON(in.Servers)
 	}
 
-	open, same, err := s.openPlans(ctx, latest, row, changes)
+	open, same, aged, err := s.openPlans(ctx, latest, row, changes)
 	if err != nil {
 		return Created{}, err
 	}
 	if same != 0 {
 		return Created{ID: same, Kept: true}, nil
 	}
-	var out Created
+	out := Created{Aged: aged}
 	for _, p := range open {
 		out.Replaced = append(out.Replaced, p.ID)
+		if p.ApprovedBy != "" {
+			out.Approved = append(out.Approved, p.ID)
+		}
 	}
 	replace := func(why string) ([]store.PlanRow, error) {
 		replaced := slices.Clone(open)
@@ -177,7 +187,7 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 		if err != nil {
 			return store.NewPlanRows{}, err
 		}
-		out.ID, row.ID = id, id
+		out.ID, out.State, row.ID = id, state, id
 		row.ChangesMAC = s.seal.changes(id, changes)
 		row.MAC = s.seal.plan(row)
 		for i := range snapshots {
@@ -192,11 +202,12 @@ func (s *Store) create(ctx context.Context, in NewPlan) (Created, error) {
 }
 
 // openPlans returns the plans that a new one replaces, or the ID of the one that
-// is the same. An edited plan is neither: it can't be used anyway.
-func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.PlanRow, changes []store.PlanChangeRow) (open []store.PlanRow, same int64, err error) {
+// is the same and can be kept. Aged is one to replace that is the same, but has too
+// little time left. An edited plan is none of these: it can't be used anyway.
+func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.PlanRow, changes []store.PlanChangeRow) (open []store.PlanRow, same, aged int64, err error) {
 	rows, err := s.view.Plans(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	for _, old := range rows {
 		if !State(old.State).Open() || s.check(old) != nil {
@@ -205,10 +216,11 @@ func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.Pla
 		open = append(open, old)
 		p, err := s.describe(old, latestImport)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
+		// One that is too old is compared only to say so.
 		// The review items can differ, such as after a username was saved.
-		if !p.State.Open() || p.State.started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames || old.Servers != row.Servers ||
+		if !p.State.Open() && p.ClosedReason != tooOld || State(old.State).started() || old.Limits != row.Limits || old.TargetNames != row.TargetNames || old.Servers != row.Servers ||
 			old.RolloverYear != row.RolloverYear || old.ResetGrades != row.ResetGrades ||
 			// A year that someone gave for no reason makes no difference.
 			old.SchoolYear != row.SchoolYear && old.SchoolYear != 0 && row.SchoolYear != 0 {
@@ -216,13 +228,16 @@ func (s *Store) openPlans(ctx context.Context, latestImport int64, row store.Pla
 		}
 		oldChanges, err := s.view.PlanChanges(ctx, old.ID)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if slices.Equal(oldChanges, changes) && string(old.ChangesMAC) == string(s.seal.changes(old.ID, oldChanges)) {
-			return nil, old.ID, nil
+			if p.worthKeeping(s.now()) {
+				return nil, old.ID, 0, nil
+			}
+			aged = old.ID
 		}
 	}
-	return open, 0, nil
+	return open, 0, aged, nil
 }
 
 // reservations returns the username of each account that the plan creates.

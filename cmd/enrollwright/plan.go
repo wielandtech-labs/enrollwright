@@ -48,8 +48,11 @@ Commands:
 Don't put a student's name in a reason, because the audit log can't be changed.
 
 A plan expires after 24 hours, or earlier when a newer import, a newer plan or a
-change of the settings replaces it. While a rollover is approved or started, there
-can be no new import or plan. "rollover" has its own commands to approve and apply.
+change of the settings replaces it. "create" keeps a plan that has the same changes,
+unless less than 12 hours of its time are left, or 4 hours if it is approved.
+
+While a rollover is approved or started, there can be no new import or plan.
+"rollover" has its own commands to approve and apply.
 
   --config PATH       The settings file
   --db PATH           The database (default "` + defaultDatabase + `" in the current folder)
@@ -196,7 +199,7 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 		return 0, err
 	}
 	for _, id := range created.Replaced {
-		if _, err := fmt.Fprintf(stdout, "Plan %d has expired, because this is a newer look at the directory.\n", id); err != nil {
+		if _, err := fmt.Fprintln(stdout, replacedNote(created, id)); err != nil {
 			return 0, err
 		}
 	}
@@ -237,6 +240,22 @@ func planCreate(ctx context.Context, opts planOptions, stdout, stderr io.Writer)
 		return previewCodes[preview.StatusNeedsApproval], nil
 	}
 	return previewCodes[preview.StatusReady], nil
+}
+
+// replacedNote says why a plan that Create replaced can't be used any more, and what
+// that means for its approval.
+func replacedNote(created planstore.Created, id int64) string {
+	note := fmt.Sprintf("Plan %d has expired, because this is a newer look at the directory.", id)
+	if id == created.Aged {
+		note = fmt.Sprintf("Plan %d had the same changes, but too little time left, so plan %d replaced it.", id, created.ID)
+	}
+	if slices.Contains(created.Approved, id) {
+		note += " A person had approved it."
+		if created.State == planstore.StateNeedsApproval {
+			note += fmt.Sprintf(" That approval does not count for plan %d, which needs its own.", created.ID)
+		}
+	}
+	return note
 }
 
 // planInput is what making a plan needs. The database must be open for writing.

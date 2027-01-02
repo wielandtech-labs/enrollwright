@@ -280,13 +280,18 @@ func (s *scheduler) planFor(form web.RunForm) work {
 		}
 		lines := []string{"There is nothing to change, so no plan was saved."}
 		r.Outcome = store.RunNothing
+		told := created.Approved
+		if created.Aged != 0 && !slices.Contains(told, created.Aged) {
+			told = append([]int64{created.Aged}, told...)
+		}
+		s.noteReplaced(created, told)
 		if created.ID != 0 {
 			p, err := plans.Get(ctx, created.ID)
 			if err != nil {
 				return err
 			}
 			r.PlanID, r.Outcome = p.ID, store.RunPlanReady
-			lines[0] = fmt.Sprintf("Plan %d has %d changes.", p.ID, p.Changes)
+			lines[0] = fmt.Sprintf("Plan %d has %d changes. It can be used until %s.", p.ID, p.Changes, localTime(p.Expires(), s.settings))
 			if p.State == planstore.StateNeedsApproval {
 				r.Outcome = store.RunNeedsApproval
 			}
