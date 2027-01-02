@@ -169,9 +169,11 @@ A plan can no longer be approved, started or resumed when:
 - **It is 24 hours old**, counted from when it was made. Approval doesn’t extend that. A run that is already going may finish.
 - **A newer import was saved**, even by a preview. An export that is the same as the last one doesn’t count.
 - **The settings changed.** Comments, layout and the `dashboard` and `alerts` sections don’t count.
-- **A newer plan was made.** If it would have the same changes and limits as a plan that hasn’t started, that one is kept instead, with its approval.
+- **A newer plan was made.** If it would have the same changes and limits as a plan that hasn’t started, that one is kept instead, with its approval, if it has enough time left: 12 hours, or 4 hours if it is approved. Otherwise the new plan replaces it, so that a daily run never reports a plan that is about to expire.
 
 This holds for a plan that was cut off too. A new plan compares with the directory as it is, so it has only what is left to do. It may need approval again.
+
+**An approval never carries over** to another plan, even one with the same changes. When a plan that a person approved is replaced, for whatever reason, the output of `plan create`, `rollover preview`, the service and the dashboard names it. If the new plan needs approval, they say that it needs its own.
 
 **Edits:** codes (HMAC-SHA256) cover every column of a saved plan, including its state and who approved it. A plan that was edited in the database can’t be approved or applied. The key is derived from the [audit key](#credentials), so after `audit new-key` earlier plans can’t be used. The codes don’t stop someone who has the audit key, and can’t show that an older copy of the plan’s row was put back. The audit log still has the decisions made since.
 
@@ -227,6 +229,7 @@ A run imports the export and makes a plan, with the same code and limits as `imp
 
 - **Before any target is turned on,** a run only imports and previews. It saves no plan, because a saved plan makes its usernames permanent, and the templates may still change.
 - **Applying:** with `auto_apply: true`, a run applies its plan if the plan is `ready`. A plan that needs approval is never applied by the service by itself, not even after a person approved it. A person applies it on the [dashboard](#starting-runs-on-the-dashboard) or with `enrollwright apply`. The limits are checked again when the plan is applied, as always.
+- **Waiting plans:** a run that leaves a plan for a person says until when it can be used. If the export doesn’t change, the next run keeps that plan only while it has [enough time left](#saved-plans).
 - **Password resets** that didn’t reach every account are [tried again](#password-resets) at the start of each run, whatever `auto_apply` says, because a person asked for them. Nothing is tried until a target is turned on. The messages only count them.
 - **One run at a time:** a run takes the [database lock](#database-file). If another command has it, the run waits and tries again each minute.
 - **During a rollover:** while [a rollover plan](#year-rollover) is approved or started, a run that is due waits and says so. It starts once the rollover is done or its plan has expired.

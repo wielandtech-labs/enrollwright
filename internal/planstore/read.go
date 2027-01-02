@@ -21,6 +21,16 @@ import (
 // Lifetime is how long after it was made a plan can be approved and started.
 const Lifetime = 24 * time.Hour
 
+// A new plan with the same changes replaces an open one that has less time left than
+// this. Otherwise a daily run would keep a plan that expires seconds later. An
+// approved plan stays longer, because a person would have to approve the same changes
+// again. An hour would be too short for it: on the day that the clocks go forward,
+// yesterday's plan has that much left at the same time of day.
+const (
+	keepFor         = 12 * time.Hour
+	keepApprovedFor = 4 * time.Hour
+)
+
 var (
 	// ErrEdited means a plan is not as Enrollwright saved it.
 	ErrEdited = errors.New("the plan was changed in the database, so it can't be used")
@@ -60,6 +70,19 @@ type Plan struct {
 
 // Expires returns when the plan gets too old.
 func (p Plan) Expires() time.Time { return p.CreatedAt.Add(Lifetime) }
+
+// tooOld is why a plan expired that nothing newer replaced.
+const tooOld = "it is more than 24 hours old"
+
+// worthKeeping reports whether an open plan has enough time left that a new one with
+// the same changes isn't needed.
+func (p Plan) worthKeeping(now time.Time) bool {
+	least := keepFor
+	if p.State == StateApproved {
+		least = keepApprovedFor
+	}
+	return p.Expires().Sub(now) >= least
+}
 
 // Limit is a limit that a plan is over in one target. See guard.Trip.
 type Limit struct {
@@ -296,7 +319,7 @@ func (r *Reader) outOfDate(p Plan, row store.PlanRow, latestImport int64) string
 	case row.SettingsHash != r.settings:
 		return "the settings changed"
 	case !now.Before(p.Expires()):
-		return "it is more than 24 hours old"
+		return tooOld
 	case now.Add(time.Millisecond).Before(p.CreatedAt):
 		return "the clock was turned back since it was made"
 	}

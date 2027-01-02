@@ -598,6 +598,86 @@ func TestOnePlanAtATime(t *testing.T) {
 	}
 }
 
+// A plan with the same changes is kept only if enough time is left to use it.
+func TestPlanWithLittleTimeLeftIsReplaced(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		creates  int // more than 25 need approval
+		approved bool
+		left     time.Duration
+		kept     bool
+	}{
+		{"waiting, 12 hours", 26, false, 12 * time.Hour, true},
+		{"waiting, just under 12 hours", 26, false, 12*time.Hour - time.Millisecond, false},
+		{"ready, 12 hours", 1, false, 12 * time.Hour, true},
+		{"ready, just under 12 hours", 1, false, 12*time.Hour - time.Millisecond, false},
+		{"waiting, no time", 26, false, 0, false},
+		{"approved, no time", 26, true, 0, false},
+		{"approved, 4 hours", 26, true, 4 * time.Hour, true},
+		{"approved, just under 4 hours", 26, true, 4*time.Hour - time.Millisecond, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			first := f.create(tt.creates)
+			made := f.now
+			if tt.approved {
+				f.must(f.plans.Approve(t.Context(), first, "boss", "ok"))
+			}
+			f.now = made.Add(Lifetime - tt.left)
+			created, err := f.plans.Create(t.Context(), f.newPlan(tt.creates))
+			f.must(err)
+			if tt.kept {
+				if created.ID != first || !created.Kept || created.Aged != 0 {
+					t.Errorf("got %+v, want the same plan", created)
+				}
+				// It gets no more time.
+				f.now = made.Add(Lifetime)
+				if f.state(first) != StateExpired {
+					t.Error("a kept plan can be used after 24 hours")
+				}
+				return
+			}
+			if created.ID == first || created.Kept || created.Aged != first || !slices.Equal(created.Replaced, []int64{first}) ||
+				slices.Contains(created.Approved, first) != tt.approved {
+				t.Errorf("got %+v, want another plan", created)
+			}
+			if f.state(first) != StateExpired {
+				t.Error("the old plan can still be used")
+			}
+			p, err := f.plans.Get(t.Context(), created.ID)
+			f.must(err)
+			if p.ApprovedBy != "" || p.State == StateApproved || p.State != created.State {
+				t.Errorf("the new plan is %s, approved by %q", p.State, p.ApprovedBy)
+			}
+			f.now = f.now.Add(Lifetime - time.Millisecond)
+			if !f.state(created.ID).Open() {
+				t.Error("the new plan doesn't have 24 hours")
+			}
+		})
+	}
+}
+
+// Create names each approved plan that it replaces, for whatever reason.
+func TestReplacedApprovalsAreNamed(t *testing.T) {
+	for name, change := range map[string]func(*fixture) int{
+		"other changes":     func(*fixture) int { return 27 },
+		"nothing to change": func(*fixture) int { return 0 },
+		"newer import":      func(f *fixture) int { f.importStudents(); return 26 },
+		"cut off":           func(f *fixture) int { _, err := f.plans.Start(f.t.Context(), 1); f.must(err); return 26 },
+		"settings":          func(f *fixture) int { f.open(settingsText + "limits: {max_disable_percent: 3}\n"); return 26 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.must(f.plans.Approve(t.Context(), f.create(26), "boss", "ok"))
+			created, err := f.plans.Create(t.Context(), f.newPlan(change(f)))
+			f.must(err)
+			if !slices.Equal(created.Approved, []int64{1}) || created.Kept || created.Aged != 0 {
+				t.Errorf("got %+v", created)
+			}
+		})
+	}
+}
+
 func TestGroupsAreKeptOnceARunHappened(t *testing.T) {
 	f := newFixture(t)
 	groups := func() []string {

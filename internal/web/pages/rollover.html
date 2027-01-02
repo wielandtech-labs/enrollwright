@@ -11,7 +11,7 @@
 {{ end }}
 {{ if and .CanPreview $operator }}<h2>Preview the rollover</h2>
 {{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/rollover/preview">
-<p>This imports the SIS export and saves a plan for the rollover. It changes no account. A person then approves the plan and applies it, on the plan's own page.{{ if .Plan }} If the new plan is different, the one above expires.{{ end }}</p>
+<p>This imports the SIS export and saves a plan for the rollover. It changes no account. A person then approves the plan and applies it, on the plan's own page.{{ if .Plan }} If the new plan is different, or the one above has little time left, the one above expires.{{ end }}</p>
 {{ if .NotMoved }}<p class="warning">In the last preview, {{ .NotMoved }}.</p>
 <div class="check"><input id="school-year" name="school-year" type="checkbox" value="{{ .SchoolYear }}"><label for="school-year">I checked the SIS. It shows the school year that ends in {{ .SchoolYear }}</label></div>{{ end }}
 <fieldset>

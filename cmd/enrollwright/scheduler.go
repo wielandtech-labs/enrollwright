@@ -45,6 +45,7 @@ type scheduler struct {
 	handled  schedule.Slot    // the last one that needs no run any more
 	unsaved  bool             // handled is not in the database yet
 	resumed  bool             // a plan that was cut off has been looked for
+	replaced []string         // what the run that is going has to say about plans it replaced
 
 	seen, tried string // what importer.Waiting said at the last look and run
 	complained  map[string]string
@@ -320,6 +321,7 @@ func (s *scheduler) carryOut(ctx context.Context, db *store.Store, r store.Servi
 	}[r.Reason]
 	s.info.Printf("%s: started.", name)
 
+	s.replaced = nil
 	err = do(run, db, &r)
 	stopper := s.now.stoppedBy()
 	switch {
@@ -328,6 +330,8 @@ func (s *scheduler) carryOut(ctx context.Context, db *store.Store, r store.Servi
 	case err != nil:
 		r.Outcome, r.Detail = failure(err)
 	}
+	// Also if the run failed later on, because the old plans are gone.
+	r.Detail = strings.TrimSpace(strings.Join(append([]string{r.Detail}, s.replaced...), "\n"))
 	if r.Outcome == store.RunInterrupted {
 		why := "The service was stopped."
 		switch {
@@ -420,6 +424,8 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 	if err != nil {
 		return err
 	}
+	// Plans that nobody approved come and go each day.
+	s.noteReplaced(created, created.Approved)
 	if created.ID == 0 {
 		r.Outcome, r.Detail = store.RunNothing, "There is nothing to change."
 		return nil
@@ -429,18 +435,27 @@ func (s *scheduler) makePlan(ctx context.Context, db *store.Store, r *store.Serv
 		return err
 	}
 	r.PlanID = p.ID
+	until := localTime(p.Expires(), s.settings)
 	switch {
 	case p.State == planstore.StateNeedsApproval:
 		r.Outcome = store.RunNeedsApproval
-		r.Detail = fmt.Sprintf("Plan %d has %d changes and is over a limit. Look at \"enrollwright plan show %d\", then approve or reject it.", p.ID, p.Changes, p.ID)
+		r.Detail = fmt.Sprintf("Plan %d has %d changes and is over a limit. Look at \"enrollwright plan show %d\", then approve or reject it. It can be used until %s.", p.ID, p.Changes, p.ID, until)
 		return nil
 	case p.State != planstore.StateReady || !s.settings.Schedule.AutoApply:
 		// A plan that a person approved is theirs to apply.
 		r.Outcome = store.RunPlanReady
-		r.Detail = fmt.Sprintf("Plan %d has %d changes. To make them, run \"enrollwright apply %d\".", p.ID, p.Changes, p.ID)
+		r.Detail = fmt.Sprintf("Plan %d has %d changes. To make them, run \"enrollwright apply %d\". It can be used until %s.", p.ID, p.Changes, p.ID, until)
 		return nil
 	}
 	return s.apply(ctx, db, r)
+}
+
+// noteReplaced keeps what to say at the end of the run about some of the plans that it
+// replaced.
+func (s *scheduler) noteReplaced(created planstore.Created, ids []int64) {
+	for _, id := range ids {
+		s.replaced = append(s.replaced, replacedNote(created, id))
+	}
 }
 
 // retryResets finishes password resets that did not reach every account. A person

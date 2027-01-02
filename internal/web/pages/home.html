@@ -40,7 +40,7 @@ The <a href="/audit">audit log</a> has each one.</p>
 {{ else }}<p>The background service has not started a run yet.</p>{{ end }}
 {{ if $operator }}<h2>Make a plan</h2>
 {{ if .Now.Going }}{{ template "going" .Now }}{{ else }}<form class="stack" method="post" action="/plans/new">
-<p id="make-help">This imports the SIS export and saves a plan with the changes that are needed. It changes no account. New usernames in the plan become permanent.{{ if or .Waiting .Open }} A plan that is not finished expires if the new one is different, or if the export has changed.{{ end }}</p>
+<p id="make-help">This imports the SIS export and saves a plan with the changes that are needed. It changes no account. New usernames in the plan become permanent.{{ if or .Waiting .Open }} A plan that is not finished expires if the new one is different, if the export has changed, or if little of its time is left.{{ end }}</p>
 <input type="hidden" name="newest" value="{{ .Now.Newest }}">
 <button aria-describedby="make-help">Import and make a plan</button>
 </form>{{ end }}

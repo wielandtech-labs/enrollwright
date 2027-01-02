@@ -205,14 +205,14 @@ func TestAlertsAboutRuns(t *testing.T) {
 		d.wait(time.Hour)
 		o.want("Mar 1 15:30: run_failed solved", "Mar 1 15:30: export_rejected solved")
 
-		// The run on March 3 keeps the plan of the day before, which then expires.
-		// That doesn't solve anything.
+		// No run replaces the plan before it expires. That doesn't solve anything.
 		d.schedule("{times: ['05:30'], auto_apply: true}")
 		d.receiveMany()
 		d.wait(time.Minute)
 		d.skip(13*time.Hour + 20*time.Minute)
 		d.wait(39 * time.Minute)
 		o.want("Mar 2 05:30: plan_needs_approval new")
+		d.schedule("{on_new_export: true}")
 		d.skip(23*time.Hour + 20*time.Minute)
 		d.wait(40 * time.Minute)
 		o.want("Mar 3 05:30: plan_needs_approval ongoing")
