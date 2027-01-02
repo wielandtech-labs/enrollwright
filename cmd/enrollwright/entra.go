@@ -9,6 +9,7 @@ import (
 
 	"github.com/wielandtech-labs/enrollwright/internal/config"
 	"github.com/wielandtech-labs/enrollwright/internal/connector/entra"
+	"github.com/wielandtech-labs/enrollwright/internal/metrics"
 	"github.com/wielandtech-labs/enrollwright/internal/rules"
 	"github.com/wielandtech-labs/enrollwright/internal/secrets"
 )
@@ -32,6 +33,7 @@ func entraOptions(settings *config.Settings, secretsFolder string) (entra.Option
 	opts := entra.Options{
 		Tenant: settings.Entra.Tenant, ClientID: settings.Entra.ClientID, Unit: settings.Entra.AdministrativeUnit,
 		Certificate: certificate, PlacementGroups: map[string]string{}, HTTP: entraHTTP,
+		Count: directoryRequests.Counter(metrics.Entra),
 	}
 	if field := settings.NumberFields[config.TargetEntra]; field != config.NumberInUsername {
 		opts.NumberFrom = string(field)

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/time/rate"
 	"google.golang.org/api/googleapi"
 
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
@@ -25,6 +26,7 @@ type apiError struct {
 	Code    int
 	Reason  string
 	Message string // Google's own, which can contain a name or an address
+	Limited bool   // one of its reasons means "not so fast"
 }
 
 func (e *apiError) Error() string {
@@ -55,16 +57,15 @@ func convert(err error) error {
 		return &core.RetryableError{Err: fmt.Errorf("no answer from Google: %w", err)}
 	}
 	e := &apiError{Code: answer.Code, Reason: "no reason", Message: answer.Message}
-	limited := false
 	for i, item := range answer.Errors {
 		if i == 0 && item.Reason != "" {
 			e.Reason = item.Reason
 		}
-		limited = limited || slices.Contains(rateLimitReasons, item.Reason)
+		e.Limited = e.Limited || slices.Contains(rateLimitReasons, item.Reason)
 	}
 	switch {
 	case e.Code == http.StatusTooManyRequests, e.Code >= 500,
-		e.Code == http.StatusForbidden && limited,
+		e.Code == http.StatusForbidden && e.Limited,
 		// Google documents this one for changes right after a create.
 		strings.Contains(strings.ToLower(e.Message), "user creation is not complete"):
 		return &core.RetryableError{Err: e, After: retryAfter(answer.Header)}
@@ -111,7 +112,23 @@ func call[T any](ctx context.Context, r *Reader, send func() (T, error)) (T, err
 		return none, err
 	}
 	v, err := send()
-	return v, convert(err)
+	err = convert(err)
+	if r.options.Count != nil {
+		r.options.Count(answerOf(err))
+	}
+	return v, err
+}
+
+// answerOf takes an error from convert.
+func answerOf(err error) connector.Answer {
+	e, ok := errors.AsType[*apiError](err)
+	switch {
+	case err == nil, ok && e.Code == http.StatusNotFound:
+		return connector.AnswerOK
+	case ok && (e.Code == http.StatusTooManyRequests || e.Code == http.StatusForbidden && e.Limited):
+		return connector.AnswerThrottled
+	}
+	return connector.AnswerFailed
 }
 
 // read is call with retries. A list takes thousands of requests, and one that

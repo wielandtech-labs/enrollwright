@@ -51,6 +51,12 @@ const (
 	RunNeedsYear RunOutcome = "needs_school_year"
 )
 
+// RunOutcomes lists every RunOutcome.
+var RunOutcomes = []RunOutcome{
+	RunPreviewed, RunNothing, RunPlanReady, RunNeedsApproval, RunApplied, RunPartial,
+	RunRejected, RunFailed, RunInterrupted, RunStopped, RunNeedsYear,
+}
+
 // ServiceRun is one run of the background service.
 type ServiceRun struct {
 	ID         int64
@@ -90,6 +96,52 @@ func (v *View) LastRunOf(ctx context.Context, job RunJob) (r ServiceRun, found b
 		return ServiceRun{}, false, wrapped("read the last run of the service", err)
 	}
 	return runs[0], true, nil
+}
+
+// RunTotals sums up the runs of the service.
+type RunTotals struct {
+	Ended map[RunOutcome]int64
+	// Last is the newest run whose end is known, or empty.
+	Last ServiceRun
+	// LastNotMade is how many changes RunSkips has for Last.
+	LastNotMade int64
+	// LastGood is when a run last ended without a problem, or zero.
+	LastGood time.Time
+}
+
+// RunTotals sums up every run. Runs are never deleted, so the counts only grow.
+func (v *View) RunTotals(ctx context.Context) (RunTotals, error) {
+	failed := func(err error) (RunTotals, error) { return RunTotals{}, wrapped("sum up the runs of the service", err) }
+	type count struct {
+		outcome RunOutcome
+		runs    int64
+	}
+	counts, err := queryAll(ctx, v.db, "SELECT outcome, count(*) FROM service_runs WHERE outcome <> '' GROUP BY outcome", nil,
+		func(scan func(...any) error) (c count, err error) { return c, scan(&c.outcome, &c.runs) })
+	if err != nil {
+		return failed(err)
+	}
+	totals := RunTotals{Ended: map[RunOutcome]int64{}}
+	for _, c := range counts {
+		totals.Ended[c.outcome] = c.runs
+	}
+	last, err := v.serviceRuns(ctx, "WHERE finished_at <> '' ORDER BY id DESC LIMIT 1")
+	if err != nil || len(last) == 0 {
+		return totals, wrapped("sum up the runs of the service", err)
+	}
+	totals.Last = last[0]
+	if err := v.db.QueryRowContext(ctx, "SELECT coalesce(sum(changes), 0) FROM service_run_skips WHERE run_id = ?", totals.Last.ID).Scan(&totals.LastNotMade); err != nil {
+		return failed(err)
+	}
+	good, err := v.serviceRuns(ctx, "WHERE finished_at <> '' AND outcome IN (?, ?, ?, ?, ?) ORDER BY id DESC LIMIT 1",
+		RunPreviewed, RunNothing, RunPlanReady, RunNeedsApproval, RunApplied)
+	if err != nil {
+		return failed(err)
+	}
+	if len(good) > 0 {
+		totals.LastGood = good[0].FinishedAt
+	}
+	return totals, nil
 }
 
 // RunSkips returns what a run did not do.

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
@@ -35,6 +36,8 @@ type client struct {
 	auth *signer
 	now  func() time.Time
 	wait func(context.Context, time.Duration) error
+	// count is told about each answer.
+	count func(connector.Answer)
 }
 
 // graphError is a refusal by Graph. Its text has no message from Graph, because
@@ -97,6 +100,19 @@ func networkError(ctx context.Context, what string, err error) error {
 	return &core.RetryableError{Err: fmt.Errorf("%s: %w", what, err)}
 }
 
+const batchPath = "/$batch"
+
+// answerWith says how Graph answered, by the status.
+func answerWith(status int) connector.Answer {
+	switch {
+	case status >= 200 && status < 300, status == http.StatusNotFound:
+		return connector.AnswerOK
+	case status == http.StatusTooManyRequests:
+		return connector.AnswerThrottled
+	}
+	return connector.AnswerFailed
+}
+
 // call makes one request. The path starts with a slash, or is a whole address
 // that Graph gave.
 func (c *client) call(ctx context.Context, method, path string, body, out any) error {
@@ -130,12 +146,18 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) e
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
+			c.count(connector.AnswerFailed)
 			return networkError(ctx, what, err)
 		}
 		answer, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if err != nil {
+			c.count(connector.AnswerFailed)
 			return networkError(ctx, what, err)
+		}
+		// A batch that worked has an answer for each request in it. Those count instead.
+		if how := answerWith(resp.StatusCode); path != batchPath || how != connector.AnswerOK {
+			c.count(how)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && refused == "" {
 			refused = token // it may have been revoked early
@@ -237,7 +259,7 @@ func (c *client) batch(ctx context.Context, paths ...string) ([]reply, error) {
 	replies := make([]reply, len(paths))
 	err := c.repeat(ctx, func() error {
 		var answer struct{ Responses []reply }
-		if err := c.call(ctx, http.MethodPost, "/$batch", map[string]any{"requests": left}, &answer); err != nil {
+		if err := c.call(ctx, http.MethodPost, batchPath, map[string]any{"requests": left}, &answer); err != nil {
 			return err
 		}
 		byID := map[string]reply{}
@@ -251,6 +273,7 @@ func (c *client) batch(ctx context.Context, paths ...string) ([]reply, error) {
 			if !ok {
 				return errors.New("the answer from Microsoft Graph is incomplete")
 			}
+			c.count(answerWith(r.Status))
 			after := ""
 			for name, value := range r.Headers {
 				if strings.EqualFold(name, "Retry-After") {

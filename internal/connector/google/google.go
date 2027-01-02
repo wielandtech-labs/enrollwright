@@ -22,6 +22,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
+	"github.com/wielandtech-labs/enrollwright/internal/connector"
 	"github.com/wielandtech-labs/enrollwright/internal/core"
 )
 
@@ -68,6 +69,8 @@ type Options struct {
 	ManagedOUs  [][]string  // only Check uses these
 	// EmployeeID says that OtherNumbers returns the Employee ID of each account.
 	EmployeeID bool
+	// Count is told about each answer. It must be fast. Nil counts nothing.
+	Count func(connector.Answer)
 }
 
 // Reader reads accounts, OUs and groups. The scopes it signs in with can't write.

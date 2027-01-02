@@ -331,6 +331,8 @@ The webhook gets a `POST` with JSON, signed as [Standard Webhooks](https://www.s
 
 **`/healthz`** on the dashboard is for monitoring tools. It needs no sign-in and answers under any host name. It gives status 200 and `{"status":"ok"}`, or 503 and `{"status":"failing"}` if the service stopped looking for work for 5 minutes, or can’t read its settings or database. It says nothing else, and a failed run doesn’t change it, because alerts are for that. Without a `dashboard` section there is no such page.
 
+**`/metrics`** has [numbers over time](#metrics), if the settings turn it on.
+
 **`enrollwright doctor --config PATH [--db PATH] [--secrets PATH]`** checks the settings, credentials and their dates, folders, database, audit key, directories and mail server. It says how to fix each problem, and changes no account, setting or file. Warnings are things to look at that don’t stop a run, such as a target that is off. `--send-test` also sends a message by email and to the webhook. Run it as the user that the service runs as, because rights differ between users.
 
 | Exit code | Meaning |
@@ -338,6 +340,34 @@ The webhook gets a `POST` with JSON, signed as [Standard Webhooks](https://www.s
 | 0 | No problems. There can still be warnings |
 | 2 | The settings or arguments were rejected |
 | 1 | Any other problem |
+
+### Metrics
+
+With `metrics: true` in the [`dashboard` section](#dashboard-sign-in), a district’s monitoring tool can read numbers about runs at `/metrics` on the dashboard, in [the text format of Prometheus](https://prometheus.io/docs/instrumenting/exposition_formats/). [The setup guide](background-service.md#metrics) has the steps. Without the setting there is no such page.
+
+- **Access:** the tool sends the credential `metrics-token` in the header `Authorization: Bearer TOKEN`. It needs at least 32 characters, and the service doesn’t start without it. Anything else gets status 401 and no numbers, also someone who is signed in to the dashboard. Refused requests are not recorded, because anyone who can reach the dashboard could fill the log with them. A new token needs a restart.
+- **No student data:** there are no names, numbers of students, schools, staff, files or error texts. Every label has a fixed list of values, apart from the version.
+- **Runs come first:** reading the page takes no lock that a run needs. If the database can’t be read within 5 seconds, the answer is status 503.
+- **Nothing is sent** by Enrollwright itself. The tool has to ask.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `enrollwright_build_info` | Gauge | Always 1. The label `version` has the version |
+| `enrollwright_healthy` | Gauge | 1 if the service can work, as [`/healthz`](#health-checks) says, and otherwise 0 |
+| `enrollwright_run_active` | Gauge | 1 while a run is going on, and otherwise 0 |
+| `enrollwright_runs_total` | Counter | Runs of the service that ended, by `outcome` |
+| `enrollwright_last_run_end_timestamp_seconds` | Gauge | When the last run ended |
+| `enrollwright_last_run_duration_seconds` | Gauge | How long it took |
+| `enrollwright_last_run_changes_not_made` | Gauge | Changes that it could not make or had to leave out, as its page on the dashboard lists them. If it stopped early, the changes after that point are not in it |
+| `enrollwright_last_good_run_timestamp_seconds` | Gauge | When a run last ended as `previewed`, `nothing_to_change`, `plan_ready`, `needs_approval` or `applied` |
+| `enrollwright_directory_requests_total` | Counter | Answers from a directory, by `target` and `result` |
+
+- **`outcome`** is `previewed`, `nothing_to_change`, `plan_ready`, `needs_approval`, `applied`, `partial`, `rejected`, `failed`, `interrupted`, `stopped` or `needs_school_year`.
+- **`target`** is `google` or `entra`. Active Directory has no limit on requests, so its requests are not counted.
+- **`result`** is `throttled` if the directory asked for fewer requests, `failed` for any other refusal or no answer, and otherwise `ok`. An answer that something doesn’t exist is `ok`. Each request in a batch to Microsoft counts by itself. Requests to sign in don’t count.
+- **After a restart,** the requests start again at 0. The numbers about runs don’t, because they come from the database.
+- **The last run** is left out until there is one. A run that a crash cut off counts as `interrupted`, but is not the last run, because nobody knows when it ended.
+- **Commands** that someone runs by hand are not in these numbers.
 
 ## SIS import
 
@@ -1135,7 +1165,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 - **Linux:** run `secrets` commands, `audit new-key`, `import accept`, `apply`, `passwords`, `target` and `plan` commands, and `preview` with a real directory, as the user the service runs as. Anyone who can read a backup of the folder can read the credentials, so leave it out of backups or encrypt them.
 - **Containers:** mount secrets with mode 0400, or 0440 if root owns them and Enrollwright does not run as root. Docker’s default of 0444 is refused.
 - **Data key:** the file `data-key` in the same folder encrypts first passwords with AES-256-GCM. Each is tied to its student, so it can’t be read as another’s. Enrollwright creates the key when it is first needed and never replaces it. A read-only mounted folder must supply it: 32 random bytes in base64, such as from `openssl rand -base64 32`.
-- **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate.
+- **Dashboard:** `dashboard-client-secret` is the client secret from Microsoft or Google, and `dashboard-tls-key` is the private key of the dashboard's certificate. `metrics-token` is what a monitoring tool sends to read [the metrics](#metrics).
 - **Alerts:** `smtp-password` is the password for the mail server, and `alert-webhook-secret` is the key that signs webhooks.
 - **Audit key:** the file `audit-key` in the same folder protects the audit log and [saved plans](#saved-plans) against edits. It is made and supplied like the data key, but is separate, so losing one doesn’t affect the other.
 - **Moving to another server:** Windows credentials can’t be read on another machine, so set them again. If the data key is lost, reset any first password that was not handed out yet. If the audit key is lost, run `enrollwright audit new-key`.
@@ -1168,7 +1198,7 @@ Credentials are stored on the server that runs Enrollwright, one file each.
 
 ### Student data
 
-- Enrollwright sends no usage data. Logs use student numbers, never names, birth dates or passwords.
+- Enrollwright sends no usage data. A district’s own tool can [read a few numbers](#metrics), none of them about a student. Logs use student numbers, never names, birth dates or passwords.
 - First passwords are encrypted, shown to authorized staff, and erased after 14 days. A [reset](#password-resets) password is shown once, and saved only while a directory doesn’t have it yet.
 - Every change is written to an append-only audit log with the time, the reason and the person who approved it.
 - Developers and coding agents use generated students only. Real exports never enter the repository or an issue.
@@ -1223,6 +1253,7 @@ dashboard:
 | `client_id` | Required | The ID that Microsoft or Google gave the app |
 | `roles` | Required | One or more of `viewer`, `operator`, `admin` and `helpdesk`. The first three are lists of Entra group IDs for `microsoft`, or of email addresses for `google`. Nothing can be listed twice in them |
 | `roles.helpdesk` | Nobody | A list. Each item has a `member`, which is a group ID or an email address as above, and `schools`, a list of school codes as Enrollwright saves them. A member can be listed here once, and can also have another role. New schools have to be added by hand |
+| `metrics` | `false` | `true` or `false`. Serve [numbers for a monitoring tool](#metrics). They need the credential `metrics-token` |
 | `resets_per_hour` | `30` | 1 to 200. How many passwords one person may [reset](#help-desk-page) in an hour |
 
 **Set up the app.** Create a web app for one tenant in Entra, or an internal app in Google Cloud. Its redirect address is `url` followed by `/auth/callback`. Store its client secret with `enrollwright secrets set dashboard-client-secret`. In Entra, also add the groups claim to the ID token. Microsoft leaves the groups out for anyone in more than 200, unless the app is set to send only the groups assigned to it.
@@ -1241,7 +1272,7 @@ dashboard:
 - If `listen` is not a local address, the dashboard serves only HTTPS. A proxy on the same server can provide HTTPS instead. It must pass on the `Host` header, and requests for any other host are refused, except for [`/healthz`](#health-checks).
 - Cookies are sent only over HTTPS, and scripts can't read them. Safari doesn't keep them on `http://localhost`.
 - Forms sent by another website are refused. Pages load nothing from outside the server and can't be shown inside another site. Apart from the [password sheet](#first-passwords), no page has a style written in it. The only script is a copy of [htmx](https://htmx.org), and the browser runs no script that is written in a page. htmx is set to keep no pages in the browser, because they have student names in them.
-- Every route names the role it needs, or that it is public: only signing in, the style and script, and `/healthz` are. The program does not start if one doesn't.
+- Every route names the role it needs, or that it is public: only signing in, the style and script, and `/healthz` are. [`/metrics`](#metrics) takes a token instead of a role. The program does not start if one doesn't.
 
 **Emergency access.** If Microsoft or Google sign-in doesn't work, `enrollwright web local-login --config PATH` prints a link. It works once, within ten minutes, and gives admin access for at most an hour, or 15 minutes without use. Run it as the user the service runs as. Opening the link shows a button, so a mail or chat program that checks links doesn't use it up. Only a hash of the link is saved. The command needs a settings file without mistakes.
 
