@@ -45,6 +45,9 @@ type Options struct {
 	HelpDesk HelpDesk
 	// Sheets does the work behind the password sheets.
 	Sheets Sheets
+	// Healthy answers /healthz. Anyone may ask, so it must be fast. Without it, the
+	// answer is always yes.
+	Healthy func() bool
 	// Office does the work behind the other pages.
 	Office Office
 
@@ -205,6 +208,7 @@ func (s *Server) routes() []route {
 		{"POST", "/sign-out", public, s.signOut},
 		{"GET", "/local-login", public, s.localLoginPage},
 		{"POST", "/local-login", public, s.localLogin},
+		{"GET", healthPath, public, s.health},
 		{"GET", "/static/style.css", public, s.style},
 		{"GET", "/static/htmx.min.js", public, s.script},
 		{"", "/", public, s.notFound},
@@ -247,7 +251,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Strict-Transport-Security", "max-age=604800")
 	}
 
-	if !s.rightHost(r.Host) {
+	// A monitor may ask by IP address. The answer has nothing that another website
+	// could not find out by itself.
+	if !s.rightHost(r.Host) && r.URL.Path != healthPath {
 		s.message(w, http.StatusMisdirectedRequest, "Wrong address", "Open the dashboard at "+s.Settings.URL+".")
 		return
 	}
@@ -257,6 +263,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	s.handler.ServeHTTP(w, r)
+}
+
+const healthPath = "/healthz"
+
+// health says only whether the service can work, because there is no sign-in.
+func (s *Server) health(w http.ResponseWriter, _ *http.Request, _ visitor) {
+	status, text := http.StatusOK, `{"status":"ok"}`
+	if s.Healthy != nil && !s.Healthy() {
+		status, text = http.StatusServiceUnavailable, `{"status":"failing"}`
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(text + "\n")) // the monitor may be gone
 }
 
 // rightHost stops another website from reaching the dashboard under its own

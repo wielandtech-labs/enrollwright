@@ -28,9 +28,10 @@ import (
 // it in a synctest bubble.
 type dashboardRuns struct {
 	*scheduled
-	files serviceFiles
-	runs  *scheduler
-	send  func(method, path string, form url.Values) (status int, text string)
+	files     serviceFiles
+	runs      *scheduler
+	send      func(method, path string, form url.Values) (status int, text string)
+	monitored bool // look for problems too, which makes long tests slow
 }
 
 const testSchedule = "\nschedule:"
@@ -61,11 +62,19 @@ func (d *dashboardRuns) start() {
 	d.runs = newScheduler(d.files, settings, "tester", logger, logger)
 	ctx, cancel := context.WithCancel(d.t.Context())
 	d.cancel = cancel
+	watched := make(chan struct{})
 	d.stop = func() {
 		cancel()
 		<-d.runs.ended
+		<-watched
 	}
 	d.signIn()
+	go func() {
+		defer close(watched)
+		if d.monitored {
+			d.runs.watch.run(ctx)
+		}
+	}()
 	go d.runs.run(ctx)
 	synctest.Wait()
 }

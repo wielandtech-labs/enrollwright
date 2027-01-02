@@ -34,6 +34,27 @@ import (
 	"github.com/wielandtech-labs/enrollwright/internal/store"
 )
 
+// certificateAndKey makes them for localhost, as PEM.
+func certificateAndKey(t *testing.T, until time.Time) (certificate, key string) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: until}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+}
+
 // dashboardFixture writes everything "serve" needs and returns its arguments
 // and a client that trusts its certificate.
 func dashboardFixture(t *testing.T) (files serviceFiles, args []string, client *http.Client) {
@@ -48,23 +69,9 @@ func dashboardFixture(t *testing.T) (files serviceFiles, args []string, client *
 		t.Fatal(err)
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certificatePEM, keyPEM := certificateAndKey(t, time.Now().Add(time.Hour))
 	certificate := filepath.Join(dir, "cert.pem")
-	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	if err := os.WriteFile(certificate, certificatePEM, 0o600); err != nil {
+	if err := os.WriteFile(certificate, []byte(certificatePEM), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := secrets.Open(files.secrets)
@@ -73,7 +80,7 @@ func dashboardFixture(t *testing.T) (files serviceFiles, args []string, client *
 	}
 	for name, value := range map[string]string{
 		clientSecretName: "made-up",
-		tlsKeyName:       string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		tlsKeyName:       keyPEM,
 	} {
 		if err := keys.Set(name, core.NewSecret(value)); err != nil {
 			t.Fatal(err)
@@ -107,7 +114,7 @@ func dashboardFixture(t *testing.T) (files serviceFiles, args []string, client *
 	}
 
 	trusted := x509.NewCertPool()
-	trusted.AppendCertsFromPEM(certificatePEM)
+	trusted.AppendCertsFromPEM([]byte(certificatePEM))
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +179,18 @@ func TestServeAndEmergencyLink(t *testing.T) {
 		}
 		return res.StatusCode, string(text)
 	}
+	request, err := http.NewRequestWithContext(t.Context(), "GET", base+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := io.ReadAll(res.Body); err != nil || res.StatusCode != http.StatusOK || string(text) != "{\"status\":\"ok\"}\n" {
+		t.Errorf("/healthz: status %d, %q, %v", res.StatusCode, text, err)
+	}
+	_ = res.Body.Close()
 	if status, text := use(); status != http.StatusOK || !strings.Contains(text, "(admin)") || !strings.Contains(text, source) {
 		t.Errorf("status %d:\n%s", status, text)
 	}

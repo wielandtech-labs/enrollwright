@@ -107,6 +107,11 @@ func (o officeWork) Home(ctx context.Context) (home *web.HomeData, err error) {
 		}
 		home.Now = o.runsNow(runs)
 		home.Warnings, err = officeWarnings(ctx, in, home.Run)
+		if o.runs != nil {
+			for _, text := range o.runs.watch.alertWarnings(in.settings.District.Timezone) {
+				home.Warnings = append(home.Warnings, web.Warning{Text: text})
+			}
+		}
 		return err
 	})
 	return home, err
